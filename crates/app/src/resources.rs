@@ -441,25 +441,41 @@ mod tests {
     /// figure where there is one -- and none where there isn't (a virtual
     /// machine's GPU, or a macOS that no longer keeps it), so the guard then
     /// just doesn't count the GPU.
+    ///
+    /// The figure moves from moment to moment (a game running alongside,
+    /// say), so each `ioreg` reading is taken between two of the registry's
+    /// and has to fall between them; tried a few times over, as a burst of
+    /// GPU work can still land in between. Reading anything else (another
+    /// key, a figure misread) disagrees every time.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_gpu_figure_is_read_as_ioreg_shows_it() {
         let key = "\"Device Utilization %\"=";
-        let busy = GpuMeter::new().busy();
-        let out = std::process::Command::new("ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        let ioreg = text.find(key).map(|at| {
-            text[at + key.len()..].chars().take_while(char::is_ascii_digit).collect::<String>().parse::<f32>().unwrap()
-        });
-        match (busy, ioreg) {
-            // A moment apart: the GPU's use may have moved a little.
-            (Some(busy), Some(ioreg)) => {
-                assert!((0.0..=100.0).contains(&busy));
-                assert!((busy - ioreg).abs() <= 25.0, "registry {busy} vs ioreg {ioreg}");
+        let ioreg = || {
+            let out = std::process::Command::new("ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.find(key).map(|at| {
+                text[at + key.len()..].chars().take_while(char::is_ascii_digit).collect::<String>().parse::<f32>().unwrap()
+            })
+        };
+        let mut meter = GpuMeter::new();
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            let (before, shown, after) = (meter.busy(), ioreg(), meter.busy());
+            match (before, shown, after) {
+                (None, None, None) => return,
+                (Some(before), Some(shown), Some(after)) => {
+                    assert!((0.0..=100.0).contains(&before) && (0.0..=100.0).contains(&after));
+                    if (before.min(after) - 5.0..=before.max(after) + 5.0).contains(&shown) {
+                        return;
+                    }
+                }
+                // There one moment and not the next: not the same figure.
+                _ => {}
             }
-            (None, None) => {}
-            (busy, ioreg) => panic!("registry {busy:?} vs ioreg {ioreg:?}"),
+            seen.push((before, shown, after));
         }
+        panic!("the registry and ioreg never agreed (registry, ioreg, registry): {seen:?}");
     }
 
     #[test]

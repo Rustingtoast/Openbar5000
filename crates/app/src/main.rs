@@ -81,7 +81,7 @@ fn main() {
     let engine = Rc::new(PlaybackEngine::spawn());
 
     // Kept alive for the duration of `run()` below -- see wiring::wire.
-    let _ui_handles = wiring::wire(&window, engine, store.clone());
+    let ui_handles = wiring::wire(&window, engine, store.clone());
     // For trying the layout at a given size: `OPENBAR5000_WINDOW_SIZE=760x500`.
     if let Some((width, height)) = std::env::var("OPENBAR5000_WINDOW_SIZE")
         .ok()
@@ -92,6 +92,7 @@ fn main() {
     }
 
     window.run().expect("UI event loop failed");
+    ui_handles.quit();
     placement.save();
 }
 

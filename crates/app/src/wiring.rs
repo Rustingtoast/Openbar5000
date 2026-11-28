@@ -101,6 +101,21 @@ pub struct UiHandles {
     pub playlists: Rc<Playlists>,
     pub media_keys_timer: Rc<Timer>,
     pub properties_editor: Rc<PropertiesEditor>,
+    /// The track being listened to (shared with the event poll), and where
+    /// its time goes: saved at quitting (see `quit`).
+    listening: Rc<RefCell<Option<Listening>>>,
+    store: Rc<Store>,
+}
+
+impl UiHandles {
+    /// The app is quitting: the time listened to the track playing is
+    /// saved, as when it ends -- the event poll only saves it every
+    /// `Listening::SAVE_EVERY` seconds.
+    pub fn quit(&self) {
+        if let Some(listening) = self.listening.borrow_mut().take() {
+            listening.finish(&self.store);
+        }
+    }
 }
 
 /// Shared UI-thread state kept in sync with the engine's playlist, so any
@@ -2205,7 +2220,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // half its length or four minutes, whichever is first -- the usual
     // scrobbling rule -- once per time it's started.
     // The track being listened to, for the play counts and the statistics.
-    let listening: RefCell<Option<Listening>> = RefCell::new(None);
+    let listening: Rc<RefCell<Option<Listening>>> = Rc::new(RefCell::new(None));
+    let listening_at_quit = (listening.clone(), store.clone());
     let play_count_store = store.clone();
     let playlists_for_poll = playlists.clone();
     // Which files are in the playlist, to tell additions from reorders.
@@ -2456,6 +2472,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         playlists,
         media_keys_timer,
         properties_editor,
+        listening: listening_at_quit.0,
+        store: listening_at_quit.1,
     }
 }
 
@@ -4790,6 +4808,26 @@ fn spectrum_channel_from_label(label: &str) -> engine::SpectrumChannelMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Quitting part-way through a track (`UiHandles::quit` finishing it)
+    /// keeps every second listened -- the poll only saves every
+    /// `Listening::SAVE_EVERY` seconds, so the last few were lost.
+    #[test]
+    fn finishing_a_track_keeps_its_last_seconds() {
+        let store = Store::open_in_memory().unwrap();
+        let mut track = Track { path: PathBuf::from("/m/song.flac"), metadata: Default::default() };
+        track.metadata.duration = Duration::from_secs(60);
+        let mut listening = Listening::new(&track);
+        // A second at a time: counted as a play at half the track (30 s),
+        // then saved again at 45 s; quit at 50 s.
+        for second in 0..=50 {
+            listening.tick(Duration::from_secs(second), true, &store);
+        }
+        let seconds = || store.plays_between(0, i64::MAX).iter().map(|play| play.seconds).collect::<Vec<_>>();
+        assert_eq!(seconds(), vec![45]);
+        listening.finish(&store);
+        assert_eq!(seconds(), vec![50]);
+    }
 
     #[test]
     fn a_change_left_undrawn_for_a_second_means_out_of_sight() {
