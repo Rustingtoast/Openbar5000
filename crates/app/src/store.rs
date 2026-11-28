@@ -279,7 +279,6 @@ impl Store {
             .unwrap_or(None)
     }
 
-    /// Upserts every pair in one transaction.
     /// Whether anything was ever saved: a database from an earlier start.
     pub fn has_settings(&self) -> bool {
         self.conn
@@ -287,6 +286,7 @@ impl Store {
             .unwrap_or(false)
     }
 
+    /// Upserts every pair in one transaction.
     pub fn set_settings(&self, pairs: &[(&str, String)]) {
         let result = (|| -> rusqlite::Result<()> {
             let tx = self.conn.unchecked_transaction()?;

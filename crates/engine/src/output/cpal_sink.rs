@@ -1,4 +1,4 @@
-use super::convert::{Converter, Format};
+use super::convert::{self, Converter, Format, Supported};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Stream, StreamConfig};
 use plugin_api::{OutputError, OutputSink};
@@ -137,37 +137,27 @@ impl OutputSink for CpalSink {
         // The old stream is only replaced once a new one plays: should the
         // track's format fail, the track playing carries on.
         let track = Format { rate: sample_rate, channels };
-        let (stream, producer, converter) = match self.start_stream(track) {
-            Ok((stream, producer)) => (stream, producer, None),
-            // Not for other failures (the device not running, say): another
-            // format wouldn't help, and the error says what's wrong.
-            Err(direct @ OutputError::UnsupportedConfig { .. }) => {
-                // The device won't take the track's format (a headset that
-                // only runs at 48 kHz, say): played in the one it runs at,
-                // converted (see `convert`).
-                let Ok(device) = self.device.default_output_config() else {
-                    return Err(direct);
-                };
-                let output = Format { rate: device.sample_rate(), channels: device.channels() };
-                if output == track {
-                    return Err(direct);
-                }
-                let converter = Converter::new(track, output).map_err(|e| {
-                    tracing::warn!("{e}");
-                    direct
-                })?;
-                let (stream, producer) = self.start_stream(output)?;
-                tracing::info!(
-                    "{} doesn't take {} Hz, {} channel(s): playing at {} Hz, {} channel(s), converted",
-                    self.device_name,
-                    sample_rate,
-                    channels,
-                    output.rate,
-                    output.channels
-                );
-                (stream, producer, Some(converter))
+        // What the device says it takes decides, not whether opening a
+        // stream works: a system can accept a format the device doesn't
+        // take and convert it itself, out of sight -- macOS resamples, and
+        // plays mono on the left speaker only. Formats the device takes go
+        // to it untouched; any other is converted here (see `convert`), the
+        // same on every system.
+        let supported = self.supported_formats();
+        let takes_it = supported.iter().any(|s| s.channels == channels && s.rates.contains(&sample_rate));
+        let (stream, producer, converter) = if takes_it || supported.is_empty() {
+            match self.start_stream(track) {
+                Ok((stream, producer)) => (stream, producer, None),
+                // Refused after all (or the device didn't say what it
+                // takes): the best format it does take. Not for other
+                // failures (the device not running, say): another format
+                // wouldn't help, and the error says what's wrong.
+                Err(direct @ OutputError::UnsupportedConfig { .. }) => self.start_converted(track, &supported, direct)?,
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
+        } else {
+            let refused = OutputError::UnsupportedConfig { sample_rate, channels };
+            self.start_converted(track, &supported, refused)?
         };
         self.converter = converter;
         self.stream = Some(stream);
@@ -202,7 +192,7 @@ impl OutputSink for CpalSink {
     fn queued_samples(&self) -> usize {
         let occupied = self.producer.as_ref().map_or(0, |p| p.occupied_len());
         match &self.converter {
-            Some(converter) => converter.as_input_samples(occupied) + converter.held_input_samples(),
+            Some(converter) => converter.queued_input_samples(occupied),
             None => occupied,
         }
     }
@@ -228,6 +218,12 @@ impl OutputSink for CpalSink {
         true
     }
 
+    fn finish(&mut self) {
+        if let (Some(converter), Some(producer)) = (self.converter.as_mut(), self.producer.as_mut()) {
+            converter.finish(&mut |converted| push_all(producer, converted));
+        }
+    }
+
     fn underruns(&self) -> u64 {
         self.underruns.load(Ordering::Relaxed)
     }
@@ -247,6 +243,78 @@ fn push_all(producer: &mut ringbuf::HeapProd<f32>, samples: &[f32]) {
 }
 
 impl CpalSink {
+    /// The formats the device says it takes (none: it didn't say) -- as
+    /// 32-bit float, the one streams are opened in.
+    fn supported_formats(&self) -> Vec<Supported> {
+        self.device
+            .supported_output_configs()
+            .map(|ranges| {
+                ranges
+                    .filter(|range| range.sample_format() == cpal::SampleFormat::F32)
+                    .map(|range| Supported {
+                        channels: range.channels(),
+                        rates: range.min_sample_rate()..=range.max_sample_rate(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Opens a stream in the best format the device takes for `track` (see
+    /// `convert::best_output_format`) -- or, should it refuse that one too,
+    /// in the one it runs in now -- with what converts the track to it.
+    /// `refused` (the track's own format refused) if neither will do.
+    fn start_converted(
+        &self,
+        track: Format,
+        supported: &[Supported],
+        refused: OutputError,
+    ) -> Result<(Stream, ringbuf::HeapProd<f32>, Option<Converter>), OutputError> {
+        let current = self
+            .device
+            .default_output_config()
+            .ok()
+            .map(|current| Format { rate: current.sample_rate(), channels: current.channels() });
+        let best = current.map(|current| convert::best_output_format(track, supported, current));
+        let mut candidates = vec![];
+        for format in [best, current].into_iter().flatten() {
+            if format != track && !candidates.contains(&format) {
+                candidates.push(format);
+            }
+        }
+        let mut error = refused;
+        for output in candidates {
+            let converter = match Converter::new(track, output) {
+                Ok(converter) => converter,
+                Err(e) => {
+                    tracing::warn!("{e}");
+                    continue;
+                }
+            };
+            match self.start_stream(output) {
+                Ok((stream, producer)) => {
+                    self.log_converted(track, output);
+                    return Ok((stream, producer, Some(converter)));
+                }
+                // Listed but refused all the same: the next.
+                Err(e @ OutputError::UnsupportedConfig { .. }) => error = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(error)
+    }
+
+    fn log_converted(&self, track: Format, output: Format) {
+        tracing::info!(
+            "{} doesn't take {} Hz, {} channel(s): playing at {} Hz, {} channel(s), converted",
+            self.device_name,
+            track.rate,
+            track.channels,
+            output.rate,
+            output.channels
+        );
+    }
+
     /// Opens a stream on the device in `format`, and the ring it plays from.
     fn start_stream(&self, format: Format) -> Result<(Stream, ringbuf::HeapProd<f32>), OutputError> {
         let Format { rate: sample_rate, channels } = format;

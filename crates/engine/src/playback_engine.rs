@@ -764,9 +764,10 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
     };
 
     let mut opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
-    if let Err(PipelineError::Output(e)) = &opened {
+    if let Err(PipelineError::Output(e @ (OutputError::StreamError(_) | OutputError::DeviceUnavailable(_)))) = &opened {
         // The chosen device wouldn't play: on the system default instead,
-        // and the track tried again there.
+        // and the track tried again there. (Not for a format it won't
+        // take: that's this track's, and the device plays others.)
         if pass_over_chosen_output(state, state.output_device.clone().as_deref(), e) {
             switch_output(state, event_tx);
             opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
@@ -878,6 +879,8 @@ fn advance_to_next_track(state: &mut EngineState, event_tx: &Sender<EngineEvent>
         }
     };
     if !opened {
+        // Nothing follows: what the output still holds plays to its end.
+        state.pipeline.finish_output();
         set_playback_state(state, PlaybackState::Stopped, event_tx);
     }
     // After the track change, so the status bar ends on what was skipped.
@@ -1008,7 +1011,7 @@ fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     let id = sink.device_id().map(str::to_string);
     let name = sink.device_name().to_string();
     if let Err(e) = state.pipeline.replace_sink(Box::new(sink)) {
-        if let PipelineError::Output(error) = &e {
+        if let PipelineError::Output(error @ (OutputError::StreamError(_) | OutputError::DeviceUnavailable(_))) = &e {
             if pass_over_chosen_output(state, id.as_deref(), error) {
                 // The output playing now carries on -- unless it's another
                 // than the system default, which it then goes to.

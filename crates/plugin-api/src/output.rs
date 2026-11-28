@@ -40,6 +40,11 @@ pub trait OutputSink: Send {
         false
     }
 
+    /// No more audio follows for now (the playlist has ended): anything the
+    /// sink holds back -- to convert it in whole blocks, say -- is to be
+    /// written out, to play to its end. The default does nothing.
+    fn finish(&mut self) {}
+
     /// How many times the output has run dry mid-stream -- audio was due
     /// and none had been written, so a gap was heard -- since the sink was
     /// made. Pauses, seeks and flushes don't count. `0` (the default): the
