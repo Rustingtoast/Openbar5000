@@ -134,6 +134,7 @@ fn connected_ids(devices: &[crate::output::OutputDeviceInfo]) -> Vec<String> {
 }
 
 fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock: PlaybackClock) {
+    crate::background::keep_feeding_on_time();
     let (sink, output_device) = match CpalSink::default_device() {
         Ok(sink) => {
             let id = sink.device_id().map(str::to_string);

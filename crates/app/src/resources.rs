@@ -256,10 +256,30 @@ mod windows_gpu {
                 if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(buffer.as_mut_ptr())) != 0 {
                     return None;
                 }
-                let total: f64 = buffer[..count as usize].iter().map(|item| item.FmtValue.Anonymous.doubleValue).sum();
-                Some(total.min(100.0) as f32)
+                // Only valid figures (status 0, or 1: new data): a process
+                // that just ended can leave one that isn't.
+                let items = buffer[..count as usize].iter().filter(|item| item.FmtValue.CStatus <= 1).map(|item| {
+                    let name = item.szName.to_string().unwrap_or_default();
+                    (name, item.FmtValue.Anonymous.doubleValue)
+                });
+                Some(busiest_engine(items))
             }
         }
+    }
+
+    /// The busiest engine's use, as Task Manager shows it: the counter has
+    /// one instance per process per engine ("pid_123_luid_..._eng_4_
+    /// engtype_3D"), so the processes' shares are added up per engine. Not
+    /// all engines added together: a GPU can have many "3D" engines (this
+    /// AMD one shows 17), and a game keeping two of them half busy isn't a
+    /// GPU at its limit.
+    pub fn busiest_engine(items: impl Iterator<Item = (String, f64)>) -> f32 {
+        let mut engines: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        for (name, value) in items {
+            let engine = name.find("luid_").map_or(name.as_str(), |at| &name[at..]);
+            *engines.entry(engine.to_string()).or_default() += value;
+        }
+        engines.into_values().fold(0.0, f64::max).clamp(0.0, 100.0) as f32
     }
 
     impl Drop for Counters {
@@ -476,6 +496,20 @@ mod tests {
             seen.push((before, shown, after));
         }
         panic!("the registry and ioreg never agreed (registry, ioreg, registry): {seen:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_gpu_figure_is_the_busiest_engine_not_all_added() {
+        let item = |name: &str, value| (name.to_string(), value);
+        let items = [
+            item("pid_10_luid_0x0_0xFBE8_phys_0_eng_0_engtype_3D", 30.0),
+            item("pid_20_luid_0x0_0xFBE8_phys_0_eng_0_engtype_3D", 25.0),
+            item("pid_20_luid_0x0_0xFBE8_phys_0_eng_1_engtype_3D", 50.0),
+            item("pid_30_luid_0x0_0xF2A5_phys_0_eng_0_engtype_3D", 10.0),
+        ];
+        assert_eq!(windows_gpu::busiest_engine(items.into_iter()), 55.0);
+        assert_eq!(windows_gpu::busiest_engine(std::iter::empty()), 0.0);
     }
 
     #[test]

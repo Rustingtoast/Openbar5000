@@ -385,7 +385,7 @@ pub fn load_metadata_parallel(
             // with a demanding game running) just read with fewer; none at
             // all, and this thread reads them below.
             let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
-                crate::background::lower_thread_priority();
+                crate::background::lower_thread_priority_awaited();
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(path) = paths.get(i) else { break };
