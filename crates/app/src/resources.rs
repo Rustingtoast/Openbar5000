@@ -1,6 +1,6 @@
 //! How busy the computer is: GPU and CPU use, and free memory, sampled
-//! every couple of seconds on a thread of its own (some of it means asking
-//! another program), for `load_guard` to read at no cost.
+//! every couple of seconds on a thread of its own (with an NVIDIA card on
+//! Linux, that means asking its tool), for `load_guard` to read at no cost.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -137,6 +137,8 @@ struct GpuMeter {
     /// Whether asking the NVIDIA tool is worth it (it's there).
     #[cfg(target_os = "linux")]
     nvidia: bool,
+    #[cfg(target_os = "macos")]
+    registry: Option<macos_gpu::Registry>,
 }
 
 impl GpuMeter {
@@ -146,6 +148,8 @@ impl GpuMeter {
             counters: windows_gpu::Counters::open(),
             #[cfg(target_os = "linux")]
             nvidia: true,
+            #[cfg(target_os = "macos")]
+            registry: macos_gpu::Registry::new(),
         }
     }
 
@@ -185,17 +189,13 @@ impl GpuMeter {
         self.counters.as_mut()?.busy()
     }
 
-    /// macOS: the accelerator's own "Device Utilization %", from `ioreg`.
+    /// macOS: the accelerator's own "Device Utilization %", as `ioreg`
+    /// shows it -- read from the I/O Registry here, in a few microseconds.
+    /// (Running `ioreg` for it, every two seconds, cost about 190 million
+    /// instructions each time: a quarter of all the app did while playing.)
     #[cfg(target_os = "macos")]
     fn busy(&mut self) -> Option<f32> {
-        let out = std::process::Command::new("ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output().ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        text.match_indices("\"Device Utilization %\"=")
-            .filter_map(|(at, key)| {
-                let digits: String = text[at + key.len()..].chars().take_while(|c| c.is_ascii_digit()).collect();
-                digits.parse::<f32>().ok()
-            })
-            .reduce(f32::max)
+        self.registry.as_ref()?.utilization()
     }
 
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
@@ -272,6 +272,106 @@ mod windows_gpu {
     }
 }
 
+/// The GPUs' own figures, in the I/O Registry: each accelerator's
+/// `PerformanceStatistics`, whose "Device Utilization %" is what `ioreg`
+/// and Activity Monitor show.
+#[cfg(target_os = "macos")]
+mod macos_gpu {
+    use core_foundation_sys::base::{kCFAllocatorDefault, CFAllocatorRef, CFGetTypeID, CFRelease, CFTypeRef};
+    use core_foundation_sys::dictionary::{CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef, CFMutableDictionaryRef};
+    use core_foundation_sys::number::{kCFNumberSInt64Type, CFNumberGetTypeID, CFNumberGetValue, CFNumberRef};
+    use core_foundation_sys::string::{kCFStringEncodingUTF8, CFStringCreateWithCString, CFStringRef};
+    use std::ffi::{c_char, CStr};
+
+    type IoObject = u32;
+    /// The default main port (`kIOMainPortDefault`).
+    const MAIN_PORT: u32 = 0;
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> CFMutableDictionaryRef;
+        fn IOServiceGetMatchingServices(main_port: u32, matching: CFDictionaryRef, existing: *mut IoObject) -> i32;
+        fn IOIteratorNext(iterator: IoObject) -> IoObject;
+        fn IORegistryEntryCreateCFProperty(
+            entry: IoObject,
+            key: CFStringRef,
+            allocator: CFAllocatorRef,
+            options: u32,
+        ) -> CFTypeRef;
+        fn IOObjectRelease(object: IoObject) -> i32;
+    }
+
+    /// A Core Foundation string, released when dropped.
+    struct Key(CFStringRef);
+
+    impl Key {
+        fn new(text: &CStr) -> Option<Self> {
+            // SAFETY: a valid C string; the result is checked.
+            let key = unsafe { CFStringCreateWithCString(kCFAllocatorDefault, text.as_ptr(), kCFStringEncodingUTF8) };
+            (!key.is_null()).then_some(Self(key))
+        }
+    }
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: created (so owned) in `new`.
+            unsafe { CFRelease(self.0.cast()) }
+        }
+    }
+
+    /// The keys looked up, made once. Kept on the sampling thread.
+    pub struct Registry {
+        statistics: Key,
+        utilization: Key,
+    }
+
+    impl Registry {
+        pub fn new() -> Option<Self> {
+            Some(Self { statistics: Key::new(c"PerformanceStatistics")?, utilization: Key::new(c"Device Utilization %")? })
+        }
+
+        /// The busiest GPU's use (0-100).
+        pub fn utilization(&self) -> Option<f32> {
+            let mut iterator: IoObject = 0;
+            // SAFETY: the matching dictionary is handed over (the call takes
+            // its reference); every object and property got is released,
+            // and the property is only read as the type it's checked to be.
+            unsafe {
+                let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
+                if matching.is_null() || IOServiceGetMatchingServices(MAIN_PORT, matching, &mut iterator) != 0 {
+                    return None;
+                }
+                let mut busiest: Option<f32> = None;
+                loop {
+                    let service = IOIteratorNext(iterator);
+                    if service == 0 {
+                        break;
+                    }
+                    let statistics = IORegistryEntryCreateCFProperty(service, self.statistics.0, kCFAllocatorDefault, 0);
+                    IOObjectRelease(service);
+                    if statistics.is_null() {
+                        continue;
+                    }
+                    if CFGetTypeID(statistics) == CFDictionaryGetTypeID() {
+                        let value = CFDictionaryGetValue(statistics.cast(), self.utilization.0.cast());
+                        let mut percent: i64 = 0;
+                        if !value.is_null()
+                            && CFGetTypeID(value) == CFNumberGetTypeID()
+                            && CFNumberGetValue(value as CFNumberRef, kCFNumberSInt64Type, (&mut percent as *mut i64).cast())
+                        {
+                            let percent = percent as f32;
+                            busiest = Some(busiest.map_or(percent, |b| b.max(percent)));
+                        }
+                    }
+                    CFRelease(statistics);
+                }
+                IOObjectRelease(iterator);
+                busiest
+            }
+        }
+    }
+}
+
 /// The share of the system's memory that's free (0 to 1), if it can be told.
 #[cfg(target_os = "linux")]
 pub fn free_memory_share() -> Option<f64> {
@@ -334,6 +434,31 @@ mod tests {
         }
         if let Some(free) = free_memory_share() {
             assert!((0.0..=1.0).contains(&free));
+        }
+    }
+
+    /// The I/O Registry read in-process says what `ioreg` says: the same
+    /// figure where there is one -- and none where there isn't (a virtual
+    /// machine's GPU, or a macOS that no longer keeps it), so the guard then
+    /// just doesn't count the GPU.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_gpu_figure_is_read_as_ioreg_shows_it() {
+        let key = "\"Device Utilization %\"=";
+        let busy = GpuMeter::new().busy();
+        let out = std::process::Command::new("ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let ioreg = text.find(key).map(|at| {
+            text[at + key.len()..].chars().take_while(char::is_ascii_digit).collect::<String>().parse::<f32>().unwrap()
+        });
+        match (busy, ioreg) {
+            // A moment apart: the GPU's use may have moved a little.
+            (Some(busy), Some(ioreg)) => {
+                assert!((0.0..=100.0).contains(&busy));
+                assert!((busy - ioreg).abs() <= 25.0, "registry {busy} vs ioreg {ioreg}");
+            }
+            (None, None) => {}
+            (busy, ioreg) => panic!("registry {busy:?} vs ioreg {ioreg:?}"),
         }
     }
 

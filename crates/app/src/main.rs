@@ -235,6 +235,10 @@ fn init_logging(crash_reports: bool) {
                 // are decoder warm-up that's discarded anyway.
                 .with_target("symphonia_bundle_mp3", tracing::Level::ERROR)
                 .with_target("symphonia_core", tracing::Level::WARN)
+                // The WAV reader notes every chunk it skips, such as the
+                // JUNK padding many WAV files carry, at every open (and the
+                // waveform opens the file again): the audio reads fine.
+                .with_target("symphonia_format_riff", tracing::Level::WARN)
                 .with_target("zbus", tracing::Level::ERROR)
                 // Warns "could not find pipe" on every connection attempt
                 // while Discord isn't running -- expected, and shown as the

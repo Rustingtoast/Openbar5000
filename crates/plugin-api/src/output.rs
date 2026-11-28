@@ -39,4 +39,12 @@ pub trait OutputSink: Send {
     fn set_volume(&mut self, _volume: f32) -> bool {
         false
     }
+
+    /// How many times the output has run dry mid-stream -- audio was due
+    /// and none had been written, so a gap was heard -- since the sink was
+    /// made. Pauses, seeks and flushes don't count. `0` (the default): the
+    /// sink can't tell.
+    fn underruns(&self) -> u64 {
+        0
+    }
 }

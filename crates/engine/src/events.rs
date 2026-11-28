@@ -14,7 +14,10 @@ pub enum EngineEvent {
     },
     PlaybackStateChanged(PlaybackState),
     Error(String),
-    Underrun,
+    /// The output ran dry while playing (see `OutputSink::underruns`):
+    /// decoding didn't keep up, as when the machine is at its limit. Sent
+    /// when it happens, with how often it has since the output was opened.
+    Underrun { total: u64 },
     /// Sent on a fresh load and again whenever the playlist's contents
     /// change (track removed, playlist cleared). `current_index` reflects
     /// what's still playing/loaded after the change, if anything.

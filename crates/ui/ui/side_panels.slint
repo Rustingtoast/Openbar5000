@@ -377,7 +377,9 @@ export component TabStripView inherits Rectangle {
     // Not cached (`cache-rendering-hint`): on the GPU renderer a cached
     // strip could keep drawing at its old, wider size after its panel was
     // made narrower -- over the panel beside it. It's a few tabs; drawing
-    // them is cheap.
+    // them is cheap. (Measured on macOS, Nov 2026: about 2% of the work
+    // while playing. Caching them inside an uncached clip was tried then,
+    // and a narrowed strip misbehaved when scrolled -- not worth it.)
 
     function scroll-to(offset: length) {
         root.offset = Math.clamp(offset, root.min-offset, 0px);

@@ -4671,8 +4671,12 @@ fn apply_event(
             window.set_loading_active(false);
             window.set_status_text(format!("Error: {message}").into());
         }
-        EngineEvent::Underrun => {
-            tracing::warn!("audio output underrun");
+        EngineEvent::Underrun { total } => {
+            // The 1st, 2nd, 4th, 8th, ...: a machine that stays too busy
+            // doesn't flood the log.
+            if total.is_power_of_two() {
+                tracing::warn!("audio output ran dry ({total} times so far): the system was too busy to keep up");
+            }
         }
         EngineEvent::PlaylistUpdated {
             tracks,

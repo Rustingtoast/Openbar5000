@@ -47,6 +47,9 @@ souvlaki = { version = "0.8", default-features = false }
 # which future Rust versions will reject.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# The GPU's use, from the I/O Registry (see `resources`). Already built for
+# the audio and window crates.
+core-foundation-sys = "0.8"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSDictionary", "NSValue", "NSObject"] }
 objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPNowPlayingInfoCenter", "MPMediaItem", "MPMediaEntity"] }

@@ -194,7 +194,9 @@ impl AudioOutput {
     pub fn device_changed(&self, name: &str, fallback: bool) {
         let status = if fallback {
             format!(
-                "Playing through {name}: {} isn\u{2019}t connected.",
+                // Unplugged, or there but not playing (a monitor's
+                // speakers while it's asleep).
+                "Playing through {name}: {} isn\u{2019}t available.",
                 self.settings.borrow().output_device_name
             )
         } else {

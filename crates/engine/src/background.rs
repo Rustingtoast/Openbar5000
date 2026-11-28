@@ -13,7 +13,12 @@ const BACKGROUND_NICENESS: libc::c_int = 10;
 /// per thread. Windows has a mode made for this: it lowers the thread's
 /// disk and memory priority too, so reading a folder's tags or a whole
 /// track for its waveform also stays out of the way of the file being
-/// played. Elsewhere this does nothing.
+/// played. macOS gives the thread the "utility" quality of service: the
+/// scheduler runs it behind the UI and the audio, and behind a game's
+/// threads (which run at the default or above), and keeps its disk reads
+/// out of their way too. Not "background", which would leave a waveform
+/// waiting minutes while anything else is busy. Elsewhere this does
+/// nothing.
 pub fn lower_thread_priority() {
     #[cfg(target_os = "linux")]
     // SAFETY: plain syscalls on the calling thread's own id. Raising
@@ -29,6 +34,12 @@ pub fn lower_thread_priority() {
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: a plain call on the calling thread. A failure (it can only
+    // lower a thread's class, never raise it) leaves it as it was.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
 }
 
@@ -48,6 +59,32 @@ mod tests {
         .unwrap();
         assert_eq!(lowered, (before + BACKGROUND_NICENESS).min(19));
         assert_eq!(niceness(), before);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    fn qos_class() -> libc::qos_class_t {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative = 0;
+        // SAFETY: the calling thread's own handle, and places for the answer.
+        unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative) };
+        class
+    }
+
+    #[test]
+    fn lowers_only_the_calling_thread() {
+        let before = qos_class();
+        let lowered = std::thread::spawn(move || {
+            lower_thread_priority();
+            qos_class()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(lowered as u32, libc::qos_class_t::QOS_CLASS_UTILITY as u32);
+        assert_eq!(qos_class() as u32, before as u32);
     }
 }
 

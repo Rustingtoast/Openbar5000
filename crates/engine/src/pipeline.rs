@@ -231,6 +231,11 @@ impl Pipeline {
         self.sink.queued_samples()
     }
 
+    /// See `OutputSink::underruns`.
+    pub fn underruns(&self) -> u64 {
+        self.sink.underruns()
+    }
+
     /// Inserts a plugin-provided effect ahead of the fixed volume stage.
     ///
     /// Not called yet: wiring loaded plugins (see `plugin-host::PluginRegistry`)

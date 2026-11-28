@@ -1,9 +1,10 @@
+use super::convert::{Converter, Format};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Stream, StreamConfig};
 use plugin_api::{OutputError, OutputSink};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The built-in [`OutputSink`], backed by `cpal`. Decoding/DSP happen on the
@@ -23,8 +24,14 @@ pub struct CpalSink {
     /// Applied in the audio callback (f32 bits), so changes are heard at
     /// once instead of after the queued audio.
     volume: Arc<AtomicU32>,
+    /// The track's format, as `configure` was last asked for.
     configured_rate: u32,
     configured_channels: u16,
+    /// Set when the device doesn't take the track's format: what turns it
+    /// into the one the stream runs in.
+    converter: Option<Converter>,
+    /// Counted by the audio callback (see `OutputSink::underruns`).
+    underruns: Arc<AtomicU64>,
 }
 
 /// An audio output the user can pick (Preferences > Output).
@@ -104,6 +111,8 @@ impl CpalSink {
             volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             configured_rate: 0,
             configured_channels: 0,
+            converter: None,
+            underruns: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -124,7 +133,123 @@ impl OutputSink for CpalSink {
         {
             return Ok(());
         }
+        self.flush_requested.store(false, Ordering::Release);
+        // The old stream is only replaced once a new one plays: should the
+        // track's format fail, the track playing carries on.
+        let track = Format { rate: sample_rate, channels };
+        let (stream, producer, converter) = match self.start_stream(track) {
+            Ok((stream, producer)) => (stream, producer, None),
+            // Not for other failures (the device not running, say): another
+            // format wouldn't help, and the error says what's wrong.
+            Err(direct @ OutputError::UnsupportedConfig { .. }) => {
+                // The device won't take the track's format (a headset that
+                // only runs at 48 kHz, say): played in the one it runs at,
+                // converted (see `convert`).
+                let Ok(device) = self.device.default_output_config() else {
+                    return Err(direct);
+                };
+                let output = Format { rate: device.sample_rate(), channels: device.channels() };
+                if output == track {
+                    return Err(direct);
+                }
+                let converter = Converter::new(track, output).map_err(|e| {
+                    tracing::warn!("{e}");
+                    direct
+                })?;
+                let (stream, producer) = self.start_stream(output)?;
+                tracing::info!(
+                    "{} doesn't take {} Hz, {} channel(s): playing at {} Hz, {} channel(s), converted",
+                    self.device_name,
+                    sample_rate,
+                    channels,
+                    output.rate,
+                    output.channels
+                );
+                (stream, producer, Some(converter))
+            }
+            Err(e) => return Err(e),
+        };
+        self.converter = converter;
+        self.stream = Some(stream);
+        self.producer = Some(producer);
+        self.configured_rate = sample_rate;
+        self.configured_channels = channels;
+        Ok(())
+    }
 
+    fn write(&mut self, samples: &[f32]) -> Result<(), OutputError> {
+        let producer = self
+            .producer
+            .as_mut()
+            .ok_or_else(|| OutputError::StreamError("sink not configured".into()))?;
+        match self.converter.as_mut() {
+            Some(converter) => converter.convert(samples, &mut |converted| push_all(producer, converted)),
+            None => push_all(producer, samples),
+        }
+        Ok(())
+    }
+
+    /// In the track's samples, converted or not.
+    fn free_samples(&self) -> Option<usize> {
+        let vacant = self.producer.as_ref()?.vacant_len();
+        Some(match &self.converter {
+            Some(converter) => converter.as_input_samples(vacant).saturating_sub(converter.held_input_samples()),
+            None => vacant,
+        })
+    }
+
+    /// In the track's samples, converted or not.
+    fn queued_samples(&self) -> usize {
+        let occupied = self.producer.as_ref().map_or(0, |p| p.occupied_len());
+        match &self.converter {
+            Some(converter) => converter.as_input_samples(occupied) + converter.held_input_samples(),
+            None => occupied,
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(converter) = self.converter.as_mut() {
+            converter.reset();
+        }
+        if self.stream.is_none() {
+            return;
+        }
+        self.flush_requested.store(true, Ordering::Release);
+        // The callback runs every few milliseconds; wait for it so the
+        // queue is really empty (and `queued_samples` says so) on return.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        while self.flush_requested.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn set_volume(&mut self, volume: f32) -> bool {
+        self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        true
+    }
+
+    fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
+}
+
+/// Writes all of `samples`, waiting while the ring is full.
+fn push_all(producer: &mut ringbuf::HeapProd<f32>, samples: &[f32]) {
+    let mut remaining = samples;
+    while !remaining.is_empty() {
+        let pushed = producer.push_slice(remaining);
+        remaining = &remaining[pushed..];
+        if pushed == 0 {
+            // Ring buffer is full; back off briefly rather than busy-spinning.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+impl CpalSink {
+    /// Opens a stream on the device in `format`, and the ring it plays from.
+    fn start_stream(&self, format: Format) -> Result<(Stream, ringbuf::HeapProd<f32>), OutputError> {
+        let Format { rate: sample_rate, channels } = format;
         // ~0.3s of buffering: enough to absorb decode-thread jitter. (Pause,
         // seek and track changes flush it, and volume is applied on the way
         // out, so only effects like the EQ wait for it.)
@@ -140,8 +265,12 @@ impl OutputSink for CpalSink {
 
         let err_fn = |err| tracing::error!("cpal output stream error: {err}");
         let flush_requested = self.flush_requested.clone();
-        flush_requested.store(false, Ordering::Release);
         let volume = self.volume.clone();
+        let underruns = self.underruns.clone();
+        // Whether the last callback was filled: running short after one
+        // that was is running dry (counted once, however long it lasts).
+        // Not after a flush, nor at the start, before audio first comes.
+        let mut flowing = false;
         // Realtime scheduling for the callback's thread, asked for once
         // it has run (see `realtime`).
         #[cfg(target_os = "linux")]
@@ -157,8 +286,15 @@ impl OutputSink for CpalSink {
                     if flush_requested.load(Ordering::Acquire) {
                         consumer.clear();
                         flush_requested.store(false, Ordering::Release);
+                        flowing = false;
                     }
                     let written = consumer.pop_slice(data);
+                    if written == data.len() {
+                        flowing = true;
+                    } else if flowing {
+                        flowing = false;
+                        underruns.fetch_add(1, Ordering::Relaxed);
+                    }
                     let gain = f32::from_bits(volume.load(Ordering::Relaxed));
                     if gain != 1.0 {
                         for sample in &mut data[..written] {
@@ -180,55 +316,6 @@ impl OutputSink for CpalSink {
         stream
             .play()
             .map_err(|e| OutputError::StreamError(e.to_string()))?;
-
-        self.stream = Some(stream);
-        self.producer = Some(producer);
-        self.configured_rate = sample_rate;
-        self.configured_channels = channels;
-        Ok(())
-    }
-
-    fn write(&mut self, samples: &[f32]) -> Result<(), OutputError> {
-        let producer = self
-            .producer
-            .as_mut()
-            .ok_or_else(|| OutputError::StreamError("sink not configured".into()))?;
-
-        let mut remaining = samples;
-        while !remaining.is_empty() {
-            let pushed = producer.push_slice(remaining);
-            remaining = &remaining[pushed..];
-            if pushed == 0 {
-                // Ring buffer is full; back off briefly rather than busy-spinning.
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
-        Ok(())
-    }
-
-    fn free_samples(&self) -> Option<usize> {
-        self.producer.as_ref().map(|p| p.vacant_len())
-    }
-
-    fn queued_samples(&self) -> usize {
-        self.producer.as_ref().map_or(0, |p| p.occupied_len())
-    }
-
-    fn flush(&mut self) {
-        if self.stream.is_none() {
-            return;
-        }
-        self.flush_requested.store(true, Ordering::Release);
-        // The callback runs every few milliseconds; wait for it so the
-        // queue is really empty (and `queued_samples` says so) on return.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        while self.flush_requested.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
-    fn set_volume(&mut self, volume: f32) -> bool {
-        self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        true
+        Ok((stream, producer))
     }
 }

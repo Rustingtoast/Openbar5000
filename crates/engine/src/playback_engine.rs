@@ -4,12 +4,12 @@ use crate::events::PlaybackState;
 use crate::library::scan_audio_files;
 use crate::metadata::load_metadata_parallel;
 use crate::output::CpalSink;
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Pipeline, PipelineError};
 use crate::playlist::{Playlist, Track};
 use crate::shuffle::{random_track, ShuffleOrder};
 use crate::{EngineCommand, EngineEvent, PlaybackMode};
 use crossbeam_channel::{Receiver, Sender};
-use plugin_api::OutputSink;
+use plugin_api::{DecodeError, OutputError, OutputSink};
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -109,6 +109,28 @@ struct EngineState {
     playlist_id: i64,
     /// The device actually playing.
     output_device: Option<String>,
+    /// The chosen device, when it's connected but wouldn't play -- macOS
+    /// lists a monitor's speakers while the monitor is asleep or switched
+    /// off, but they don't start -- and the devices connected then. Passed
+    /// over for the system default, as an unplugged one is, until an output
+    /// is chosen again or the devices connected change. (Not tried again
+    /// on a timer: each try could hold playback up.)
+    unstartable: Option<Unstartable>,
+    /// The output's underrun count last reported (or passed over, while
+    /// not playing: the end of a playlist playing out isn't one).
+    underruns_seen: u64,
+}
+
+struct Unstartable {
+    id: String,
+    devices: Vec<String>,
+}
+
+/// The ids of the output devices connected now, in order.
+fn connected_ids(devices: &[crate::output::OutputDeviceInfo]) -> Vec<String> {
+    let mut ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+    ids.sort();
+    ids
 }
 
 fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock: PlaybackClock) {
@@ -139,6 +161,8 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
         output_request: None,
         playlist_id: 1,
         output_device,
+        unstartable: None,
+        underruns_seen: 0,
     };
     let output_checks = OutputChecks::new();
 
@@ -175,7 +199,13 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                     }
                 }
                 Wake::OutputCheck => {
-                    if let Some(target) = output_target(&state) {
+                    let devices = crate::output::output_devices();
+                    // Devices came or went (the monitor back, say): the one
+                    // passed over gets another chance.
+                    if state.unstartable.as_ref().is_some_and(|u| u.devices != connected_ids(&devices)) {
+                        state.unstartable = None;
+                    }
+                    if let Some(target) = output_target(&state, &devices) {
                         if target != state.output_device {
                             switch_output(&mut state, &event_tx);
                         }
@@ -191,6 +221,7 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                     let _ = event_tx.send(EngineEvent::SpectrumUpdate { bars, peaks });
                 }
                 refill_output(&mut state, &command_rx, &event_tx);
+                report_underruns(&mut state, &event_tx);
             }
             true
         }));
@@ -371,11 +402,18 @@ fn handle_command(
         EngineCommand::Seek(_) if state.playlist.current().is_none() => {}
         EngineCommand::Seek(pos) => {
             drop_queued_audio(state, false);
-            if let Err(e) = state.pipeline.seek(pos) {
-                let _ = event_tx.send(EngineEvent::Error(e.to_string()));
-            } else {
-                state.samples_played =
-                    (pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64) as u64;
+            match state.pipeline.seek(pos) {
+                Ok(()) => {
+                    state.samples_played =
+                        (pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64) as u64;
+                }
+                // Past the end of the stream -- its length was only
+                // estimated (from an MP3's bitrate, say), or a remote control
+                // asked: the track is over, as if it had played to its end.
+                Err(PipelineError::Decode(DecodeError::EndOfStream)) => on_track_finished(state, event_tx),
+                Err(e) => {
+                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                }
             }
         }
         EngineCommand::Next => {
@@ -501,6 +539,8 @@ fn handle_command(
         }
         EngineCommand::SetOutputDevice(id) => {
             state.output_request = id;
+            // Chosen (again): tried at once.
+            state.unstartable = None;
             switch_output(state, event_tx);
         }
         EngineCommand::SetEqualizer(settings) => {
@@ -723,8 +763,16 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
         return Err(format!("There's no track {} in the playlist", index + 1));
     };
 
-    let decoder = Box::new(SymphoniaDecoder::new());
-    let info = state.pipeline.open_track(decoder, &track.path).map_err(|e| {
+    let mut opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
+    if let Err(PipelineError::Output(e)) = &opened {
+        // The chosen device wouldn't play: on the system default instead,
+        // and the track tried again there.
+        if pass_over_chosen_output(state, state.output_device.clone().as_deref(), e) {
+            switch_output(state, event_tx);
+            opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
+        }
+    }
+    let info = opened.map_err(|e| {
         let name = track.path.file_name().unwrap_or(track.path.as_os_str());
         format!("Can't play {}: {e}", name.to_string_lossy())
     })?;
@@ -864,6 +912,19 @@ fn set_playback_state(
         state.playback_state = new_state;
         let _ = event_tx.send(EngineEvent::PlaybackStateChanged(new_state));
     }
+    if new_state == PlaybackState::Playing {
+        // Counted from here: running dry while stopped or paused isn't one.
+        state.underruns_seen = state.pipeline.underruns();
+    }
+}
+
+/// Tells the UI when the output has run dry since it last did.
+fn report_underruns(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let total = state.pipeline.underruns();
+    if total > state.underruns_seen {
+        state.underruns_seen = total;
+        let _ = event_tx.send(EngineEvent::Underrun { total });
+    }
 }
 
 /// Drops the audio queued in the output but not heard yet, so a pause,
@@ -889,24 +950,49 @@ fn drop_queued_audio(state: &mut EngineState, resume_here: bool) {
     }
 }
 
+/// The chosen device, unless it's being passed over for not playing (see
+/// `EngineState::unstartable`).
+fn usable_request(state: &EngineState) -> Option<&str> {
+    let requested = state.output_request.as_deref()?;
+    match &state.unstartable {
+        Some(passed_over) if passed_over.id == requested => None,
+        _ => Some(requested),
+    }
+}
+
+/// After the output on `device` failed with `error`: if that was the
+/// chosen device, it's passed over for a while (see
+/// `EngineState::unstartable`) and `true` -- the system default is to be
+/// used instead.
+fn pass_over_chosen_output(state: &mut EngineState, device: Option<&str>, error: &OutputError) -> bool {
+    let Some(chosen) = usable_request(state).filter(|&chosen| device == Some(chosen)).map(str::to_string) else {
+        return false;
+    };
+    tracing::warn!("the chosen audio output won't play ({error}): on the system default for now");
+    let devices = connected_ids(&crate::output::output_devices());
+    state.unstartable = Some(Unstartable { id: chosen, devices });
+    true
+}
+
 /// The device playback should be on right now: the chosen one if it's
-/// connected, otherwise the system default. `None` when that can't be
-/// told (no devices at all) -- leave things as they are.
-fn output_target(state: &EngineState) -> Option<Option<String>> {
-    if let Some(requested) = &state.output_request {
+/// connected (and plays), otherwise the system default. `None` when that
+/// can't be told (no devices at all) -- leave things as they are.
+fn output_target(state: &EngineState, devices: &[crate::output::OutputDeviceInfo]) -> Option<Option<String>> {
+    if let Some(requested) = usable_request(state) {
         // Looked up even while playing on it, to notice it being unplugged.
-        if crate::output::output_devices().iter().any(|d| &d.id == requested) {
-            return Some(Some(requested.clone()));
+        if devices.iter().any(|d| d.id == requested) {
+            return Some(Some(requested.to_string()));
         }
     }
     crate::output::default_output_device().map(|device| Some(device.id))
 }
 
-/// Moves playback to the device `output_request` calls for, carrying on
-/// from what was audible: the old device's queued audio is dropped, so the
-/// decoder steps back to the heard position.
+/// Moves playback to the device `output_request` calls for (or the system
+/// default, while it's passed over), carrying on from what was audible:
+/// the old device's queued audio is dropped, so the decoder steps back to
+/// the heard position.
 fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
-    let sink = match CpalSink::open(state.output_request.as_deref()) {
+    let sink = match CpalSink::open(usable_request(state)) {
         Ok(sink) => sink,
         Err(e) => {
             let _ = event_tx.send(EngineEvent::Error(e.to_string()));
@@ -922,9 +1008,22 @@ fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     let id = sink.device_id().map(str::to_string);
     let name = sink.device_name().to_string();
     if let Err(e) = state.pipeline.replace_sink(Box::new(sink)) {
+        if let PipelineError::Output(error) = &e {
+            if pass_over_chosen_output(state, id.as_deref(), error) {
+                // The output playing now carries on -- unless it's another
+                // than the system default, which it then goes to.
+                let default = crate::output::default_output_device().map(|device| device.id);
+                if state.output_device != default {
+                    switch_output(state, event_tx);
+                }
+                return;
+            }
+        }
         let _ = event_tx.send(EngineEvent::Error(e.to_string()));
         return;
     }
+    // A new output, counted afresh.
+    state.underruns_seen = state.pipeline.underruns();
     tracing::info!("audio output: {name}");
     let fallback = state.output_request.is_some() && state.output_request != id;
     state.output_device = id;

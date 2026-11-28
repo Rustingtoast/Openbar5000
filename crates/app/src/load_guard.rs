@@ -135,10 +135,13 @@ impl LoadGuard {
     }
 
     fn set_level(&self, level: usize, now: Instant) -> Option<u32> {
+        let calmer = level < self.level.get();
         self.level.set(level);
         self.last_change.set(now);
         let limit = self.limit();
         match limit {
+            // A step back up is no new strain: not a warning.
+            Some(fps) if calmer => tracing::info!("the system is calmer: drawing at {fps} fps for now"),
             Some(fps) => tracing::warn!("drawing at {fps} fps for now"),
             None => tracing::info!("the system is fine again: drawing at the chosen frame rate"),
         }
