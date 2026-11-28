@@ -97,3 +97,32 @@ fn shuffle_mode_visits_every_track_once_before_repeating() {
 
     assert_eq!(visited, (0..TRACK_COUNT).collect());
 }
+
+/// A seek past the end of the stream -- a length only estimated from an
+/// MP3's bitrate can be longer than the audio, and a remote control can ask
+/// for any position -- ends the track as playing to its end would: on to
+/// the next, with no error.
+#[test]
+fn a_seek_past_the_end_goes_on_to_the_next_track() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::SetVolume(0.0));
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), fixture()]));
+    drain_until_playlist_updated(&engine);
+    engine.send(EngineCommand::Play);
+    assert_eq!(next_track_changed(&engine, Duration::from_secs(2)), 0);
+
+    // The fixture is ~2.1 s long.
+    engine.send(EngineCommand::Seek(Duration::from_secs(60)));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut next = None;
+    while Instant::now() < deadline && next.is_none() {
+        match engine.try_recv_event() {
+            Some(EngineEvent::TrackChanged { index, .. }) => next = Some(index),
+            Some(EngineEvent::Error(message)) => panic!("the seek was reported as an error: {message}"),
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    // Within a second: far sooner than the ~2 s left had it played on.
+    assert_eq!(next, Some(1));
+}

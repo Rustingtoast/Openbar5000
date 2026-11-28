@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::errors::Error as SymError;
+use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
@@ -189,7 +189,11 @@ impl Decoder for SymphoniaDecoder {
                     track_id: Some(self.track_id),
                 },
             )
-            .map_err(|e| DecodeError::CorruptStream(e.to_string()))?;
+            .map_err(|e| match e {
+                // Past the stream's end: there's nothing more to play.
+                SymError::SeekError(SeekErrorKind::OutOfRange) => DecodeError::EndOfStream,
+                e => DecodeError::CorruptStream(e.to_string()),
+            })?;
         let behind = (seeked.required_ts.get() - seeked.actual_ts.get()).max(0) as i128;
         self.skip_frames = match self.time_base {
             // Convert timebase units to frames at the output sample rate.

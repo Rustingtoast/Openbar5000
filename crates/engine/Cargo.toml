@@ -15,6 +15,7 @@ ringbuf.workspace = true
 crossbeam-channel.workspace = true
 tracing.workspace = true
 rustfft.workspace = true
+rubato.workspace = true
 rand.workspace = true
 image.workspace = true
 
@@ -23,6 +24,10 @@ image.workspace = true
 # icon; its blocking API is what's added.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+libc = "0.2"
+
+# macOS: background threads' quality of service (see `background`).
+[target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
 # Windows: cpal's `realtime` has the audio callback thread join MMCSS, the
