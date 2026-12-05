@@ -7,6 +7,9 @@
 //! the last few seconds: the GPU at `GPU_BUSY` or more -- the one that
 //! matters most, as the GPU is what a game and the visualizations share --
 //! the CPU at `CPU_BUSY` or more, or little memory left.
+//!
+//! It can be switched off (Preferences > Visualizations > Dynamic performance
+//! adjustment): the chosen frame rates then hold whatever the load.
 
 use crate::resources::{Sample, Usage};
 use std::cell::{Cell, RefCell};
@@ -37,6 +40,8 @@ const UNDONE_WITHIN: Duration = Duration::from_secs(30);
 
 pub struct LoadGuard {
     usage: Option<Arc<Usage>>,
+    /// Whether it backs off at all.
+    enabled: Cell<bool>,
     /// The last sample taken in.
     seen: Cell<u64>,
     samples: RefCell<VecDeque<Sample>>,
@@ -57,6 +62,7 @@ impl LoadGuard {
         let now = Instant::now();
         Self {
             usage,
+            enabled: Cell::new(true),
             seen: Cell::new(0),
             samples: RefCell::new(VecDeque::with_capacity(WINDOW)),
             level: Cell::new(0),
@@ -71,6 +77,9 @@ impl LoadGuard {
     /// limit)` when the frame rate limit changes (`None` inside: no limit
     /// any more).
     pub fn evaluate(&self, now: Instant) -> Option<Option<u32>> {
+        if !self.enabled.get() {
+            return None;
+        }
         let usage = self.usage.as_ref()?;
         let (count, sample) = usage.latest();
         if count == 0 || count == self.seen.replace(count) {
@@ -148,6 +157,25 @@ impl LoadGuard {
         limit
     }
 
+    /// Switches backing off on or off; off, any limit in force is lifted
+    /// at once. Whether the limit changed.
+    pub fn set_enabled(&self, enabled: bool) -> bool {
+        if self.enabled.replace(enabled) == enabled {
+            return false;
+        }
+        self.samples.borrow_mut().clear();
+        self.calm_needed.set(STEP_UP_AFTER);
+        let now = Instant::now();
+        self.calm_since.set(now);
+        let lifted = !enabled && self.level.get() > 0;
+        if lifted {
+            self.level.set(0);
+            self.last_change.set(now);
+            tracing::info!("dynamic performance adjustment off: drawing at the chosen frame rate");
+        }
+        lifted
+    }
+
     /// The frame rate limit in force, if any.
     pub fn limit(&self) -> Option<u32> {
         self.level.get().checked_sub(1).map(|step| STEPS[step])
@@ -192,6 +220,24 @@ mod tests {
         assert_eq!(feed(&guard, &mut now, &calm), Some(Some(30)));
         assert_eq!(feed(&guard, &mut now, &calm), Some(None));
         assert_eq!(guard.capped(60), 60);
+    }
+
+    #[test]
+    fn switched_off_it_lifts_the_limit_and_never_backs_off() {
+        let guard = LoadGuard::new(None);
+        let mut now = Instant::now();
+        let busy = [sample(95.0, 10.0); 3];
+        assert_eq!(feed(&guard, &mut now, &busy), Some(Some(30)));
+        // Off: the limit goes at once.
+        assert!(guard.set_enabled(false));
+        assert_eq!(guard.limit(), None);
+        assert_eq!(guard.capped(60), 60);
+        // Turning it off again changes nothing.
+        assert!(!guard.set_enabled(false));
+        // Back on: it starts weighing afresh, from a full window of samples.
+        assert!(!guard.set_enabled(true));
+        assert_eq!(feed(&guard, &mut now, &busy[..2]), None);
+        assert_eq!(feed(&guard, &mut now, &busy[..1]), Some(Some(30)));
     }
 
     #[test]

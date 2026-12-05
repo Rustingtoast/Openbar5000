@@ -8,35 +8,27 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// (feature, a line or two about it).
 pub const NOTES: &[(&str, &str)] = &[
     (
-        "Your year in review",
-        "From 20 December, a shiny card by the playback buttons opens your year in music: top songs, artists, genres and more.",
+        "Plugins",
+        "Scripts, themes and audio effects from anyone: the new Plugins menu, managed in Preferences \u{203a} Plugins. Switch them on and off and order them without restarting. Help \u{203a} Documentation \u{203a} Writing plugins shows how to make one.",
     ),
     (
-        "Listening statistics",
-        "View \u{203a} Statistics: plays, time listened, top songs, artists, genres and albums, by hour and by month.",
+        "A new year in review",
+        "Your year in music, all new and story-style: minutes counting up, your first song, an artist race, your listening clock and a summary card. From 1 December, and every past year any time in View \u{203a} Year in Review.",
     ),
     (
-        "Lyrics that follow along",
-        "The lyrics scroll with the song, synced or not, with the sung line lit up -- and a scroll look, like ink on parchment.",
+        "Documentation, built in",
+        "Help \u{203a} Documentation: the whole guide inside the app, searchable. The tour and what's new are in the View menu again too.",
     ),
     (
-        "A better lyrics editor",
-        "Ctrl+Enter stamps a line, Ctrl+P plays and pauses, Alt+arrows skip, all timestamps shift by a tenth of a second, and the line being sung shows as you sync.",
+        "Your choice of performance",
+        "Preferences \u{203a} Visualizations: turn off dynamic performance adjustment to keep your frame rates, or hide the waveform and spectrum altogether.",
     ),
     (
-        "Your record, your way",
-        "Customize Vinyl: any colour (with a colour picker), see-through vinyl and labels, or a picture of your own wrapped round it.",
-    ),
-    (
-        "Icons and themes",
-        "Eight app icons with holiday and pride versions, themes as CSS files to import and export, and a high-contrast theme.",
-    ),
-    (
-        "Smoother under load",
-        "With a demanding game running, Openbar5000 draws at a lower frame rate for a while instead of struggling -- and copes better when the system runs short.",
+        "Themes made easier",
+        "Download Example CSS saves a theme file with every colour explained, ready to edit and import.",
     ),
     (
         "Little things",
-        "Share Album copies an album's track list, the speaker icon mutes, tabs scroll when squeezed, and the artist info fits narrow panels.",
+        "The welcome tour no longer closes on a stray click beside it.",
     ),
 ];

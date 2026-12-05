@@ -54,4 +54,9 @@ impl PluginRegistry {
     pub fn loaded(&self) -> &[LoadedPlugin] {
         &self.plugins
     }
+
+    /// The plugins, to take their services out of.
+    pub fn into_loaded(self) -> Vec<LoadedPlugin> {
+        self.plugins
+    }
 }

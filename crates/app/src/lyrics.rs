@@ -116,7 +116,12 @@ pub fn format_timestamp(position: Duration) -> String {
 /// The byte range of the line containing byte offset `cursor` (without
 /// its line break).
 fn line_at(text: &str, cursor: usize) -> std::ops::Range<usize> {
-    let cursor = cursor.min(text.len());
+    // Within the text, and on a character's start: a cursor from before an
+    // edit could be inside an "é" now, and slicing there would panic.
+    let mut cursor = cursor.min(text.len());
+    while !text.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
     let start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
     let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
     start..end
@@ -187,12 +192,28 @@ fn parse_timestamp(stamp: &str) -> Option<Duration> {
     if !(0.0..60.0).contains(&seconds) {
         return None;
     }
-    Some(Duration::from_secs(minutes * 60) + Duration::from_secs_f64(seconds))
+    // Checked: an absurd minute count in a file mustn't overflow (a panic).
+    Duration::from_secs(minutes.checked_mul(60)?).checked_add(Duration::from_secs_f64(seconds))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_inside_a_character_doesnt_panic() {
+        // "é" is two bytes: byte 2 is inside it.
+        let text = "Ré\nnext";
+        let (stamped, _) = sync_line(text, 2, Duration::from_secs(1));
+        assert_eq!(stamped, "[00:01.00]Ré\nnext");
+        let (bare, at) = remove_timestamp("[00:01.00]日本\nx", 12);
+        assert_eq!((bare.as_str(), at), ("日本\nx", 0));
+        // A minute count too big for any song is no timestamp.
+        assert_eq!(parse_timestamp("307445734561825861:00"), None);
+        assert!(parse_timestamp("00:inf").is_none() && parse_timestamp("00:NaN").is_none());
+        // Past the end: the last line.
+        assert_eq!(sync_line("a\nb", 99, Duration::ZERO).0, "a\n[00:00.00]b");
+    }
 
     const LRC: &str = "[ar:Alexander Popov]\n[ti:Helpless]\n\
         [00:12.50]I don't know where to turn\n\

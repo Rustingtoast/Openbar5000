@@ -6,11 +6,12 @@ members = [
     "crates/engine",
     "crates/ui",
     "crates/app",
+    "crates/mcp",
     "plugins/gain-dsp",
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.12.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/Rustingtoast/Openbar5000"
@@ -59,6 +60,10 @@ serde_json = "1"
 ureq = "3"
 # Watches the media library's music folders for changes.
 notify = "8"
+# Plugins (see `app::mods`): Lua 5.4 built in, for scripts -- vendored,
+# so no system Lua is needed -- and their `plugin.toml` manifests.
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 # Local date, for the holiday logos.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 

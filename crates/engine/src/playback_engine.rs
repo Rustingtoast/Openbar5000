@@ -467,6 +467,12 @@ fn handle_command(
                 load_playlist(state, paths, event_tx);
             }
         }
+        EngineCommand::AppendFolder(dir) => {
+            let known: std::collections::HashSet<&std::path::Path> =
+                state.playlist.tracks().iter().map(|t| t.path.as_path()).collect();
+            let new: Vec<_> = scan_audio_files(&dir).into_iter().filter(|p| !known.contains(p.as_path())).collect();
+            append_to_playlist(state, new, event_tx);
+        }
         EngineCommand::PlayIndex(index) => play_index(state, index, event_tx),
         EngineCommand::PlayRandom { among } => play_random(state, among, event_tx),
         EngineCommand::RemoveIndex(index) => {
@@ -532,8 +538,26 @@ fn handle_command(
         EngineCommand::SetSpectrumEnabled(enabled) => {
             state.pipeline.set_spectrum_enabled(enabled);
         }
+        EngineCommand::SetPluginEffects(effects) => {
+            state.pipeline.set_plugin_effects(effects.take());
+        }
         EngineCommand::SetWaveformEnabled(enabled) => {
+            let turned_on = enabled && !state.waveform_enabled;
             state.waveform_enabled = enabled;
+            // Shown again mid-song: the song playing gets its waveform now,
+            // not only the next one.
+            // Hidden: a computation under way is stopped, freeing the CPU
+            // it was taking.
+            if !enabled {
+                if let Some(cancel) = state.waveform_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            if turned_on {
+                if let (Some(index), Some(path)) = (state.playlist.current_index(), state.playlist.current().map(|t| t.path.clone())) {
+                    spawn_waveform_computation(state, path, index, event_tx.clone());
+                }
+            }
         }
         EngineCommand::SetSpectrumConfig(config) => {
             state.pipeline.set_spectrum_config(config);

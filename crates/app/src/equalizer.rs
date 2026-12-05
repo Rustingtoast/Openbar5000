@@ -454,7 +454,9 @@ impl Equalizer {
     fn open_window(&self) {
         self.window.set_eq_status(SharedString::new());
         self.window.set_current_tab(EQUALIZER_TAB);
-        let _ = self.window.show();
+        // Preferences may be open already, on another tab: to the front,
+        // on this one.
+        crate::platform::show_in_front(self.window.window());
     }
 
     fn refresh(&self) {

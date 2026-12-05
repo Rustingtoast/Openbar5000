@@ -88,6 +88,52 @@ pub fn to_css(name: &str, colors: &ThemeColors) -> String {
     css
 }
 
+/// Where each colour shows, for the example file.
+fn colour_use(key: &str) -> &'static str {
+    match key {
+        "bg_base" => "the window behind everything: the playlist, the panels' gaps",
+        "bg_raised" => "panels, menus, dialogs and the Preferences window",
+        "bg_sunken" => "fields, lists and cards set into a panel (search box, statistics cards)",
+        "text_primary" => "most text: titles, songs, labels",
+        "text_muted" => "secondary text: artists, hints, times, column headers",
+        "accent" => "highlights: the playing song, selections, sliders, buttons, the played part of the waveform",
+        "accent_text" => "text drawn on the accent colour (a selected row, a primary button)",
+        "waveform_unplayed" => "the part of the waveform still to play",
+        "spectrum_bar" => "the spectrum analyzer's bars",
+        _ => "",
+    }
+}
+
+/// An example theme file to start from (Preferences > Appearance >
+/// Example CSS): `colors`, named `name`, with every line explained.
+pub fn example_css(name: &str, colors: &ThemeColors) -> String {
+    let mut css = String::from(
+        "/*\n\
+ * Openbar5000 example theme\n\
+ * ==========================\n\
+ *\n\
+ * A theme is just these colours. To make your own:\n\
+ *   1. Change the hex codes below (#rrggbb, or the short #rgb).\n\
+ *   2. Give it a name in --theme-name.\n\
+ *   3. Save, then Preferences > Appearance > Import CSS... and pick this file.\n\
+ *\n\
+ * Only the --theme-name and the colours below are read. Anything else\n\
+ * (selectors, fonts, url(), @import) is ignored, so it can't break anything.\n\
+ * A colour left out is taken from the theme in use when you import.\n\
+ * Tip: Export CSS... saves the theme in use the same way, to tweak.\n\
+ */\n\n:root {\n",
+    );
+    css.push_str("  /* The name shown in the theme list. */\n");
+    css.push_str(&format!("  --theme-name: \"{}\";\n", clean_name(name).replace('"', "'")));
+    for (key, label) in ThemeColors::FIELDS {
+        let color = colors.get(key).unwrap_or_default();
+        css.push_str(&format!("\n  /* {label}: {}. */\n", colour_use(key)));
+        css.push_str(&format!("  {}: {};\n", property(key), color_to_hex(color)));
+    }
+    css.push_str("}\n");
+    css
+}
+
 /// A theme read from a CSS file.
 #[derive(Debug, Clone)]
 pub struct Imported {
@@ -192,6 +238,18 @@ fn parse_color(value: &str) -> Option<slint::Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_example_explains_every_colour_and_imports_as_it_is() {
+        let css = example_css("My Theme", &base());
+        for (key, label) in ThemeColors::FIELDS {
+            assert!(!colour_use(key).is_empty(), "{key} has no explanation");
+            assert!(css.contains(label), "{label} isn't explained");
+        }
+        let imported = from_css(&css, &base()).unwrap();
+        assert_eq!(imported.name.as_deref(), Some("My Theme"));
+        assert!(imported.missing.is_empty());
+    }
 
     fn base() -> ThemeColors {
         let black = slint::Color::from_rgb_u8(0, 0, 0);

@@ -81,7 +81,7 @@ pub fn compute_peaks_cancellable(
         return compute_peaks_sequential(path, bucket_count, cancel);
     }
 
-    let total_frames = info.duration_ms * info.sample_rate as u64 / 1000;
+    let total_frames = info.duration_ms.saturating_mul(info.sample_rate as u64) / 1000;
     let slices: Vec<Result<Option<Vec<WaveformChannel>>, DecodeError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers as u64)
             .map(|i| {

@@ -3,11 +3,15 @@
 // log still shows when it's started from one (see `attach_parent_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod app_tests;
 mod artist_info;
 mod audio_output;
 mod color_picker;
+mod control;
 mod crash_report;
 mod discord_presence;
+mod docs;
 mod display_power;
 mod equalizer;
 mod holiday;
@@ -18,12 +22,15 @@ mod load_guard;
 mod lyrics;
 mod media_keys;
 mod media_library;
+mod mods;
 mod now_playing_file;
 mod platform;
 mod playlist_rows;
 mod playlists;
 mod properties;
 mod release_notes;
+#[cfg(test)]
+mod review_screenshots;
 mod resources;
 mod settings;
 mod spectrum_bars;
@@ -37,7 +44,6 @@ mod window_placement;
 mod wiring;
 
 use engine::PlaybackEngine;
-use plugin_host::PluginRegistry;
 use slint::ComponentHandle;
 use std::rc::Rc;
 use store::Store;
@@ -73,15 +79,14 @@ fn main() {
         startup_token,
     );
 
-    let plugins = PluginRegistry::scan();
-    tracing::info!("loaded {} plugin(s)", plugins.loaded().len());
-
     let window = MainWindow::new().expect("failed to create main window");
     placement.attach(&window);
     let engine = Rc::new(PlaybackEngine::spawn());
 
     // Kept alive for the duration of `run()` below -- see wiring::wire.
-    let ui_handles = wiring::wire(&window, engine, store.clone());
+    let ui_handles = Rc::new(wiring::wire(&window, engine, store.clone()));
+    // For testing: off unless OPENBAR5000_CONTROL is set.
+    control::start(ui_handles.clone());
     // For trying the layout at a given size: `OPENBAR5000_WINDOW_SIZE=760x500`.
     if let Some((width, height)) = std::env::var("OPENBAR5000_WINDOW_SIZE")
         .ok()
@@ -92,6 +97,7 @@ fn main() {
     }
 
     window.run().expect("UI event loop failed");
+    control::stop();
     ui_handles.quit();
     placement.save();
 }

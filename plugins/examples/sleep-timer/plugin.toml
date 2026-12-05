@@ -1,0 +1,8 @@
+id = "sleep-timer"
+name = "Sleep Timer"
+version = "1.0.0"
+author = "Openbar5000"
+description = "Fades the music out and pauses after 15, 30 or 60 minutes."
+api = 1
+permissions = ["playback", "menu"]
+script = "main.lua"

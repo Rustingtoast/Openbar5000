@@ -26,6 +26,14 @@ pub struct Settings {
     pub playlist_smart_grouping: bool,
     /// Holiday logos (issue #23); Pride Month shows regardless.
     pub holiday_logos: bool,
+    /// Dynamic performance adjustment (Preferences > Visualizations; on by
+    /// default): the frame rates back off while the system is at its limit
+    /// (see `load_guard`).
+    pub dynamic_performance: bool,
+    /// The waveform and spectrum (Preferences > Visualizations; on by
+    /// default): off, neither is computed or drawn, and the bottom row is
+    /// one slim bar, its room given to the panels above.
+    pub show_visualizations: bool,
     /// Pride flags mode: a different pride flag behind the logo each
     /// month.
     pub holiday_special_mode: bool,
@@ -108,6 +116,8 @@ impl Default for Settings {
             playlist_sort: SortMode::Manual,
             active_playlist: crate::store::DEFAULT_PLAYLIST_ID,
             holiday_logos: true,
+            dynamic_performance: true,
+            show_visualizations: true,
             holiday_special_mode: false,
             logo_icon: crate::logo_files::ICONS[0].id.to_string(),
             logo_pinned: String::new(),
@@ -362,6 +372,12 @@ impl Settings {
         if let Some(v) = get("holiday_logos") {
             settings.holiday_logos = v == "true";
         }
+        if let Some(v) = get("dynamic_performance") {
+            settings.dynamic_performance = v != "false";
+        }
+        if let Some(v) = get("show_visualizations") {
+            settings.show_visualizations = v != "false";
+        }
         if let Some(v) = get("holiday_special_mode") {
             settings.holiday_special_mode = v == "true";
         }
@@ -505,6 +521,8 @@ impl Settings {
             ("playlist_sort", self.playlist_sort.as_str().to_string()),
             ("playlist_smart_grouping", self.playlist_smart_grouping.to_string()),
             ("holiday_logos", self.holiday_logos.to_string()),
+            ("dynamic_performance", self.dynamic_performance.to_string()),
+            ("show_visualizations", self.show_visualizations.to_string()),
             ("active_playlist", self.active_playlist.to_string()),
             ("holiday_special_mode", self.holiday_special_mode.to_string()),
             ("logo_icon", self.logo_icon.clone()),
@@ -566,13 +584,40 @@ fn parse_eq_gains(value: &str) -> Option<[i32; engine::EQ_BAND_COUNT]> {
         .ok()
 }
 
-#[cfg(target_os = "macos")]
+/// Where the app keeps its files: [`system_config_dir`]. In tests, a
+/// temporary folder instead (each test thread's own, see
+/// `use_test_config_dir`), so no test ever touches the real one.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        TEST_CONFIG_DIR.with(|dir| dir.borrow().clone()).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("openbar5000-tests-{}", std::process::id()))
+        })
+    }
+    #[cfg(not(test))]
+    system_config_dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: `dir` as this thread's [`config_dir`].
+#[cfg(test)]
+pub fn use_test_config_dir(dir: PathBuf) {
+    TEST_CONFIG_DIR.with(|d| *d.borrow_mut() = Some(dir));
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     home_dir().join("Library/Application Support/Openbar5000")
 }
 
 #[cfg(target_os = "windows")]
-pub fn config_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
@@ -583,7 +628,8 @@ pub fn config_dir() -> PathBuf {
 /// a Flatpak, XDG_CONFIG_HOME is the app's own private config folder, the
 /// only place there it may write.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn config_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -592,6 +638,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
+#[cfg_attr(test, allow(dead_code))]
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -721,5 +768,19 @@ mod spectrum_range_tests {
             (loaded.first_note, loaded.last_note, loaded.a4_hz),
             (defaults.first_note, defaults.last_note, defaults.a4_hz)
         );
+    }
+
+    #[test]
+    fn dynamic_performance_and_visualizations_default_on_and_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        assert!(settings.dynamic_performance);
+        assert!(settings.show_visualizations);
+        settings.dynamic_performance = false;
+        settings.show_visualizations = false;
+        settings.save(&store);
+        let loaded = Settings::load(&store);
+        assert!(!loaded.dynamic_performance);
+        assert!(!loaded.show_visualizations);
     }
 }

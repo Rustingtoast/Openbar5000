@@ -390,3 +390,35 @@ fn next_skipping_a_track_while_paused_stays_paused() {
         "skipping while paused changed the state: {events:?} {later:?}"
     );
 }
+
+/// A music folder added to the library comes into the playlist: its songs
+/// not there yet, after what's there, the song playing kept. Added again,
+/// nothing doubles.
+#[test]
+fn append_folder_adds_only_whats_new_and_keeps_the_song_playing() {
+    let dir = std::env::temp_dir().join(format!("openbar5000-append-folder-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("disc 2")).unwrap();
+    let a = dir.join("a.wav");
+    let b = dir.join("disc 2/b.wav");
+    std::fs::copy(fixture(), &a).unwrap();
+    std::fs::copy(fixture(), &b).unwrap();
+    std::fs::write(dir.join("cover.jpg"), b"").unwrap();
+
+    let engine = PlaybackEngine::spawn();
+    // Already in the playlist: another song, and one from the folder.
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), a.clone()]));
+    assert_eq!(next_playlist_update(&engine), (2, None));
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+
+    engine.send(EngineCommand::AppendFolder(dir.clone()));
+    // Only b is new; the first song still plays.
+    assert_eq!(next_playlist_update(&engine), (3, Some(0)));
+
+    // Again: nothing new, so the playlist is left alone.
+    engine.send(EngineCommand::AppendFolder(dir.clone()));
+    engine.send(EngineCommand::RemoveIndex(2));
+    assert_eq!(next_playlist_update(&engine), (2, Some(0)));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

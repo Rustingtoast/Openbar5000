@@ -1,5 +1,7 @@
 use crate::proxy::{DecoderProxy, DspProxy, OutputProxy};
+use crate::proxy::SharedLibrary;
 use libloading::{Library, Symbol};
+use std::sync::Arc;
 use plugin_api::abi::{self, PluginEntryFn, PluginManifest};
 use std::fmt;
 use std::path::Path;
@@ -42,18 +44,18 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// A loaded plugin `cdylib`, kept alive for as long as its proxied services
-/// (`decoder`/`dsp`/`output`) are in use. Dropping this unloads the library,
-/// which is only safe once all proxies obtained from it have themselves been
-/// dropped -- `plugin-host` callers must not let a proxy outlive its
-/// `LoadedPlugin`.
+/// A loaded plugin `cdylib` and the services it offers. Each proxy shares
+/// the library, so one may be taken out and outlive this (an effect sent to
+/// the playback thread): the library unloads once the last of them goes.
 pub struct LoadedPlugin {
-    _library: Library,
     pub name: String,
     pub version: String,
     pub decoder: Option<DecoderProxy>,
     pub dsp: Option<DspProxy>,
     pub output: Option<OutputProxy>,
+    // Each proxy holds the library too, so taking one away (an effect to
+    // the playback thread) keeps it loaded for as long as that one lives.
+    _library: SharedLibrary,
 }
 
 /// Loads a single plugin `cdylib` from `path`, negotiating the ABI version
@@ -65,7 +67,7 @@ pub struct LoadedPlugin {
 /// library is inherently unsafe, since we're trusting it to honor the vtable
 /// contract.
 pub unsafe fn load_plugin(path: &Path) -> Result<LoadedPlugin, LoadError> {
-    let library = Library::new(path).map_err(|e| LoadError::Io(e.to_string()))?;
+    let library = Arc::new(Library::new(path).map_err(|e| LoadError::Io(e.to_string()))?);
 
     let entry: Symbol<PluginEntryFn> = library
         .get(abi::PLUGIN_ENTRY_SYMBOL.as_bytes())
@@ -90,19 +92,19 @@ pub unsafe fn load_plugin(path: &Path) -> Result<LoadedPlugin, LoadError> {
 
     let decoder = manifest
         .create_decoder
-        .map(|create| DecoderProxy::new(create()));
-    let dsp = manifest.create_dsp.map(|create| DspProxy::new(create()));
+        .map(|create| DecoderProxy::new(create(), Some(library.clone())));
+    let dsp = manifest.create_dsp.map(|create| DspProxy::new(create(), Some(library.clone())));
     let output = manifest
         .create_output
-        .map(|create| OutputProxy::new(create()));
+        .map(|create| OutputProxy::new(create(), Some(library.clone())));
 
     Ok(LoadedPlugin {
-        _library: library,
         name,
         version,
         decoder,
         dsp,
         output,
+        _library: library,
     })
 }
 

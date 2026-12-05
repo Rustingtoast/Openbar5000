@@ -258,7 +258,7 @@ mod windows_gpu {
                 }
                 // Only valid figures (status 0, or 1: new data): a process
                 // that just ended can leave one that isn't.
-                let items = buffer[..count as usize].iter().filter(|item| item.FmtValue.CStatus <= 1).map(|item| {
+                let items = buffer[..(count as usize).min(buffer.len())].iter().filter(|item| item.FmtValue.CStatus <= 1).map(|item| {
                     let name = item.szName.to_string().unwrap_or_default();
                     (name, item.FmtValue.Anonymous.doubleValue)
                 });

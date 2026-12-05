@@ -269,6 +269,42 @@ impl Playlists {
         self.append(self.active.get(), paths);
     }
 
+    /// Adds the songs in folder `dir` not in the active playlist yet to its
+    /// end (a music folder just added to the library).
+    pub fn add_folder_to_active(self: &Rc<Self>, dir: PathBuf) {
+        let id = self.active.get();
+        if id == self.held.get() {
+            // Shown: the engine searches the folder, off this thread.
+            self.engine.send(EngineCommand::AppendFolder(dir));
+            return;
+        }
+        // Not shown (the library's songs are): searched on a thread of its
+        // own, since a big folder takes a while, and added once it's done.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("folder search".into())
+            .spawn(move || {
+                let _ = tx.send(engine::scan_audio_files(&dir));
+            });
+        if spawned.is_err() {
+            return;
+        }
+        fn wait(playlists: std::rc::Weak<Playlists>, id: i64, rx: std::sync::mpsc::Receiver<Vec<PathBuf>>) {
+            slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+                let Some(this) = playlists.upgrade() else { return };
+                match rx.try_recv() {
+                    Ok(found) => {
+                        let known: std::collections::HashSet<PathBuf> = this.store.playlist_paths(id, true).into_iter().collect();
+                        this.append(id, found.into_iter().filter(|p| !known.contains(p)).collect());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => wait(playlists, id, rx),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                }
+            });
+        }
+        wait(Rc::downgrade(self), id, rx);
+    }
+
     fn append(&self, id: i64, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -300,7 +336,7 @@ impl Playlists {
         let active = self.list.borrow().iter().position(|p| p.id == self.active.get());
         self.manager.set_selected(active.map_or(-1, |i| i as i32));
         self.manager.set_renaming(-1);
-        let _ = self.manager.show();
+        crate::platform::show_in_front(self.manager.window());
     }
 }
 

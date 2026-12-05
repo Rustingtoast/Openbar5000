@@ -22,6 +22,8 @@ export component InfoView inherits Rectangle {
 
     if root.rows.length == 0: Text {
         text: "Nothing playing";
+        // The same size as the lyrics' "Nothing playing", beside it.
+        font-size: 14px;
         color: Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -530,6 +532,8 @@ export component ArtistView inherits Rectangle {
 
     if root.state == "nothing": Text {
         text: "Nothing playing";
+        // The same size as the lyrics' "Nothing playing", beside it.
+        font-size: 14px;
         color: Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;

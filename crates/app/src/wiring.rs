@@ -76,12 +76,32 @@ const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// The FFT sizes Preferences offers, in its ComboBox's order.
 const FFT_SIZES: [usize; 5] = [1024, 2048, 4096, 8192, 16384];
 
+/// The panels hidden with the visualizations off (or none, with them on).
+fn hidden_panels(layout: &Layout, show_visualizations: bool) -> Vec<PanelKind> {
+    if show_visualizations {
+        return Vec::new();
+    }
+    let mut hidden = vec![PanelKind::Spectrum];
+    if layout.contains(PanelKind::SeekSlider) {
+        hidden.push(PanelKind::Waveform);
+    }
+    // Only the cover beside them, and only if the ART tab has it too: one
+    // the user put elsewhere stays.
+    if layout.in_tabs(PanelKind::AlbumArt) && layout.covers_only_beside_visualizations() {
+        hidden.push(PanelKind::AlbumArt);
+    }
+    hidden
+}
+
 /// Resources the caller must keep alive for as long as the window's event
 /// loop runs: the timer that drains [`EngineEvent`]s, and the (initially
 /// hidden) secondary dialogs it may show on request. None of these fields
 /// are read again after `wire()` returns -- they only need to not be dropped.
 #[allow(dead_code)]
 pub struct UiHandles {
+    /// The main window and the engine, for the remote control (`crate::control`).
+    pub main_window: slint::Weak<MainWindow>,
+    pub engine: Rc<PlaybackEngine>,
     pub event_poll_timer: Rc<Timer>,
     pub properties_window: PropertiesWindow,
     pub about_window: AboutWindow,
@@ -97,6 +117,11 @@ pub struct UiHandles {
     pub logo_preview_window: ui::LogoPreviewWindow,
     /// View > Statistics.
     pub stats_window: ui::StatsWindow,
+    /// Help > Documentation, and its state.
+    pub docs_window: ui::DocsWindow,
+    pub _docs: Rc<crate::docs::Docs>,
+    /// The plugins: unloaded at quitting.
+    pub plugins: Rc<crate::mods::app::Plugins>,
     pub playlist_manager_window: PlaylistManagerWindow,
     pub playlists: Rc<Playlists>,
     pub media_keys_timer: Rc<Timer>,
@@ -112,6 +137,7 @@ impl UiHandles {
     /// saved, as when it ends -- the event poll only saves it every
     /// `Listening::SAVE_EVERY` seconds.
     pub fn quit(&self) {
+        self.plugins.quit();
         if let Some(listening) = self.listening.borrow_mut().take() {
             listening.finish(&self.store);
         }
@@ -192,6 +218,17 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let color_picker = crate::color_picker::ColorPicker::new();
     let logo_preview_window = ui::LogoPreviewWindow::new().expect("failed to create the icon preview window");
     let stats_window = ui::StatsWindow::new().expect("failed to create the statistics window");
+    let docs_window = ui::DocsWindow::new().expect("failed to create the documentation window");
+    let docs = crate::docs::Docs::wire(&docs_window);
+    {
+        let docs = docs.clone();
+        let docs_weak = docs_window.as_weak();
+        window.on_docs_clicked(move || {
+            if let Some(docs_window) = docs_weak.upgrade() {
+                docs.show(&docs_window);
+            }
+        });
+    }
     let properties_editor =
         PropertiesEditor::wire(&properties_window, engine.clone(), store.clone(), color_picker.clone());
 
@@ -212,9 +249,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let about_window_weak = about_window.as_weak();
         window.on_about_clicked(move || {
             if let Some(window) = about_window_weak.upgrade() {
-                if let Err(e) = window.show() {
-                    tracing::warn!("couldn't show the about window: {e}");
-                }
+                crate::platform::show_in_front(window.window());
             }
         });
     }
@@ -263,6 +298,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         color_picker.window(),
         &logo_preview_window,
         &stats_window,
+        &docs_window,
     );
     themed_windows.apply(&initial_colors);
 
@@ -278,6 +314,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         color_picker.window(),
         &logo_preview_window,
         &stats_window,
+        &docs_window,
     ));
     let show_logo = {
         let settings = settings.clone();
@@ -348,13 +385,15 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     // The card by the playback buttons: in the review's season, with enough
-    // listened (checked again hourly, below).
+    // listened; and View > Year in Review's years (checked again hourly,
+    // below).
     let show_review_card = {
         let store = store.clone();
         let window_weak = window.as_weak();
         Rc::new(move || {
             if let Some(window) = window_weak.upgrade() {
                 window.set_review_card_visible(crate::stats_view::review_offered(&store).is_some());
+                window.set_review_years(ModelRc::from(Rc::new(VecModel::from(crate::stats_view::review_years(&store)))));
             }
         })
     };
@@ -417,23 +456,55 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             next_overlay();
         });
     }
-    {
-        let store = store.clone();
+    // An overlay asked for (a menu, the card): shown at once, and whatever
+    // was showing comes back after.
+    let show_overlay = {
         let overlays = overlays.clone();
         let window_weak = window.as_weak();
-        window.on_review_card_clicked(move || {
+        Rc::new(move |name: &'static str| {
             let Some(window) = window_weak.upgrade() else { return };
-            let Some(year) = crate::stats_view::review_offered(&store) else { return };
-            // Whatever was showing comes back after.
             let showing = window.get_modal();
-            if !showing.is_empty() && showing != "year-review" {
-                if let Some(name) = ["welcome", "whats-new", "review-announce"].into_iter().find(|n| *n == showing.as_str()) {
-                    overlays.borrow_mut().push_front(name);
+            if showing != name {
+                if let Some(was) = ["welcome", "whats-new", "review-announce"].into_iter().find(|n| *n == showing.as_str()) {
+                    overlays.borrow_mut().retain(|queued| *queued != was);
+                    overlays.borrow_mut().push_front(was);
                 }
             }
+            // Asked for: not shown again from the queue.
+            overlays.borrow_mut().retain(|queued| *queued != name);
+            window.set_modal(name.into());
+        })
+    };
+    let show_review = {
+        let store = store.clone();
+        let window_weak = window.as_weak();
+        let show_overlay = show_overlay.clone();
+        Rc::new(move |year: i32| {
+            let Some(window) = window_weak.upgrade() else { return };
             window.set_year_review(crate::stats_view::year_review(&store, year));
-            window.set_modal("year-review".into());
+            show_overlay("year-review");
+        })
+    };
+    {
+        let store = store.clone();
+        let show_review = show_review.clone();
+        window.on_review_card_clicked(move || {
+            if let Some(year) = crate::stats_view::review_offered(&store) {
+                show_review(year);
+            }
         });
+    }
+    {
+        let show_review = show_review.clone();
+        window.on_review_year_chosen(move |year| show_review(year));
+    }
+    {
+        let show_overlay = show_overlay.clone();
+        window.on_welcome_clicked(move || show_overlay("welcome"));
+    }
+    {
+        let show_overlay = show_overlay.clone();
+        window.on_whats_new_clicked(move || show_overlay("whats-new"));
     }
     // Once the window is up.
     {
@@ -579,6 +650,58 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         &theme_registry.borrow(),
         &initial_theme_id,
     );
+
+    // --- Plugins (see `crate::mods`) -------------------------------------
+    let plugins = {
+        let manager = crate::mods::Manager::new(
+            store.clone(),
+            crate::mods::search_dirs(),
+            Some(crate::settings::config_dir().join("plugin-data")),
+        );
+        let playlist = {
+            let playlist_view_state = playlist_view_state.clone();
+            Box::new(move || {
+                playlist_view_state
+                    .try_borrow()
+                    .map(|state| state.tracks.iter().map(crate::mods::app::track_info).collect())
+                    .unwrap_or_default()
+            })
+        };
+        let on_themes = {
+            let theme_registry = theme_registry.clone();
+            let settings = settings.clone();
+            let themed_windows = themed_windows.clone();
+            let settings_window_weak = settings_window.as_weak();
+            Box::new(move |themes: Vec<(String, std::path::PathBuf)>| {
+                theme_registry.borrow_mut().set_plugin_themes(&themes);
+                let id = settings.borrow().theme_id.clone();
+                let registry = theme_registry.borrow();
+                // A plugin's theme chosen: shown once its plugin has loaded
+                // (after the theme was first applied, at start), and the
+                // default one if its plugin is gone.
+                if id.starts_with(theme::PLUGIN_THEME) {
+                    if let Some(entry) = registry.find(&id).or_else(|| registry.find("dark")) {
+                        themed_windows.apply(&entry.colors);
+                    }
+                }
+                if let Some(settings_window) = settings_window_weak.upgrade() {
+                    // Its plugin gone: the default theme is what's shown.
+                    let shown = if registry.find(&id).is_some() { id.as_str() } else { "dark" };
+                    refresh_theme_list(&settings_window, &registry, shown);
+                }
+            })
+        };
+        crate::mods::app::Plugins::wire(
+            manager,
+            window,
+            &settings_window,
+            &docs_window,
+            docs.clone(),
+            engine.clone(),
+            playlist,
+            on_themes,
+        )
+    };
 
     playlist_view_state.borrow_mut().grouping = settings.borrow().playlist_grouping;
     playlist_view_state.borrow_mut().list_view = settings.borrow().playlist_list_view;
@@ -885,7 +1008,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             }
         });
     }
-    wire_layout(window, &engine, &settings, &store, &track_panels);
+    wire_layout(window, &settings_window, &engine, &settings, &store, &track_panels);
 
     let initial_playback_mode = settings.borrow().playback_mode;
     sync_playback_mode_window(window, initial_playback_mode);
@@ -1027,9 +1150,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             if let Some(window) = settings_window_weak.upgrade() {
                 // Advanced frame rates: seen only when opened on purpose.
                 window.set_performance_advanced_open(false);
-                if let Err(e) = window.show() {
-                    tracing::warn!("couldn't show the settings window: {e}");
-                }
+                // Open already, maybe behind the player: to the front.
+                crate::platform::show_in_front(window.window());
             }
         });
     }
@@ -1073,6 +1195,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // Backs the frame rates off while the system is at its limit (a game
     // running): see `load_guard`.
     let load_guard = Rc::new(crate::load_guard::LoadGuard::new(crate::resources::start()));
+    load_guard.set_enabled(settings.borrow().dynamic_performance);
+    settings_window.set_dynamic_performance(settings.borrow().dynamic_performance);
     // The frame rates: a preset, or set by hand under Advanced (Custom).
     let apply_rates = {
         let settings = settings.clone();
@@ -1098,6 +1222,19 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         })
     };
     apply_rates();
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let load_guard = load_guard.clone();
+        let apply_rates = apply_rates.clone();
+        settings_window.on_dynamic_performance_toggled(move |on| {
+            settings.borrow_mut().dynamic_performance = on;
+            settings.borrow().save(&store);
+            load_guard.set_enabled(on);
+            // The note about a limit goes too, if one was in force.
+            apply_rates();
+        });
+    }
     {
         let settings = settings.clone();
         let store = store.clone();
@@ -1345,9 +1482,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             };
             editor.set_theme_name("".into());
             set_editor_fields(&editor, &colors);
-            if let Err(e) = editor.show() {
-                tracing::warn!("couldn't show the theme editor window: {e}");
-            }
+            crate::platform::show_in_front(editor.window());
         });
     }
     {
@@ -1586,6 +1721,36 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             let text = match std::fs::write(&path, crate::theme_css::to_css(&entry.label, &entry.colors)) {
                 Ok(()) => format!("Exported \u{201c}{}\u{201d}.", entry.label),
                 Err(e) => format!("Couldn\u{2019}t export it: {e}"),
+            };
+            settings_window.set_theme_status(text.into());
+        });
+    }
+    {
+        let theme_registry = theme_registry.clone();
+        let settings = settings.clone();
+        let settings_window_weak = settings_window.as_weak();
+        settings_window.on_example_theme_clicked(move || {
+            let Some(settings_window) = settings_window_weak.upgrade() else { return };
+            // The theme in use, as the colours to start from (the default
+            // one, as shown, if the chosen one's plugin is gone).
+            let current = settings.borrow().theme_id.clone();
+            let entry = {
+                let registry = theme_registry.borrow();
+                registry.find(&current).or_else(|| registry.find("dark")).cloned()
+            };
+            let Some(entry) = entry else { return };
+            let Some(path) = platform::file_dialog_over(settings_window.window())
+                .set_title("Save the example theme")
+                .add_filter("CSS theme", &["css"])
+                .set_file_name("example.css")
+                .save_file()
+            else {
+                return;
+            };
+            let path = if path.extension().is_none() { path.with_extension("css") } else { path };
+            let text = match std::fs::write(&path, crate::theme_css::example_css("My Theme", &entry.colors)) {
+                Ok(()) => "Saved the example: open it in a text editor, change the colours, then Import CSS.".to_string(),
+                Err(e) => format!("Couldn\u{2019}t save it: {e}"),
             };
             settings_window.set_theme_status(text.into());
         });
@@ -2251,6 +2416,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // What the engine was last told, so it's only told about changes.
     let spectrum_requested = Cell::new(None);
     let poll_timer = event_poll_timer.clone();
+    let plugins_for_poll = plugins.clone();
 
     let clock = engine.clock().clone();
     let shown_position = Cell::new(Duration::ZERO);
@@ -2263,6 +2429,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let settings_window_weak = settings_window.as_weak();
     let initial_poll_interval = poll_interval(settings.borrow().visualization_fps);
     let apply_rates = apply_rates.clone();
+    let engine_for_control = engine.clone();
     event_poll_timer.start(TimerMode::Repeated, initial_poll_interval, move || {
         let Some(window) = window_weak.upgrade() else {
             return;
@@ -2285,6 +2452,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                     if let EngineEvent::PlaybackStateChanged(state) = event {
                         playback_state.set(state);
                     }
+                    plugins_for_poll.engine_event(&event);
                     if let EngineEvent::TrackChanged { track, .. } = &event {
                         if let Some(previous) = listening.borrow_mut().take() {
                             previous.finish(&play_count_store);
@@ -2410,7 +2578,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             window.window().request_redraw();
         }
         let hidden = unseen || frames.starved();
-        let spectrum_shown = window.get_panel_slots().iter().any(|slot| slot.kind == "spectrum");
+        let spectrum_shown = settings.borrow().show_visualizations
+            && window.get_panel_slots().iter().any(|slot| slot.kind == "spectrum");
         let want_spectrum = spectrum_shown && !hidden;
         if spectrum_requested.replace(Some(want_spectrum)) != Some(want_spectrum) {
             engine.send(EngineCommand::SetSpectrumEnabled(want_spectrum));
@@ -2468,6 +2637,11 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         logo_timer,
         logo_preview_window,
         stats_window,
+        docs_window,
+        _docs: docs,
+        main_window: window.as_weak(),
+        engine: engine_for_control,
+        plugins,
         playlist_manager_window,
         playlists,
         media_keys_timer,
@@ -3229,7 +3403,7 @@ impl LyricsEditor {
         self.window.set_text(text.into());
         self.window.set_status("".into());
         self.window.set_busy(false);
-        let _ = self.window.show();
+        crate::platform::show_in_front(self.window.window());
         self.window.invoke_place_cursor(0);
     }
 
@@ -3668,6 +3842,7 @@ fn drop_label(drop: Drop, target: PanelKind) -> String {
 /// layout itself lives in `settings` (it's saved with them).
 fn wire_layout(
     window: &MainWindow,
+    settings_window: &SettingsWindow,
     engine: &Rc<PlaybackEngine>,
     settings: &Rc<RefCell<Settings>>,
     store: &Rc<Store>,
@@ -3706,10 +3881,20 @@ fn wire_layout(
         let track_panels = track_panels.clone();
         let window_weak = window.as_weak();
         Rc::new(move || {
-            let layout = settings.borrow().layout.clone();
+            let (layout, show_visualizations) = {
+                let settings = settings.borrow();
+                (settings.layout.clone(), settings.show_visualizations)
+            };
             let mut state = state.borrow_mut();
             let (width, height) = state.area;
-            state.placement = layout.place(width, height);
+            // Visualizations off, the bottom becomes one slim bar: no
+            // spectrum; no waveform where there's a seek slider already
+            // (without one, its place stays, as a plain seek bar); and no
+            // cover beside them when the ART tab has it. Their room goes to
+            // the panels above (see `layout::place_hiding`).
+            let hidden = hidden_panels(&layout, show_visualizations);
+            let hidden = hidden.as_slice();
+            state.placement = layout.place_hiding(width, height, hidden);
             sync_model(
                 &slots,
                 state
@@ -3778,7 +3963,8 @@ fn wire_layout(
             // (The spectrum is switched by the event poll, which also knows
             // whether the window can be seen at all.)
             let (waveform, album_art, biography) = (
-                visible(PanelKind::Waveform),
+                // Shown as a plain seek slider when visualizations are off.
+                visible(PanelKind::Waveform) && show_visualizations,
                 // The vinyl's label is the cover too.
                 visible(PanelKind::AlbumArt) || visible(PanelKind::Vinyl),
                 visible(PanelKind::Biography),
@@ -3807,6 +3993,26 @@ fn wire_layout(
         })
     };
     relayout();
+
+    // Preferences > Visualizations > Show the waveform and spectrum: off, the
+    // waveform panel is a plain seek slider and the spectrum panel empty,
+    // and neither is worked out (the spectrum's switch is the event poll's).
+    window.set_show_visualizations(settings.borrow().show_visualizations);
+    settings_window.set_show_visualizations(settings.borrow().show_visualizations);
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let relayout = relayout.clone();
+        let window_weak = window.as_weak();
+        settings_window.on_show_visualizations_toggled(move |on| {
+            settings.borrow_mut().show_visualizations = on;
+            settings.borrow().save(&store);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_show_visualizations(on);
+            }
+            relayout();
+        });
+    }
 
     // Applies a structural edit to the panel at `slot_index`, then saves.
     let edit_slot = {
@@ -4906,5 +5112,88 @@ mod tests {
             waveform_outline_path(&channel),
             "M 0 -0.500 L 1 -1.000 L 1 1.000 L 0 0.250 Z"
         );
+    }
+
+    /// Visualizations off in the default layout: the bottom is one slim
+    /// bar -- the seek slider and the playback options -- with no cover
+    /// beside it (the ART tab still has it), and the panels above get the
+    /// rest. On again, everything is back where it was.
+    #[test]
+    fn visualizations_off_leave_one_slim_bar_at_the_bottom() {
+        let layout = Layout::default_with(true, true);
+        let (width, height) = (1384.0, 724.0);
+        let kinds = |p: &Placement| p.slots.iter().map(|s| s.kind).collect::<Vec<_>>();
+        let slot = |p: &Placement, kind: PanelKind| p.slots.iter().find(|s| s.kind == kind).map(|s| s.rect);
+
+        let off = layout.place_hiding(width, height, &hidden_panels(&layout, false));
+        for gone in [PanelKind::Spectrum, PanelKind::Waveform] {
+            assert!(!kinds(&off).contains(&gone), "{gone:?} still shown");
+        }
+        // The cover is only in the ART tab now, not at the bottom.
+        let covers: Vec<_> = off.slots.iter().filter(|s| s.kind == PanelKind::AlbumArt).collect();
+        assert!(covers.iter().all(|s| s.rect.y < height / 2.0), "a cover still at the bottom");
+        // The seek bar and the playback options share one slim row, both
+        // their usual height, at the very bottom above the status bar.
+        let seek = slot(&off, PanelKind::SeekSlider).unwrap();
+        let options = slot(&off, PanelKind::PlaybackOptions).unwrap();
+        let status = slot(&off, PanelKind::StatusBar).unwrap();
+        assert_eq!(seek.height, 22.0);
+        assert_eq!((options.y, options.height), (seek.y, seek.height));
+        assert!(options.width > 100.0, "the options squeezed: {}", options.width);
+        assert_eq!(seek.y + seek.height, status.y);
+        assert_eq!(status.y + status.height, height);
+        // The playlist above takes everything else.
+        let playlist = slot(&off, PanelKind::Playlist).unwrap();
+        assert_eq!(playlist.y + playlist.height, seek.y);
+
+        let on = layout.place_hiding(width, height, &hidden_panels(&layout, true));
+        assert_eq!(on.slots, layout.place(width, height).slots);
+        assert!(slot(&on, PanelKind::Playlist).unwrap().height + 200.0 < playlist.height);
+    }
+
+    /// A cover that's nowhere else stays when the visualizations go off;
+    /// so does the waveform (as a plain seek bar) without a seek slider.
+    #[test]
+    fn visualizations_off_keep_what_has_nowhere_else_to_be() {
+        let layout = Layout {
+            root: crate::layout::Node::Split {
+                axis: Axis::Vertical,
+                children: [(PanelKind::AlbumArt, 1.0), (PanelKind::Waveform, 0.0), (PanelKind::Spectrum, 0.0)]
+                    .into_iter()
+                    .map(|(kind, weight)| crate::layout::Child {
+                        size: if weight > 0.0 { crate::layout::Size::Weight(weight) } else { crate::layout::Size::Fixed(80.0) },
+                        node: crate::layout::Node::Panel(kind),
+                    })
+                    .collect(),
+            },
+            version: crate::layout::LAYOUT_VERSION,
+        };
+        assert_eq!(hidden_panels(&layout, false), [PanelKind::Spectrum]);
+        assert!(hidden_panels(&layout, true).is_empty());
+
+        // A cover of its own beside the playlist, with an ART tab too: it
+        // stays.
+        use crate::layout::{Child, Node, Size};
+        let layout = Layout {
+            root: Node::Split {
+                axis: Axis::Vertical,
+                children: vec![
+                    Child {
+                        size: Size::Weight(1.0),
+                        node: Node::Split {
+                            axis: Axis::Horizontal,
+                            children: vec![
+                                Child { size: Size::Weight(1.0), node: Node::Tabs { tabs: vec![Node::Panel(PanelKind::AlbumArt)], active: 0 } },
+                                Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::Playlist) },
+                                Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::AlbumArt) },
+                            ],
+                        },
+                    },
+                    Child { size: Size::Fixed(80.0), node: Node::Panel(PanelKind::Spectrum) },
+                ],
+            },
+            version: crate::layout::LAYOUT_VERSION,
+        };
+        assert_eq!(hidden_panels(&layout, false), [PanelKind::Spectrum]);
     }
 }

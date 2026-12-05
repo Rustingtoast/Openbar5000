@@ -438,6 +438,36 @@ impl Store {
         })
     }
 
+    /// Every artist (as tagged, each spelling once) played before `to`:
+    /// only the names are read, however long the history.
+    pub fn artists_before(&self, to: i64) -> Vec<String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let mut statement = self.conn.prepare("SELECT DISTINCT artist FROM play_log WHERE played_at < ?1")?;
+            let rows = statement.query_map(params![to], |row| row.get(0))?;
+            rows.collect()
+        };
+        read().unwrap_or_else(|e| {
+            tracing::warn!("failed to read the play log: {e}");
+            Vec::new()
+        })
+    }
+
+    /// The years (local time) with plays logged in them, oldest first.
+    pub fn play_years(&self) -> Vec<i32> {
+        let read = || -> rusqlite::Result<Vec<i32>> {
+            let mut statement = self.conn.prepare(
+                "SELECT DISTINCT CAST(strftime('%Y', played_at, 'unixepoch', 'localtime') AS INTEGER) AS year
+                 FROM play_log ORDER BY year",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, i32>(0))?;
+            rows.collect()
+        };
+        read().unwrap_or_else(|e| {
+            tracing::warn!("failed to read the play log's years: {e}");
+            Vec::new()
+        })
+    }
+
     /// When listening was first recorded at all (Unix seconds): the play
     /// log's first, or the per-song counts' first from before it.
     pub fn listening_since(&self) -> Option<i64> {
@@ -853,5 +883,25 @@ mod tests {
             Some((Some("{\"name\":\"Armin\"}".to_string()), Some(vec![1, 2, 3])))
         );
         assert_eq!(store.artist_info("nobody|en"), Some((None, None)));
+    }
+
+    #[test]
+    fn play_years_lists_each_year_once() {
+        use chrono::TimeZone;
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.play_years().is_empty());
+        for (year, month) in [(2026, 3), (2024, 7), (2026, 11)] {
+            let at = chrono::Local.with_ymd_and_hms(year, month, 10, 12, 0, 0).unwrap().timestamp();
+            store.log_play(&crate::stats::Play {
+                played_at: at,
+                path: "/m/a.flac".into(),
+                title: "A".into(),
+                artist: "Ana".into(),
+                album: String::new(),
+                genre: String::new(),
+                seconds: 60,
+            });
+        }
+        assert_eq!(store.play_years(), [2024, 2026]);
     }
 }
