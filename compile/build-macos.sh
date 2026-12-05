@@ -132,6 +132,25 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'hdiutil detach -quiet "$MOUNT_POINT" 2>/dev/null || true; rm -rf "$WORK_DIR"' EXIT
 
+# hdiutil now and then fails for a moment ("Resource busy"), most often on
+# CI runners, where something else (Spotlight, XProtect) is still looking at
+# a fresh image. Each call is tried a few times, a little apart, and its
+# errors are shown (-quiet would hide them, leaving only the exit code).
+hdiutil_retry() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if hdiutil "$@" >/dev/null; then
+            return 0
+        fi
+        if [ "$attempt" -lt 5 ]; then
+            echo "    hdiutil $1 failed (attempt $attempt of 5), trying again in $((attempt * 5))s..." >&2
+            sleep $((attempt * 5))
+        fi
+    done
+    echo "error: hdiutil $1 kept failing." >&2
+    return 1
+}
+
 # What the image holds: the app, a link to Applications to drop it on, and
 # the window's background, hidden in a dot folder.
 STAGE="$WORK_DIR/stage"
@@ -142,9 +161,9 @@ cp "$SCRIPT_DIR/assets/macos/dmg-background.tiff" "$STAGE/.background/background
 
 # Made writable first, with room for the window layout Finder saves.
 STAGE_MB="$(du -sm "$STAGE" | cut -f1)"
-hdiutil create -quiet -ov -fs HFS+ -format UDRW -volname "$VOLUME_NAME" \
+hdiutil_retry create -ov -fs HFS+ -format UDRW -volname "$VOLUME_NAME" \
     -srcfolder "$STAGE" -size "$((STAGE_MB + 20))m" "$WORK_DIR/rw.dmg"
-hdiutil attach -quiet -readwrite -noverify -noautoopen -mountpoint "$MOUNT_POINT" "$WORK_DIR/rw.dmg"
+hdiutil_retry attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT_POINT" "$WORK_DIR/rw.dmg"
 
 # The window's look is saved by Finder itself (in the volume's .DS_Store),
 # so Finder is asked to set it up: an icon view of 640x400 points over the
@@ -212,11 +231,12 @@ else
     xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$MOUNT_POINT"
 fi
 rm -rf "$MOUNT_POINT/.fseventsd"
-hdiutil detach -quiet "$MOUNT_POINT"
+hdiutil_retry detach "$MOUNT_POINT"
 
-# Compressed and read-only, as shared.
+# Compressed and read-only, as shared. -ov: a try that failed halfway
+# leaves no file in the way of the next.
 rm -f "$DMG"
-hdiutil convert -quiet "$WORK_DIR/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG"
+hdiutil_retry convert -ov "$WORK_DIR/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG"
 # The image file shows the app's icon too. It's kept with the file on a Mac
 # (copies, zips, AirDrop); a browser download drops it, as for every disk
 # image, and shows the standard one.
