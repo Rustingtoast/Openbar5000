@@ -1,3 +1,5 @@
+//! Finding the music in a folder.
+
 use std::path::{Path, PathBuf};
 
 /// File extensions recognized as playable audio, shared between the file

@@ -1,3 +1,5 @@
+//! Loading one plugin library.
+
 use crate::proxy::{DecoderProxy, DspProxy, OutputProxy};
 use crate::proxy::SharedLibrary;
 use libloading::{Library, Symbol};
@@ -6,15 +8,25 @@ use plugin_api::abi::{self, PluginEntryFn, PluginManifest};
 use std::fmt;
 use std::path::Path;
 
+/// Why a plugin library couldn't be loaded.
 #[derive(Debug)]
 pub enum LoadError {
+    /// The system couldn't load the library (not a library, built for
+    /// another system, a library it needs missing).
     Io(String),
+    /// It doesn't export [`abi::PLUGIN_ENTRY_SYMBOL`]: not an Openbar5000
+    /// plugin.
     MissingEntrySymbol,
+    /// It was built for other versions of the ABI than this app's.
     AbiRejected {
+        /// The oldest host ABI it supports.
         plugin_min: u32,
+        /// The newest host ABI it supports.
         plugin_max: u32,
+        /// This app's ABI ([`abi::ABI_VERSION`]).
         host: u32,
     },
+    /// Its entry point turned this app's ABI version down.
     NullManifest,
 }
 
@@ -48,10 +60,15 @@ impl std::error::Error for LoadError {}
 /// the library, so one may be taken out and outlive this (an effect sent to
 /// the playback thread): the library unloads once the last of them goes.
 pub struct LoadedPlugin {
+    /// Its name, as its manifest gives it.
     pub name: String,
+    /// Its version, as its manifest gives it.
     pub version: String,
+    /// Its decoder, if it brings one.
     pub decoder: Option<DecoderProxy>,
+    /// Its audio effect, if it brings one.
     pub dsp: Option<DspProxy>,
+    /// Its output, if it brings one.
     pub output: Option<OutputProxy>,
     // Each proxy holds the library too, so taking one away (an effect to
     // the playback thread) keeps it loaded for as long as that one lives.

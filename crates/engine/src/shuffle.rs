@@ -1,3 +1,5 @@
+//! Shuffle's play order.
+
 use rand::seq::{IndexedRandom, SliceRandom};
 
 /// A randomized play order over `0..len` track indices that cycles fairly:

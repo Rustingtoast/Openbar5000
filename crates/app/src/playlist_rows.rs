@@ -1,3 +1,7 @@
+//! The playlist as the window shows it: grouped under header rows, sorted,
+//! searched, and the albums the vinyl panel plays from -- worked out from
+//! the engine's tracks, apart from the UI so it can be tested alone.
+
 use engine::Track;
 use rand::seq::SliceRandom;
 use std::collections::{HashMap, HashSet};

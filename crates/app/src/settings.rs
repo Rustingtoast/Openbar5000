@@ -1,3 +1,6 @@
+//! The user's preferences ([`Settings`]), saved in the database's
+//! `settings` table, and where the app keeps its files ([`config_dir`]).
+
 use crate::artist_info::{LookupOptions, WIKIPEDIA_LANGUAGES};
 use crate::layout::Layout;
 use crate::playlist_rows::{PlaylistGrouping, SortMode};

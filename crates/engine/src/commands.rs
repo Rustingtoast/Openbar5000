@@ -1,3 +1,5 @@
+//! What the app tells the engine to do.
+
 use crate::dsp::EqualizerSettings;
 use crate::spectrum::SpectrumConfig;
 use std::sync::{Arc, Mutex};
@@ -10,6 +12,7 @@ use std::time::Duration;
 pub struct PluginEffects(Arc<Mutex<Vec<Box<dyn plugin_api::Dsp>>>>);
 
 impl PluginEffects {
+    /// `effects`, to send in [`EngineCommand::SetPluginEffects`].
     pub fn new(effects: Vec<Box<dyn plugin_api::Dsp>>) -> Self {
         Self(Arc::new(Mutex::new(effects)))
     }
@@ -33,6 +36,7 @@ impl std::fmt::Debug for PluginEffects {
 /// one active mode, not two independent flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackMode {
+    /// Through the playlist in order, stopping after the last song.
     #[default]
     Normal,
     /// Wraps back to the first track once the last one ends (naturally, or
@@ -58,22 +62,35 @@ pub const TEMP_PLAYLIST_ID: i64 = 0;
 /// [`crate::PlaybackEngine`] for how these are consumed.
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
+    /// Plays the current song: from where it was paused, or its start.
     Play,
+    /// Pauses where it is.
     Pause,
+    /// Stops; playing again starts the song over.
     Stop,
     /// Seek within the current track.
     Seek(Duration),
+    /// The next song (the queue's, or the playback mode's).
     Next,
+    /// The song before: back one in the shuffle, wrapping to the last in
+    /// repeat-all, or back to where a queued song was played from.
     Previous,
     /// 0.0 (silent) to 1.0 (unity gain).
     SetVolume(f32),
+    /// Replaces the playlist with these files (tags read on the engine's
+    /// thread, with `LoadProgress`), and stops.
     LoadPlaylist(Vec<std::path::PathBuf>),
     /// Loads `paths` as a throwaway "Library" playlist and starts playing at
     /// `start` (the media library's double-click, issue #37). Unlike
     /// `LoadPlaylist`, the tracks are *not* saved to the active named
     /// playlist: the engine reports [`TEMP_PLAYLIST_ID`] in `PlaylistUpdated`,
     /// and they're discarded the moment a named playlist is chosen again.
-    PlayLibrary { paths: Vec<std::path::PathBuf>, start: usize },
+    PlayLibrary {
+        /// The songs, in order.
+        paths: Vec<std::path::PathBuf>,
+        /// Which of them plays first.
+        start: usize,
+    },
     /// Adds tracks to the end of the playlist, keeping what's playing.
     AppendToPlaylist(Vec<std::path::PathBuf>),
     /// Recursively scans a folder for audio files and loads them as the
@@ -99,7 +116,10 @@ pub enum EngineCommand {
     /// track change stays paused; from a stop it starts playing, since
     /// playing a song is what the button is for. Does nothing when there's
     /// nothing to pick.
-    PlayRandom { among: Option<Vec<usize>> },
+    PlayRandom {
+        /// The indices to pick from; `None` for all.
+        among: Option<Vec<usize>>,
+    },
     /// Removes a single track from the playlist by index.
     RemoveIndex(usize),
     /// Removes several tracks at once (indices into the current playlist).
@@ -108,7 +128,13 @@ pub enum EngineCommand {
     /// `PlaylistUpdated`). Unlike `LoadPlaylist`, playback isn't
     /// interrupted: the song playing carries on, and the next one comes
     /// from the new playlist.
-    SwitchPlaylist { id: i64, paths: Vec<std::path::PathBuf> },
+    SwitchPlaylist {
+        /// The app's id for the playlist.
+        id: i64,
+        /// Its songs, in order.
+        paths: Vec<std::path::PathBuf>,
+    },
+    /// Takes every song out of the playlist, and stops.
     ClearPlaylist,
     /// Reorders the playlist so position `k` holds the track currently at
     /// `order[k]` (the playlist's Sort submenu). Ignored unless `order` is a
@@ -126,7 +152,12 @@ pub enum EngineCommand {
     /// Moves the queue's entry at `from` so it ends up at `to` (both
     /// positions in the queue, as `QueueUpdated` lists it). Out of range:
     /// ignored.
-    MoveQueued { from: usize, to: usize },
+    MoveQueued {
+        /// Where the entry is.
+        from: usize,
+        /// Where it goes.
+        to: usize,
+    },
     /// Takes the queue's entry at this position out of the queue.
     RemoveQueued(usize),
     /// Empties the queue; the playlist carries on in its own order.
@@ -151,6 +182,7 @@ pub enum EngineCommand {
     /// Channels/amplitude-range/FFT-size/peak-physics settings for the
     /// spectrum analyzer.
     SetSpectrumConfig(SpectrumConfig),
+    /// How the playlist goes on when a song ends.
     SetPlaybackMode(PlaybackMode),
     /// The graphic equalizer's bands and on/off switch (issue #7); takes
     /// effect from the next decoded chunk.

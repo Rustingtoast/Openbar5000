@@ -20,23 +20,38 @@ use std::time::{Duration, SystemTime};
 /// The tag fields the Properties window edits, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagField {
+    /// Artist Name.
     Artist,
+    /// Track Title.
     Title,
+    /// Album Title.
     Album,
+    /// Date: the recording date, as tagged.
     Date,
+    /// Genre.
     Genre,
+    /// Composer.
     Composer,
+    /// Performer.
     Performer,
+    /// Album Artist.
     AlbumArtist,
+    /// Track Number.
     TrackNumber,
+    /// Total Tracks: how many the album has.
     TrackTotal,
+    /// Disc Number.
     DiscNumber,
+    /// Total Discs.
     DiscTotal,
+    /// Comment.
     Comment,
+    /// Year: the year tag, apart from the date in some formats.
     Year,
 }
 
 impl TagField {
+    /// Every field, in the Properties window's order.
     pub const ALL: [TagField; 14] = [
         Self::Artist,
         Self::Title,
@@ -54,6 +69,7 @@ impl TagField {
         Self::Year,
     ];
 
+    /// The field's name, as the Properties window shows it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Artist => "Artist Name",
@@ -96,16 +112,23 @@ impl TagField {
 /// The pictures the Artwork tab offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PictureKind {
+    /// The front cover (also an untyped picture).
     Front,
+    /// The back cover.
     Back,
+    /// The artist (or lead artist).
     Artist,
+    /// The disc itself.
     Disc,
+    /// A file icon.
     Icon,
 }
 
 impl PictureKind {
+    /// Every kind, in the Artwork tab's order.
     pub const ALL: [PictureKind; 5] = [Self::Front, Self::Back, Self::Artist, Self::Disc, Self::Icon];
 
+    /// The kind's name, as the Artwork tab shows it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Front => "Front Cover",
@@ -141,12 +164,17 @@ impl PictureKind {
 /// An embedded picture, for the Artwork tab.
 #[derive(Debug, Clone)]
 pub struct PictureInfo {
+    /// What it's a picture of.
     pub kind: PictureKind,
+    /// Its size in the file.
     pub bytes: usize,
+    /// In pixels (0 if it couldn't be decoded).
     pub width: u32,
+    /// In pixels (0 if it couldn't be decoded).
     pub height: u32,
     /// "JPEG", "PNG", ...
     pub format: String,
+    /// It shrunk to 160 pixels, to show.
     pub thumbnail: Option<CoverThumbnail>,
 }
 
@@ -154,11 +182,14 @@ pub struct PictureInfo {
 /// set or remove. Fields not listed are left alone.
 #[derive(Debug, Clone, Default)]
 pub struct TagEdit {
+    /// Fields and their new values ("" removes the field).
     pub fields: Vec<(TagField, String)>,
+    /// Pictures and their new image files' bytes (`None` removes it).
     pub pictures: Vec<(PictureKind, Option<Vec<u8>>)>,
 }
 
 impl TagEdit {
+    /// Whether it changes nothing.
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.pictures.is_empty()
     }
@@ -167,14 +198,23 @@ impl TagEdit {
 /// The file's technical details, for the Details tab.
 #[derive(Debug, Clone, Default)]
 pub struct FileDetails {
+    /// In bytes.
     pub size: u64,
+    /// When the file last changed.
     pub modified: Option<SystemTime>,
+    /// How long it plays.
     pub duration: Duration,
+    /// Frames a second, in Hz.
     pub sample_rate: Option<u32>,
+    /// How many channels.
     pub channels: Option<u8>,
+    /// Bits a sample, for formats that have a fixed depth.
     pub bits_per_sample: Option<u8>,
+    /// The average bitrate, in kilobits a second.
     pub bitrate_kbps: Option<u32>,
+    /// The codec's name ("FLAC", "MP3", ...).
     pub codec: String,
+    /// Whether the codec keeps the audio exactly (FLAC, WAV, ALAC).
     pub lossless: bool,
     /// The encoder that made the file, when it says.
     pub tool: String,
@@ -234,6 +274,7 @@ pub fn read_pictures(path: &Path) -> Vec<PictureInfo> {
         .collect()
 }
 
+/// The file's technical details; what can't be read is left unknown.
 pub fn read_details(path: &Path) -> FileDetails {
     let metadata = std::fs::metadata(path).ok();
     let mut details = FileDetails {

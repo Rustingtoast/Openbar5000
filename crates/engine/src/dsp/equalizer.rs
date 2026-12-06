@@ -1,3 +1,5 @@
+//! The graphic equalizer: 18 peaking filters, a band each.
+
 use plugin_api::Dsp;
 
 /// Centre frequencies of the 18 graphic-equalizer bands (issue #7) -- the
@@ -6,6 +8,7 @@ pub const EQ_BANDS_HZ: [f64; EQ_BAND_COUNT] = [
     55.0, 77.0, 110.0, 156.0, 220.0, 311.0, 440.0, 622.0, 880.0, 1200.0, 1800.0, 2500.0, 3500.0,
     5000.0, 7000.0, 10000.0, 14000.0, 20000.0,
 ];
+/// How many bands the equalizer has.
 pub const EQ_BAND_COUNT: usize = 18;
 /// Each band's gain is limited to ±this many dB.
 pub const EQ_MAX_DB: i32 = 20;
@@ -19,7 +22,9 @@ const BANDWIDTH_OCTAVES: f64 = 0.5;
 /// it's on at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqualizerSettings {
+    /// On or off: off, the sound goes through untouched.
     pub enabled: bool,
+    /// Each band's gain, lowest band first, within ±[`EQ_MAX_DB`].
     pub gains_db: [i32; EQ_BAND_COUNT],
 }
 
@@ -85,6 +90,7 @@ impl Default for EqualizerDsp {
 }
 
 impl EqualizerDsp {
+    /// Off, every band at 0 dB.
     pub fn new() -> Self {
         Self {
             settings: EqualizerSettings::default(),
@@ -94,6 +100,7 @@ impl EqualizerDsp {
         }
     }
 
+    /// Its settings from now on (filters rebuilt only if they changed).
     pub fn set_settings(&mut self, settings: EqualizerSettings) {
         if settings != self.settings {
             self.settings = settings;

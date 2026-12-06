@@ -1,3 +1,10 @@
+//! Wiring the engine to the UI: [`wire`] connects every callback of the
+//! main window (and the windows it opens) to what it does, and runs the
+//! poll that brings the engine's events, the position and the
+//! visualizations into the window. The app's largest module; the parts
+//! that stand alone live in their own modules (`playlist_rows`, `layout`,
+//! `skins`, ...).
+
 use crate::discord_presence::{
     NowPlaying, PresenceClient, PresenceCommand, PresenceEvent, DEFAULT_CLIENT_ID,
 };

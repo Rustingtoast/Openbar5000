@@ -1,3 +1,20 @@
+//! Openbar5000's audio engine: everything that plays, with no UI.
+//!
+//! [`PlaybackEngine`] runs on threads of its own: the app sends it
+//! [`EngineCommand`]s (load a playlist, play, seek, ...) and reads back
+//! [`EngineEvent`]s (the song changed, a spectrum frame, an error), and a
+//! [`PlaybackClock`] says where in the song what's heard is, at any moment,
+//! without a round trip. Under it: decoding ([`decoders`], with Symphonia),
+//! effects ([`dsp`], the equalizer and the plugins'), and output
+//! ([`output`], with cpal), around the [`plugin_api`] traits, so a native
+//! plugin's decoder, effect or output takes a built-in's place unchanged.
+//!
+//! Besides playback: reading and writing tags, covers and lyrics
+//! ([`load_metadata`], [`edit_tags`], [`read_lyrics`]), scanning folders
+//! for music ([`scan_audio_files`]) and the waveform ([`compute_peaks`]).
+
+#![warn(missing_docs)]
+
 pub mod decoders;
 pub mod dsp;
 pub mod output;

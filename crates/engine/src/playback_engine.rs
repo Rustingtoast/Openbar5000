@@ -1,3 +1,6 @@
+//! The engine's thread: it takes the app's commands, keeps the playlist,
+//! queue and playback mode, and keeps the output fed while playing.
+
 use crate::clock::PlaybackClock;
 use crate::decoders::SymphoniaDecoder;
 use crate::events::PlaybackState;
@@ -51,6 +54,7 @@ pub struct PlaybackEngine {
 }
 
 impl PlaybackEngine {
+    /// Starts the engine's thread, with an empty playlist, stopped.
     pub fn spawn() -> Self {
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
@@ -68,6 +72,8 @@ impl PlaybackEngine {
         }
     }
 
+    /// Tells the engine to do `command`; it's done on its thread, in the
+    /// order sent.
     pub fn send(&self, command: EngineCommand) {
         let _ = self.command_tx.send(command);
     }

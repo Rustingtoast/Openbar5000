@@ -1,3 +1,5 @@
+//! An effect that does nothing.
+
 use plugin_api::Dsp;
 
 /// A no-op effect used as a placeholder slot in the DSP chain and in tests.

@@ -1,3 +1,7 @@
+//! Themes: the colours every window draws with ([`ThemeColors`]), the
+//! built-in themes and the user's, and putting one into all the windows
+//! at once.
+
 use crate::store::Store;
 use slint::ComponentHandle;
 use ui::{

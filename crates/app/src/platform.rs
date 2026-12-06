@@ -1,3 +1,6 @@
+//! What differs between Windows, macOS and Linux desktops, kept here: the
+//! app's desktop id, file dialogs over their window, and the like.
+
 use std::path::Path;
 use std::process::Command;
 

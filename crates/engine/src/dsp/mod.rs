@@ -1,3 +1,6 @@
+//! The effects audio goes through before it's heard: the plugins', the
+//! equalizer, and the volume, in that order.
+
 mod equalizer;
 mod gain;
 mod passthrough;

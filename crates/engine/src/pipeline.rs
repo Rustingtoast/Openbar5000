@@ -1,3 +1,6 @@
+//! One chunk of a song at a time from the decoder, through the effects, to
+//! the output -- and on the way, the samples the spectrum analyzes.
+
 use crate::dsp::{EqualizerDsp, EqualizerSettings, GainDsp};
 use crate::spectrum::{SpectrumAnalyzer, SpectrumConfig};
 use plugin_api::{AudioInfo, DecodeError, Decoder, Dsp, OutputError, OutputSink};

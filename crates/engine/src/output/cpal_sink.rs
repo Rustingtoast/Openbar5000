@@ -1,3 +1,5 @@
+//! The built-in output, with cpal: the system's sound devices.
+
 use super::convert::{self, Converter, Format, Supported};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Stream, StreamConfig};
@@ -87,6 +89,7 @@ fn find_device(id: &str) -> Option<cpal::Device> {
 }
 
 impl CpalSink {
+    /// Opens the system's default output.
     pub fn default_device() -> Result<Self, OutputError> {
         Self::open(None)
     }
@@ -116,10 +119,12 @@ impl CpalSink {
         })
     }
 
+    /// The id of the device opened, if the system gives one.
     pub fn device_id(&self) -> Option<&str> {
         self.device_id.as_deref()
     }
 
+    /// The device's name, as the system gives it.
     pub fn device_name(&self) -> &str {
         &self.device_name
     }

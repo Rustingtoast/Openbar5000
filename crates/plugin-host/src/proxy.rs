@@ -1,3 +1,6 @@
+//! A plugin's services as the `plugin-api` traits: each call goes through
+//! its vtable, and each status back into the trait's error.
+
 use plugin_api::abi::{AbiStatus, DecoderVtable, DspVtable, OutputVtable, ServiceHandle};
 use plugin_api::{AudioInfo, DecodeError, Decoder, Dsp, OutputError, OutputSink};
 use std::sync::Arc;

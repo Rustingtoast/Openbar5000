@@ -1,3 +1,5 @@
+//! The spectrum analyzer: the audio being heard, as bars, one a semitone.
+
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
@@ -8,20 +10,29 @@ use std::time::{Duration, Instant};
 /// per-speaker selection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpectrumChannelMode {
+    /// Every channel, mixed.
     All,
+    /// The first channel.
     Left,
+    /// The second channel (the first, for mono).
     Right,
 }
 
+/// How the spectrum analyzer works: Preferences > Visualizations.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpectrumConfig {
+    /// Which channels it listens to.
     pub channel_mode: SpectrumChannelMode,
     /// dB range the magnitude is mapped onto before normalizing to the
     /// `[0, 1]` bar heights the UI draws.
     pub min_db: f32,
+    /// See `min_db`.
     pub max_db: f32,
+    /// Samples in each FFT: more, finer low notes, slower to react.
     pub fft_size: usize,
+    /// Whether each bar has a peak marker, falling after it.
     pub peaks_enabled: bool,
+    /// How long a peak marker stays put before it falls.
     pub peak_hold_ms: f32,
     /// How fast a peak accelerates downward once it starts falling, in
     /// dB/s² -- true gravity-style acceleration (velocity builds up over
@@ -33,6 +44,7 @@ pub struct SpectrumConfig {
     /// MIDI notes of the lowest and highest bar (one bar per semitone),
     /// like the reference UI's "Notes: F#0 - A8".
     pub first_note: u8,
+    /// See `first_note`.
     pub last_note: u8,
     /// Reference pitch of A4 every note's frequency is derived from (e.g.
     /// 432 for alternative tunings) -- the reference UI's "Pitch (A4)".

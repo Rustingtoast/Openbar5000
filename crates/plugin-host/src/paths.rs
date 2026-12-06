@@ -1,3 +1,5 @@
+//! Where native plugins are looked for.
+
 use std::path::PathBuf;
 
 /// Directories scanned for plugin `cdylib`s, plus `./plugins` next to the

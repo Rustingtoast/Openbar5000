@@ -1,3 +1,5 @@
+//! The volume.
+
 use plugin_api::Dsp;
 
 /// The always-present volume stage at the end of the DSP chain (see the
@@ -7,12 +9,14 @@ pub struct GainDsp {
 }
 
 impl GainDsp {
+    /// At `initial_volume`, 0.0 to 1.0.
     pub fn new(initial_volume: f32) -> Self {
         Self {
             gain: initial_volume.clamp(0.0, 1.0),
         }
     }
 
+    /// The volume from now on, 0.0 to 1.0.
     pub fn set_volume(&mut self, volume: f32) {
         self.gain = volume.clamp(0.0, 1.0);
     }

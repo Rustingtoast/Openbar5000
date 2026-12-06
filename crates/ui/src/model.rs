@@ -1,3 +1,5 @@
+//! Helpers turning the app's data into what the windows show.
+
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::time::Duration;
 

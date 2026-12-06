@@ -1,3 +1,6 @@
+//! Reading a song's tags, cover and lyrics (with lofty), and writing its
+//! lyrics.
+
 use crate::playlist::{CoverThumbnail, TrackMetadata};
 use lofty::file::{FileType, TaggedFileExt};
 use lofty::prelude::{Accessor, AudioFile};
@@ -421,14 +424,23 @@ pub fn load_metadata_parallel(
 /// [`load_metadata`]: no cover art is loaded, let alone decoded.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LibraryTags {
+    /// See [`crate::TrackMetadata`]'s fields of the same names.
     pub title: String,
+    /// The artist tag.
     pub artist: String,
+    /// The album artist tag ("" when unset).
     pub album_artist: String,
+    /// The album tag.
     pub album: String,
+    /// Its number on the album.
     pub track_number: Option<u32>,
+    /// Which disc of the album it's on.
     pub disc_number: Option<u32>,
+    /// The date as tagged ("2025", "2019-11-15").
     pub date: String,
+    /// The genre tag.
     pub genre: String,
+    /// How long it plays.
     pub duration: Duration,
 }
 

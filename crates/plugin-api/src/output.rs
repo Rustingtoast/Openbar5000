@@ -1,3 +1,5 @@
+//! The [`OutputSink`] trait.
+
 use crate::error::OutputError;
 
 /// A sink that consumes the final interleaved `f32` PCM stream (e.g. the

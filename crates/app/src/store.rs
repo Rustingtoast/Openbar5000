@@ -1,3 +1,7 @@
+//! The app's SQLite database ([`Store`]): settings, playlists, themes,
+//! vinyl styles and the listening history, with the migrations that grow
+//! its schema from one release to the next.
+
 use crate::media_library::LibraryTrack;
 use crate::theme::{ThemeColors, ThemeEntry};
 use rusqlite::{params, Connection, OptionalExtension};

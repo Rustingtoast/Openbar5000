@@ -1,3 +1,6 @@
+//! The built-in decoder, with Symphonia: FLAC, MP3, WAV, Ogg Vorbis, AAC
+//! and ALAC.
+
 use plugin_api::{AudioInfo, DecodeError, Decoder};
 use std::fs::File;
 use std::path::Path;
@@ -54,6 +57,7 @@ impl Default for SymphoniaDecoder {
 }
 
 impl SymphoniaDecoder {
+    /// A decoder with nothing open yet (see [`Decoder::open`]).
     pub fn new() -> Self {
         Self::default()
     }

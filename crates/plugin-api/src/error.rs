@@ -1,11 +1,19 @@
+//! What can go wrong decoding a song or playing it out.
+
 use std::fmt;
 
+/// Why a [`crate::Decoder`] couldn't do what it was asked.
 #[derive(Debug)]
 pub enum DecodeError {
+    /// The file isn't in a format this decoder reads.
     UnsupportedFormat,
+    /// The file couldn't be read (missing, no permission, a failing disk).
     IoError(String),
+    /// The file is in a format this decoder reads, but damaged.
     CorruptStream(String),
+    /// Nothing more to decode.
     EndOfStream,
+    /// The stream can't seek (a live stream, say).
     SeekUnsupported,
 }
 
@@ -23,10 +31,20 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Why a [`crate::OutputSink`] couldn't do what it was asked.
 #[derive(Debug)]
 pub enum OutputError {
+    /// The sound device isn't there (unplugged, or taken by another
+    /// program in exclusive mode).
     DeviceUnavailable(String),
-    UnsupportedConfig { sample_rate: u32, channels: u16 },
+    /// The device can't play this format.
+    UnsupportedConfig {
+        /// The sample rate asked for, in Hz.
+        sample_rate: u32,
+        /// The number of channels asked for.
+        channels: u16,
+    },
+    /// The device failed while playing.
     StreamError(String),
 }
 

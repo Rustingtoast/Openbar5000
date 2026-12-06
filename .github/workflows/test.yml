@@ -1,5 +1,6 @@
 # Runs the tests on every platform the app ships on, for every push and
-# pull request: `cargo test` for the whole workspace, and clippy on Linux.
+# pull request: `cargo test` for the whole workspace, and clippy and the
+# docs on Linux.
 #
 # The engine and app tests play real audio, and the runners have no sound
 # card: sound-ci-helpers gives each one a virtual output device first.
@@ -57,3 +58,11 @@ jobs:
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Docs
+        # The code's own docs build without a warning, a broken link say.
+        # (Every public item of the engine and plugin crates is documented
+        # too: their `missing_docs` lint fails the clippy step above.)
+        if: runner.os == 'Linux'
+        run: cargo doc --workspace --no-deps --document-private-items --locked
+        env:
+          RUSTDOCFLAGS: -D warnings

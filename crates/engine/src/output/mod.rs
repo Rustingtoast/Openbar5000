@@ -1,3 +1,6 @@
+//! Playing audio out: through the system's sound devices ([`CpalSink`]),
+//! and listing them.
+
 /// How much room, in a track's own samples, the output must always be able
 /// to offer: two of the pipeline's chunks (see `pipeline`) -- one to write,
 /// and the converter's own buffering besides. Only tracks far smaller than

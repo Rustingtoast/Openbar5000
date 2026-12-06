@@ -1,3 +1,5 @@
+//! Every native plugin there is, loaded.
+
 use crate::loader::{load_plugin, LoadedPlugin};
 use crate::paths::plugin_search_dirs;
 
@@ -17,6 +19,7 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
+    /// Loads the plugins in [`plugin_search_dirs`].
     pub fn scan() -> Self {
         let mut plugins = Vec::new();
 
@@ -51,6 +54,7 @@ impl PluginRegistry {
         Self { plugins }
     }
 
+    /// The plugins loaded.
     pub fn loaded(&self) -> &[LoadedPlugin] {
         &self.plugins
     }

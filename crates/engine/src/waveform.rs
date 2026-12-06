@@ -1,3 +1,6 @@
+//! A song's waveform: its loudness over its whole length, for the
+//! waveform seekbar.
+
 use crate::decoders::SymphoniaDecoder;
 use plugin_api::{DecodeError, Decoder};
 use std::path::Path;
@@ -19,7 +22,9 @@ const MAX_WORKERS: usize = 4;
 /// that crosses zero within the bucket).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaveformChannel {
+    /// Each bucket's highest sample.
     pub max: Vec<f32>,
+    /// Each bucket's lowest sample.
     pub min: Vec<f32>,
 }
 

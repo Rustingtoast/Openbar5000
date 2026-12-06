@@ -1,3 +1,5 @@
+//! Where in the song what's heard is ([`PlaybackClock`]), for any thread.
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 /// from the wall clock's reckoning, eased a little towards the output's
 /// report each time, rather than starting again from the report: the
 /// position moves smoothly on any output and keeps to what's heard. A
-/// report further off than [`MAX_DRIFT`] (a seek ahead, a stalled output)
+/// report further off than `MAX_DRIFT` (a seek ahead, a stalled output)
 /// is taken as it is.
 #[derive(Clone, Default)]
 pub struct PlaybackClock(Arc<Mutex<Snapshot>>);

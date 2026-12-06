@@ -1,24 +1,37 @@
+//! A playlist and its songs, as the engine plays them.
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What's known about a song: its tags, and its file's format. Tags it
+/// doesn't have are empty (or `None`).
 #[derive(Debug, Clone, Default)]
 pub struct TrackMetadata {
+    /// The title tag; the file's name when it has none.
     pub title: String,
+    /// The artist tag.
     pub artist: String,
     /// The album's artist when tagged (often unset); "" otherwise.
     pub album_artist: String,
+    /// The album tag.
     pub album: String,
+    /// Its number on the album.
     pub track_number: Option<u32>,
+    /// Which disc of the album it's on.
     pub disc_number: Option<u32>,
     /// Release/recording date exactly as tagged (often just a year, e.g.
     /// "2025", sometimes a full "2019-11-15") -- empty if untagged.
     pub date: String,
+    /// The genre tag.
     pub genre: String,
+    /// The composer tag.
     pub composer: String,
+    /// Beats a minute, if tagged.
     pub bpm: Option<u32>,
     /// Size of the file on disk, in bytes.
     pub file_size: u64,
+    /// How long it plays (zero if the file doesn't say).
     pub duration: Duration,
     /// Embedded cover art, already decoded and shrunk to playlist-thumbnail
     /// size at load time (off the UI thread). Full-size art is deliberately
@@ -28,25 +41,35 @@ pub struct TrackMetadata {
     pub cover_thumbnail: Option<Arc<CoverThumbnail>>,
     /// Short codec label for display, e.g. "FLAC", "MP3".
     pub format_label: String,
+    /// The average bitrate, in kilobits a second.
     pub bitrate_kbps: Option<u32>,
+    /// Frames a second, in Hz.
     pub sample_rate: Option<u32>,
+    /// Bits a sample, for formats that have a fixed depth (not MP3).
     pub bit_depth: Option<u8>,
 }
 
 /// Straight (non-premultiplied) RGBA8 pixels, row-major.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverThumbnail {
+    /// In pixels.
     pub width: u32,
+    /// In pixels.
     pub height: u32,
+    /// `width * height * 4` bytes.
     pub rgba: Vec<u8>,
 }
 
+/// A song in a playlist.
 #[derive(Debug, Clone)]
 pub struct Track {
+    /// Its file.
     pub path: PathBuf,
+    /// Its tags and format, as read when it was loaded.
     pub metadata: TrackMetadata,
 }
 
+/// The songs the engine plays, in order, and which one is current.
 #[derive(Debug, Clone, Default)]
 pub struct Playlist {
     tracks: Vec<Track>,
@@ -54,10 +77,12 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    /// An empty playlist.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// `tracks`, none of them current yet.
     pub fn from_tracks(tracks: Vec<Track>) -> Self {
         Self {
             tracks,
@@ -65,26 +90,33 @@ impl Playlist {
         }
     }
 
+    /// Its songs, in order.
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
     }
 
+    /// How many songs it has.
     pub fn len(&self) -> usize {
         self.tracks.len()
     }
 
+    /// Whether it has none.
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
 
+    /// Where the current song is, if one is.
     pub fn current_index(&self) -> Option<usize> {
         self.current_index
     }
 
+    /// The current song, if one is.
     pub fn current(&self) -> Option<&Track> {
         self.current_index.and_then(|i| self.tracks.get(i))
     }
 
+    /// Makes the song at `index` current, and returns it; `None`, changing
+    /// nothing, if there's no song there.
     pub fn set_current_index(&mut self, index: usize) -> Option<&Track> {
         if index < self.tracks.len() {
             self.current_index = Some(index);
@@ -159,6 +191,7 @@ impl Playlist {
         }
     }
 
+    /// Takes every song out.
     pub fn clear(&mut self) {
         self.tracks.clear();
         self.current_index = None;
