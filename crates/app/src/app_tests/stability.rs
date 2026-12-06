@@ -386,3 +386,15 @@ fn a_missing_config_folder_is_made_again() {
     app.window.invoke_row_clicked(0);
     app.wait_playing(true);
 }
+
+/// The volume is saved a moment after it's set (the slider moves it many
+/// times a second): quitting in that moment still keeps it.
+#[test]
+fn a_volume_set_just_before_quitting_is_kept() {
+    let app = App::on_disk();
+    app.window.invoke_volume_changed(0.37);
+    // No time passes: the delayed save hasn't run.
+    let app = app.restart();
+    assert!((app.saved().volume - 0.37).abs() < 1e-6, "saved {}", app.saved().volume);
+    assert!((app.window.get_volume() - 0.37).abs() < 1e-6);
+}

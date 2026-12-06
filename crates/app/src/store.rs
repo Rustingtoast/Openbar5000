@@ -163,7 +163,7 @@ impl Store {
                 let mut aside = path.as_os_str().to_owned();
                 aside.push(DAMAGED_SUFFIX);
                 tracing::error!("the database is damaged ({e}): starting a new one, the old one kept as {}", PathBuf::from(&aside).display());
-                if let Err(rename) = std::fs::rename(path, &aside) {
+                if let Err(rename) = move_aside(path, &aside) {
                     tracing::error!("couldn't move the damaged database aside: {rename}");
                     return Err(e);
                 }
@@ -761,6 +761,22 @@ fn migrate(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<()> {
 /// What a damaged database is renamed with (see [`Store::open`]).
 pub const DAMAGED_SUFFIX: &str = ".damaged";
 
+/// Moves the database at `path` to `aside`, with its journal files: left
+/// there, SQLite would take a journal for the new database's and play it
+/// back into it. The journals go first, so that one that can't be moved
+/// leaves the database where it was.
+fn move_aside(path: &Path, aside: &std::ffi::OsStr) -> std::io::Result<()> {
+    for journal in ["-journal", "-wal", "-shm"] {
+        let (mut from, mut to) = (path.as_os_str().to_owned(), aside.to_owned());
+        from.push(journal);
+        to.push(journal);
+        if Path::new(&from).exists() {
+            std::fs::rename(&from, &to)?;
+        }
+    }
+    std::fs::rename(path, aside)
+}
+
 /// Whether `error` says the database file itself is broken -- not that it's
 /// busy, locked or can't be reached, which may pass.
 fn is_damaged(error: &rusqlite::Error) -> bool {
@@ -1089,6 +1105,38 @@ mod tests {
         use_every_table(&store);
     }
 
+    #[test]
+    fn a_damaged_database_goes_aside_with_its_journals() {
+        let dir = scratch_dir("aside");
+        let path = db_path_in(&dir);
+        let with = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        for suffix in ["", "-journal", "-wal"] {
+            std::fs::write(with(suffix), suffix).unwrap();
+        }
+        let aside = with(DAMAGED_SUFFIX);
+        move_aside(&path, aside.as_os_str()).unwrap();
+        for suffix in ["", "-journal", "-wal"] {
+            assert!(!with(suffix).exists(), "{suffix} moved");
+            let moved = with(&format!("{DAMAGED_SUFFIX}{suffix}"));
+            assert_eq!(std::fs::read_to_string(moved).unwrap(), suffix);
+        }
+        assert!(!with("-shm").exists() && !with(&format!("{DAMAGED_SUFFIX}-shm")).exists());
+
+        // A journal that can't be moved (here: one already taken by a
+        // folder) leaves the database where it was.
+        std::fs::write(&path, "db").unwrap();
+        std::fs::write(with("-journal"), "j").unwrap();
+        let _ = std::fs::remove_file(with(&format!("{DAMAGED_SUFFIX}-journal")));
+        std::fs::create_dir_all(with(&format!("{DAMAGED_SUFFIX}-journal")).join("full")).unwrap();
+        assert!(move_aside(&path, aside.as_os_str()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "db");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("openbar5000-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1125,6 +1173,7 @@ mod tests {
         use_every_table(&store);
         drop(store);
         assert!(std::path::Path::new(&aside).exists());
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

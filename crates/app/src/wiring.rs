@@ -141,13 +141,18 @@ pub struct UiHandles {
     /// its time goes: saved at quitting (see `quit`).
     listening: Rc<RefCell<Option<Listening>>>,
     store: Rc<Store>,
+    /// Saved at quitting too: some changes (the volume) are saved a moment
+    /// after they're made, and quitting in that moment mustn't lose them.
+    settings: Rc<RefCell<Settings>>,
 }
 
 impl UiHandles {
     /// The app is quitting: the time listened to the track playing is
     /// saved, as when it ends -- the event poll only saves it every
-    /// `Listening::SAVE_EVERY` seconds.
+    /// `Listening::SAVE_EVERY` seconds. So are the settings, which some
+    /// changes save only a moment later.
     pub fn quit(&self) {
+        self.settings.borrow().save(&self.store);
         self.plugins.quit();
         if let Some(listening) = self.listening.borrow_mut().take() {
             listening.finish(&self.store);
@@ -2462,7 +2467,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // scrobbling rule -- once per time it's started.
     // The track being listened to, for the play counts and the statistics.
     let listening: Rc<RefCell<Option<Listening>>> = Rc::new(RefCell::new(None));
-    let listening_at_quit = (listening.clone(), store.clone());
+    let listening_at_quit = (listening.clone(), store.clone(), settings.clone());
     let play_count_store = store.clone();
     let playlists_for_poll = playlists.clone();
     // Which files are in the playlist, to tell additions from reorders.
@@ -2776,6 +2781,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         properties_editor,
         listening: listening_at_quit.0,
         store: listening_at_quit.1,
+        settings: listening_at_quit.2,
     }
 }
 
