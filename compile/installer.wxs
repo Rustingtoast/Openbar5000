@@ -60,6 +60,7 @@
 
     <Feature Id="Main" Title="Openbar5000" Level="1">
       <ComponentRef Id="MainExecutable" />
+      <ComponentGroupRef Id="VisualCppRuntime" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>
@@ -69,6 +70,13 @@
       <!-- The license goes with every copy (Apache-2.0, section 4). -->
       <File Id="LicenseTxt" Source="$(RepoRoot)\LICENSE" Name="LICENSE.txt" />
     </Component>
+
+    <!-- The Visual C++ runtime DLLs the program needs, which a fresh Windows
+         doesn't have, next to it: build-windows.ps1 copies them beside the
+         exe (app-local deployment). -->
+    <ComponentGroup Id="VisualCppRuntime" Directory="INSTALLFOLDER">
+      <Files Include="$(RepoRoot)\dist\windows\*.dll" />
+    </ComponentGroup>
 
     <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="2BD9AB1B-F0E1-4710-9E30-0CDFF9B8A55A">
       <Shortcut Id="StartMenuShortcutEntry"

@@ -1,7 +1,0 @@
-# Windows: the C and C++ runtimes linked into the program (`+crt-static`)
-# instead of loaded from MSVCP140.dll and VCRUNTIME140.dll, which a fresh
-# Windows doesn't have: without this, the installed app failed to start
-# there ("MSVCP140.dll was not found"). Skia's build follows the setting
-# (`/MT`, and prebuilt binaries made for it), as do C files built by `cc`.
-[target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
