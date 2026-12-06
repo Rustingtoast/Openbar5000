@@ -1034,7 +1034,7 @@ export component SettingsWindow inherits Window {
                             checked: root.dynamic-performance;
                             toggled => { root.dynamic-performance-toggled(self.checked); }
                         }
-                        HintText { text: "Slows the animations down while a game is running."; more: "When a game or another heavy program keeps the computer busy, the animations drop to 30 or 15 fps for a while, then come back up. Turn it off to always keep the frame rates above."; }
+                        HintText { text: "Starts gently, and slows the animations down while a game is running."; more: "The animations start at 30 fps and go up to the rates above once the computer has shown, for about twenty seconds, that it has room to spare. When a game or another heavy program keeps the computer busy, they drop to 30 or 15 fps for a while, then come back up. Turn it off to always keep the frame rates above."; }
                         CheckBox {
                             text: "Show the waveform and spectrum";
                             checked: root.show-visualizations;
