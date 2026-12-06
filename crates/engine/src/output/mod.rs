@@ -18,3 +18,23 @@ mod realtime;
 pub use cpal_sink::{default_output_device, output_devices, CpalSink, OutputDeviceInfo};
 #[cfg(windows)]
 pub(crate) use device_watch::DeviceWatch;
+
+/// The output while there's none: no sound device could be opened. It
+/// takes nothing, so playing says why instead of starting.
+pub(crate) struct NoOutput;
+
+impl crate::OutputSink for NoOutput {
+    fn configure(&mut self, _sample_rate: u32, _channels: u16) -> Result<(), crate::OutputError> {
+        Err(Self::error())
+    }
+
+    fn write(&mut self, _samples: &[f32]) -> Result<(), crate::OutputError> {
+        Err(Self::error())
+    }
+}
+
+impl NoOutput {
+    fn error() -> crate::OutputError {
+        crate::OutputError::DeviceUnavailable("no sound output: connect one, or check the system's sound settings".into())
+    }
+}

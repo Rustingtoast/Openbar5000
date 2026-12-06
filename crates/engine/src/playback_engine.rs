@@ -59,13 +59,25 @@ pub struct PlaybackEngine {
 impl PlaybackEngine {
     /// Starts the engine's thread, with an empty playlist, stopped.
     pub fn spawn() -> Self {
+        Self::spawn_with(CpalSink::default_device)
+    }
+
+    /// Starts the engine as if no sound output could be opened (none
+    /// connected, or the sound system not running): for testing that it
+    /// works without one.
+    #[doc(hidden)]
+    pub fn spawn_without_output() -> Self {
+        Self::spawn_with(|| Err(OutputError::DeviceUnavailable("no default output device".into())))
+    }
+
+    fn spawn_with(open_output: fn() -> Result<CpalSink, OutputError>) -> Self {
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
         let clock = PlaybackClock::default();
         let engine_clock = clock.clone();
         let thread = std::thread::Builder::new()
             .name("openbar5000-playback".into())
-            .spawn(move || run(command_rx, event_tx, engine_clock))
+            .spawn(move || run(command_rx, event_tx, engine_clock, open_output))
             .expect("failed to spawn playback thread");
         Self {
             command_tx,
@@ -132,6 +144,8 @@ struct EngineState {
     playlist_id: i64,
     /// The device actually playing.
     output_device: Option<String>,
+    /// No sound output could be opened: playing waits for one to appear.
+    without_output: bool,
     /// The chosen device, when it's connected but wouldn't play -- macOS
     /// lists a monitor's speakers while the monitor is asleep or switched
     /// off, but they don't start -- and the devices connected then. Passed
@@ -162,16 +176,25 @@ fn connected_ids(devices: &[crate::output::OutputDeviceInfo]) -> Vec<String> {
     ids
 }
 
-fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock: PlaybackClock) {
+fn run(
+    command_rx: Receiver<EngineCommand>,
+    event_tx: Sender<EngineEvent>,
+    clock: PlaybackClock,
+    open_output: fn() -> Result<CpalSink, OutputError>,
+) {
     crate::background::keep_feeding_on_time();
-    let (sink, output_device) = match CpalSink::default_device() {
+    // No sound output (none connected, the sound system not running): the
+    // engine runs on all the same -- the playlist, the queue, the tags --
+    // and takes one up when it appears (see `Wake::OutputCheck`).
+    let (sink, output_device, without_output) = match open_output() {
         Ok(sink) => {
             let id = sink.device_id().map(str::to_string);
-            (Box::new(sink) as Box<dyn OutputSink>, id)
+            (Box::new(sink) as Box<dyn OutputSink>, id, false)
         }
         Err(e) => {
+            tracing::warn!("no sound output: {e}");
             let _ = event_tx.send(EngineEvent::Error(e.to_string()));
-            return;
+            (Box::new(crate::output::NoOutput) as Box<dyn OutputSink>, None, true)
         }
     };
 
@@ -193,6 +216,7 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
         output_request: None,
         playlist_id: 1,
         output_device,
+        without_output,
         unstartable: None,
         underruns_seen: 0,
         draining: None,
@@ -235,6 +259,13 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                         return false;
                     }
                 }
+                Wake::OutputCheck if state.without_output => {
+                    // One may have appeared: tried quietly, as it was said
+                    // once already that there's none.
+                    if crate::output::default_output_device().is_some() {
+                        switch_output(&mut state, &event_tx, Failure::Quiet);
+                    }
+                }
                 Wake::OutputCheck => {
                     let devices = crate::output::output_devices();
                     // Devices came or went (the monitor back, say): the one
@@ -244,7 +275,7 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                     }
                     if let Some(target) = output_target(&state, &devices) {
                         if target != state.output_device {
-                            switch_output(&mut state, &event_tx);
+                            switch_output(&mut state, &event_tx, Failure::Said);
                         }
                     }
                 }
@@ -650,7 +681,7 @@ fn handle_command(
             state.output_request = id;
             // Chosen (again): tried at once.
             state.unstartable = None;
-            switch_output(state, event_tx);
+            switch_output(state, event_tx, Failure::Said);
         }
         EngineCommand::SetEqualizer(settings) => {
             state.pipeline.set_equalizer(settings);
@@ -882,13 +913,18 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
         return Err(format!("There's no track {} in the playlist", index as u128 + 1));
     };
 
+    // No sound output so far: one plugged in since is taken up now, not
+    // at the next check.
+    if state.without_output {
+        switch_output(state, event_tx, Failure::Quiet);
+    }
     let mut opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
     if let Err(PipelineError::Output(e @ (OutputError::StreamError(_) | OutputError::DeviceUnavailable(_)))) = &opened {
         // The chosen device wouldn't play: on the system default instead,
         // and the track tried again there. (Not for a format it won't
         // take: that's this track's, and the device plays others.)
         if pass_over_chosen_output(state, state.output_device.clone().as_deref(), e) {
-            switch_output(state, event_tx);
+            switch_output(state, event_tx, Failure::Said);
             opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
         }
     }
@@ -1221,15 +1257,29 @@ fn output_target(state: &EngineState, devices: &[crate::output::OutputDeviceInfo
     crate::output::default_output_device().map(|device| Some(device.id))
 }
 
+/// What [`switch_output`] does when it can't open the device.
+#[derive(Clone, Copy)]
+enum Failure {
+    /// Sends the error, for the app to show.
+    Said,
+    /// Only logs it: trying again for an output already said to be missing.
+    Quiet,
+}
+
 /// Moves playback to the device `output_request` calls for (or the system
 /// default, while it's passed over), carrying on from what was audible:
 /// the old device's queued audio is dropped, so the decoder steps back to
 /// the heard position.
-fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>, failure: Failure) {
     let sink = match CpalSink::open(usable_request(state)) {
         Ok(sink) => sink,
         Err(e) => {
-            let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+            match failure {
+                Failure::Said => {
+                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                }
+                Failure::Quiet => tracing::debug!("still no sound output: {e}"),
+            }
             return;
         }
     };
@@ -1248,7 +1298,7 @@ fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
                 // than the system default, which it then goes to.
                 let default = crate::output::default_output_device().map(|device| device.id);
                 if state.output_device != default {
-                    switch_output(state, event_tx);
+                    switch_output(state, event_tx, Failure::Said);
                 }
                 return;
             }
@@ -1258,6 +1308,7 @@ fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     }
     // A new output, counted afresh.
     state.underruns_seen = state.pipeline.underruns();
+    state.without_output = false;
     tracing::info!("audio output: {name}");
     let fallback = state.output_request.is_some() && state.output_request != id;
     state.output_device = id;

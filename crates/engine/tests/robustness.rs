@@ -7,7 +7,7 @@ use engine::decoders::SymphoniaDecoder;
 use engine::{
     compute_peaks, edit_tags, load_cover_art, load_metadata, probe_audio_info, read_details,
     read_library_tags, read_lyrics, read_pictures, read_tag_fields, write_lyrics, DecodeError, Decoder,
-    EngineCommand, EngineEvent, EqualizerSettings, PlaybackEngine, PlaybackMode, SpectrumConfig, TagEdit,
+    EngineCommand, EngineEvent, EqualizerSettings, PlaybackEngine, PlaybackMode, PlaybackState, SpectrumConfig, TagEdit,
     TagField, EQ_BAND_COUNT,
 };
 use rand::rngs::StdRng;
@@ -389,4 +389,55 @@ fn a_seek_past_the_end_moves_on_or_stops() {
     wait_for(&engine, "the end", |e| {
         matches!(e, EngineEvent::PlaybackStateChanged(engine::PlaybackState::Stopped))
     });
+}
+
+/// No sound output at start (none connected, the sound system not running):
+/// the engine says so once, and works on -- the playlist, the queue -- and
+/// takes up an output when there is one, here the moment Play is pressed.
+#[test]
+fn the_engine_works_on_without_a_sound_output_and_takes_one_up_when_it_can() {
+    let engine = PlaybackEngine::spawn_without_output();
+    let mut errors = Vec::new();
+    let wait_for = |what: &str, errors: &mut Vec<String>, mut done: Box<dyn FnMut(&EngineEvent) -> bool>| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match engine.try_recv_event() {
+                Some(EngineEvent::Error(e)) => {
+                    assert!(!e.contains("internal error"), "{e}");
+                    errors.push(e);
+                }
+                Some(event) if done(&event) => return,
+                Some(_) => {}
+                None if Instant::now() > deadline => panic!("waited 10 s for {what}; errors: {errors:?}"),
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    };
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), fixture()]));
+    wait_for(
+        "the playlist",
+        &mut errors,
+        Box::new(|event| matches!(event, EngineEvent::PlaylistUpdated { tracks, .. } if tracks.len() == 2)),
+    );
+    assert!(errors.iter().any(|e| e.contains("no default output device")), "the missing output is said: {errors:?}");
+    engine.send(EngineCommand::EnqueueNext(1));
+    wait_for(
+        "the queue",
+        &mut errors,
+        Box::new(|event| matches!(event, EngineEvent::QueueUpdated { queued, .. } if queued == &[1])),
+    );
+    // This machine has an output: Play takes it up and plays.
+    engine.send(EngineCommand::Play);
+    wait_for(
+        "playing",
+        &mut errors,
+        Box::new(|event| matches!(event, EngineEvent::PlaybackStateChanged(PlaybackState::Playing))),
+    );
+    let start = engine.clock().position();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while engine.clock().position() < start + Duration::from_millis(200) {
+        assert!(Instant::now() < deadline, "playing, but nothing heard");
+        while engine.try_recv_event().is_some() {}
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
