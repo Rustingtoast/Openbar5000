@@ -15,6 +15,25 @@ tag: dev
 
 Every example plugin in `plugins/examples` is loaded and played through by the tests, so a change that breaks a plugin breaks the build.
 
+## The demo
+
+```
+cargo run --bin demo
+```
+
+The demo is Openbar5000 on a made-up library, for showing it off and trying things out without your own music:
+
+- **Three albums** of generated songs, with covers and synced lyrics, already in the playlist, two more playlists and the media library.
+- **Two years of listening**, with tastes that change: one artist found in 2025, another in 2026, two older albums fading out. Statistics, and every year in review, have something to show. In December and January, the year in review is offered as the demo opens.
+- **The example plugins** from `plugins/examples`, Shelf (the skin) among them.
+- **Pretend it's**, in Preferences › Appearance › Logo: each holiday's logo, or an ordinary day's, until the app closes. (Debug builds of the app itself have it too.)
+
+![A year in review from the demo's listening: minutes, first song, genres, the artist race, top songs, the listening clock and the summary card](images/demo-year-review.jpg)
+
+![Preferences › Appearance › Logo in the demo: Pretend it's, with each holiday to choose](images/pretend-day.jpg)
+
+Nothing of your own is read or changed: the demo keeps everything in `openbar5000-demo` in the system's temporary folder. Its settings and listening are made fresh every time it starts, so it always starts the same; the songs are made once (a few seconds), and kept.
+
 ## The remote control
 
 Started with `OPENBAR5000_CONTROL` set, Openbar5000 listens on `127.0.0.1` (this computer only) for commands, one JSON object per line, and answers each with one line:

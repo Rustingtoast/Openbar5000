@@ -580,6 +580,12 @@ export component SettingsWindow inherits Window {
     in property <bool> holiday-special-mode: false;
     /// "Christmas", "Bisexual flag", ... or "" on ordinary days.
     in property <string> logo-occasion;
+    /// For trying things out (the demo, debug builds): shows the
+    /// "Pretend it's" choice, another day's logo.
+    in property <bool> debug-tools;
+    in property <[string]> pretend-days: ["Today"];
+    in-out property <int> pretend-index;
+    callback pretend-day-chosen(int);
     /// The icons to choose from, the one chosen, and a version pinned
     /// ("" when following the calendar) -- see `app::holiday`.
     in property <[LogoOption]> logo-icons;
@@ -879,6 +885,19 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         HintText { text: "The logo dresses up on holidays."; more: "On Workers' Day, Christmas, New Year and Chinese New Year the logo celebrates the day, instead of the pride flag. The rainbow flag shows all of June."; }
+                        if root.debug-tools: GridLayout {
+                            spacing: 8px;
+                            Row {
+                                FieldLabel { text: "Pretend it's:"; }
+                                ComboBox {
+                                    model: root.pretend-days;
+                                    current-index <=> root.pretend-index;
+                                    selected => { root.pretend-day-chosen(self.current-index); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        if root.debug-tools: HintText { text: "For testing (the demo and debug builds): another day's logo, until the app closes."; }
                         // Which icon: opens to a grid of them.
                         HorizontalLayout {
                             spacing: 8px;

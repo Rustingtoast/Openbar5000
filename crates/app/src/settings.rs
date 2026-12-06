@@ -659,9 +659,10 @@ fn parse_eq_gains(value: &str) -> Option<[i32; engine::EQ_BAND_COUNT]> {
         .ok()
 }
 
-/// Where the app keeps its files: [`system_config_dir`]. In tests, a
-/// temporary folder instead (each test thread's own, see
-/// `use_test_config_dir`), so no test ever touches the real one.
+/// Where the app keeps its files: [`system_config_dir`], or the folder
+/// given to [`use_config_dir`] (the demo's). In tests, a temporary folder
+/// instead (each test thread's own, see `use_test_config_dir`), so no test
+/// ever touches the real one.
 pub fn config_dir() -> PathBuf {
     #[cfg(test)]
     {
@@ -670,7 +671,18 @@ pub fn config_dir() -> PathBuf {
         })
     }
     #[cfg(not(test))]
-    system_config_dir()
+    CONFIG_DIR.get().cloned().unwrap_or_else(system_config_dir)
+}
+
+/// See [`use_config_dir`].
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes `dir` the app's [`config_dir`] for as long as it runs: set at
+/// start, before anything is read (the demo's own folder, see `demo`).
+pub fn use_config_dir(dir: PathBuf) {
+    if CONFIG_DIR.set(dir).is_err() {
+        tracing::warn!("the settings folder was already chosen");
+    }
 }
 
 #[cfg(test)]

@@ -46,13 +46,25 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// The folders plugins are looked for in (see `plugin_host`); in tests,
-/// just the test's own `plugins` folder.
+/// The folders plugins are looked for in (see `plugin_host`), or those
+/// given to [`use_search_dirs`] (the demo's); in tests, just the test's
+/// own `plugins` folder.
 pub fn search_dirs() -> Vec<PathBuf> {
     #[cfg(test)]
     return vec![crate::settings::config_dir().join("plugins")];
     #[cfg(not(test))]
-    plugin_host::plugin_search_dirs()
+    SEARCH_DIRS.get().cloned().unwrap_or_else(plugin_host::plugin_search_dirs)
+}
+
+/// See [`use_search_dirs`].
+static SEARCH_DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// Makes `dirs` where plugins are looked for, for as long as the app runs:
+/// set at start (the demo's, see `demo`).
+pub fn use_search_dirs(dirs: Vec<PathBuf>) {
+    if SEARCH_DIRS.set(dirs).is_err() {
+        tracing::warn!("the plugin folders were already chosen");
+    }
 }
 
 /// The plugin API's version: `api` in `plugin.toml`, `openbar.api_version`

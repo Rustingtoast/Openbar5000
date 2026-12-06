@@ -404,6 +404,30 @@ impl Store {
         }
     }
 
+    /// Logs many plays at once, each counted too, as [`Self::record_play`]
+    /// and [`Self::log_play`] would: a listening history brought in whole
+    /// (the demo's, see `demo`). One transaction: all or none.
+    pub fn import_plays(&self, plays: &[crate::stats::Play]) -> rusqlite::Result<()> {
+        let transaction = self.conn.unchecked_transaction()?;
+        {
+            let mut log = transaction.prepare(
+                "INSERT INTO play_log (played_at, path, title, artist, album, genre, seconds)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            let mut count = transaction.prepare(
+                "INSERT INTO play_stats (path, count, first_played, last_played) VALUES (?1, 1, ?2, ?2)
+                 ON CONFLICT(path) DO UPDATE SET count = count + 1,
+                     first_played = min(first_played, excluded.first_played),
+                     last_played = max(last_played, excluded.last_played)",
+            )?;
+            for play in plays {
+                log.execute(params![play.played_at, play.path, play.title, play.artist, play.album, play.genre, play.seconds])?;
+                count.execute(params![play.path, play.played_at])?;
+            }
+        }
+        transaction.commit()
+    }
+
     /// How long play `id` has been listened to so far.
     pub fn set_play_seconds(&self, id: i64, seconds: i64) {
         if let Err(e) = self.conn.execute("UPDATE play_log SET seconds = ?2 WHERE id = ?1", params![id, seconds]) {
@@ -903,5 +927,23 @@ mod tests {
             });
         }
         assert_eq!(store.play_years(), [2024, 2026]);
+    }
+
+    #[test]
+    fn imported_plays_are_logged_and_counted_whatever_their_order() {
+        let store = Store::open_in_memory().unwrap();
+        let play = |at: i64, path: &str| crate::stats::Play {
+            played_at: at,
+            path: path.into(),
+            title: path.into(),
+            artist: "A".into(),
+            album: "B".into(),
+            genre: "".into(),
+            seconds: 100,
+        };
+        store.import_plays(&[play(300, "/x.wav"), play(100, "/x.wav"), play(200, "/y.wav")]).unwrap();
+        let stats = store.play_stats(Path::new("/x.wav")).unwrap();
+        assert_eq!((stats.count, stats.first_played, stats.last_played), (2, 100, 300));
+        assert_eq!(store.plays_between(0, 1000).iter().map(|p| p.played_at).collect::<Vec<_>>(), [100, 200, 300]);
     }
 }

@@ -73,6 +73,12 @@ cargo build --workspace
 cargo run -p app
 ```
 
+Or the demo, on a made-up library with two years of listening (nothing of your own is touched):
+
+```bash
+cargo run --bin demo
+```
+
 ### Run the tests
 
 ```bash

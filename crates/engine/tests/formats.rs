@@ -64,21 +64,32 @@ fn the_last_song_is_heard_to_its_end_before_stopping() {
     let engine = PlaybackEngine::spawn();
     engine.send(EngineCommand::LoadPlaylist(vec![path]));
     engine.send(EngineCommand::Play);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut started = None;
-    let mut played = None;
-    while Instant::now() < deadline && played.is_none() {
+    // Timed by what's heard (the clock follows the output), not by the
+    // Playing event: a virtual sound card on a CI machine can take a
+    // second or two to start, and that's not what's measured.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut heard = Duration::ZERO;
+    let mut end_heard_at = None;
+    let mut stopped_at = None;
+    while Instant::now() < deadline && stopped_at.is_none() {
+        let position = engine.clock().position();
+        heard = heard.max(position);
+        if end_heard_at.is_none() && position >= Duration::from_millis(740) {
+            end_heard_at = Some(Instant::now());
+        }
         match engine.try_recv_event() {
-            Some(EngineEvent::PlaybackStateChanged(PlaybackState::Playing)) => started = Some(Instant::now()),
-            Some(EngineEvent::PlaybackStateChanged(PlaybackState::Stopped)) if started.is_some() => {
-                played = started.map(|s| s.elapsed());
+            Some(EngineEvent::PlaybackStateChanged(PlaybackState::Stopped)) if heard > Duration::ZERO => {
+                stopped_at = Some(Instant::now());
             }
             Some(EngineEvent::Error(e)) => panic!("{e}"),
             _ => std::thread::sleep(Duration::from_millis(2)),
         }
     }
-    let played = played.expect("didn't stop at the end");
-    assert!(played >= Duration::from_millis(740), "stopped after {played:?} of a 0.8 s song");
-    assert!(played < Duration::from_millis(2_500), "kept playing for {played:?}");
+    let stopped_at = stopped_at.expect("didn't stop at the end");
+    // Not cut short: the end was heard before the stop...
+    assert!(heard >= Duration::from_millis(740), "stopped with {heard:?} of a 0.8 s song heard");
+    // ...and the stop came with it, not after a long silence.
+    let after = stopped_at - end_heard_at.expect("the end heard");
+    assert!(after < Duration::from_secs(1), "stopped {after:?} after the end was heard");
     std::fs::remove_dir_all(&dir).unwrap();
 }

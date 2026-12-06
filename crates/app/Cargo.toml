@@ -5,10 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Openbar5000 application binary: wires the engine to the UI"
+# `cargo run -p app` runs the app itself; `cargo run --bin demo`, the demo.
+default-run = "openbar5000"
+
+[lib]
+name = "app"
+path = "src/lib.rs"
 
 [[bin]]
 name = "openbar5000"
 path = "src/main.rs"
+
+# The demo: `cargo run --bin demo` (see `src/demo.rs`).
+[[bin]]
+name = "demo"
+path = "src/bin/demo.rs"
 
 [dependencies]
 engine.workspace = true

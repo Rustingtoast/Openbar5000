@@ -321,6 +321,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         &stats_window,
         &docs_window,
     ));
+    // "Pretend it's" (Preferences > Appearance > Logo, in the demo and
+    // debug builds): another day than today, for the logo.
+    let pretend_day: Rc<Cell<Option<(u32, u32)>>> = Rc::new(Cell::new(None));
     let show_logo = {
         let settings = settings.clone();
         let logo_windows = logo_windows.clone();
@@ -328,8 +331,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         // The icon and version shown, so an hourly check that changes
         // nothing redraws nothing.
         let shown = RefCell::new(None::<(&'static str, String)>);
+        let pretend = pretend_day.clone();
         Rc::new(move || {
-            let (month, day) = crate::holiday::today();
+            let (month, day) = pretend.get().unwrap_or_else(crate::holiday::today);
             let (icon, version, describe) = {
                 let settings = settings.borrow();
                 let icon = crate::holiday::icon(&settings.logo_icon);
@@ -360,6 +364,18 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         })
     };
     show_logo();
+    settings_window.set_debug_tools(cfg!(debug_assertions) || crate::demo::active());
+    {
+        let days: Vec<slint::SharedString> =
+            std::iter::once("Today").chain(crate::holiday::PRETEND_DAYS.iter().map(|(label, ..)| *label)).map(Into::into).collect();
+        settings_window.set_pretend_days(ModelRc::from(Rc::new(VecModel::from(days))));
+        let (pretend_day, show_logo) = (pretend_day.clone(), show_logo.clone());
+        settings_window.on_pretend_day_chosen(move |index| {
+            let day = usize::try_from(index - 1).ok().and_then(|i| crate::holiday::PRETEND_DAYS.get(i));
+            pretend_day.set(day.map(|&(_, month, day)| (month, day)));
+            show_logo();
+        });
+    }
 
     // --- Statistics and the year in review (see `stats`) ----------------
     {

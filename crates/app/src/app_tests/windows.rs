@@ -223,3 +223,25 @@ fn short_notices_pass_over_a_held_one() {
     notice.release();
     assert_eq!(shown(), "");
 }
+
+#[test]
+fn pretend_its_another_day_to_see_its_logo() {
+    let app = App::new();
+    app.past_overlays();
+    let settings = &app.handles.settings_window;
+    // Shown in debug builds (and the demo), as the tests are.
+    assert!(settings.get_debug_tools());
+    let days: Vec<String> = settings.get_pretend_days().iter().map(|d| d.to_string()).collect();
+    assert_eq!(days[0], "Today");
+    let christmas = days.iter().position(|d| d.ends_with("Christmas")).unwrap() as i32;
+    settings.invoke_pretend_day_chosen(christmas);
+    assert_eq!(settings.get_logo_occasion().as_str(), "Christmas");
+    let ordinary = days.iter().position(|d| d.contains("ordinary")).unwrap() as i32;
+    settings.invoke_pretend_day_chosen(ordinary);
+    assert_eq!(settings.get_logo_occasion().as_str(), "");
+    // Back to today: whatever today is.
+    settings.invoke_pretend_day_chosen(0);
+    let (month, day) = crate::holiday::today();
+    let expected = crate::holiday::Occasion::on(month, day).map_or("", |o| o.label());
+    assert_eq!(settings.get_logo_occasion().as_str(), expected);
+}

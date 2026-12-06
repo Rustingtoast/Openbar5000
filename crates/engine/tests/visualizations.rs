@@ -7,6 +7,20 @@ use engine::{EngineCommand, EngineEvent, PlaybackEngine, SpectrumConfig};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// How many times a second a thread asking to sleep `interval` really
+/// wakes on this machine: shared CI machines (macOS's especially) round
+/// sleeps up to tens of milliseconds, and nothing that runs on timers can
+/// beat that.
+fn wakes_per_second(interval: Duration) -> f64 {
+    let start = Instant::now();
+    let mut wakes = 0u32;
+    while start.elapsed() < Duration::from_millis(500) {
+        std::thread::sleep(interval);
+        wakes += 1;
+    }
+    f64::from(wakes) / start.elapsed().as_secs_f64()
+}
+
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav")
 }
@@ -93,9 +107,11 @@ fn spectrum_updates_at_its_configured_rate_and_the_clock_runs_smoothly() {
             positions.push(engine.clock().position());
         }
     }
-    println!("per second: {spectrum} spectrum updates, {} clock reads", positions.len());
-    // Generous lower bound (nominal 100) so a loaded CI box passes.
-    assert!(spectrum >= 50, "only {spectrum} spectrum updates/s");
+    // Nominally 100 a second; as many as this machine's timers allow, at
+    // least half (a loaded CI machine).
+    let possible = wakes_per_second(Duration::from_millis(10)).min(100.0);
+    println!("per second: {spectrum} spectrum updates (timers allow {possible:.0}), {} clock reads", positions.len());
+    assert!(f64::from(spectrum) >= possible / 2.0, "only {spectrum} spectrum updates/s, where timers allow {possible:.0}");
     assert!(positions.windows(2).all(|w| w[1] >= w[0]), "the clock went backwards: {positions:?}");
     let distinct = positions.windows(2).filter(|w| w[1] > w[0]).count();
     assert!(

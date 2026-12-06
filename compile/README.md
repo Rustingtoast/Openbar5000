@@ -1,7 +1,7 @@
 # Build scripts
 
 Per-platform scripts that produce a release build of the `openbar5000` binary
-under `dist/<platform>/`. Each one wraps a plain `cargo build --release -p app`
+under `dist/<platform>/`. Each one wraps a plain `cargo build --release -p app --bin openbar5000`
 and copies the resulting binary to a predictable location — nothing magic.
 
 | Platform | Script | Output |

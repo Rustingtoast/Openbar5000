@@ -50,6 +50,8 @@ const IMAGES: &[(&str, &[u8])] = &[
     ("images/skin-shelf.jpg", include_bytes!("../../../docs/images/skin-shelf.jpg")),
     ("images/skin-menu.jpg", include_bytes!("../../../docs/images/skin-menu.jpg")),
     ("images/skin-error.jpg", include_bytes!("../../../docs/images/skin-error.jpg")),
+    ("images/demo-year-review.jpg", include_bytes!("../../../docs/images/demo-year-review.jpg")),
+    ("images/pretend-day.jpg", include_bytes!("../../../docs/images/pretend-day.jpg")),
 ];
 
 /// A picture, decoded: (the image, its width in pixels, height / width).
