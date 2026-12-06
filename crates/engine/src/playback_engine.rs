@@ -22,6 +22,12 @@ const MAX_CHUNKS_PER_REFILL: usize = 32;
 const LOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// The longest the playback thread sleeps while playing.
 const PLAYING_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Playing out the end: the shortest wait between looks at whether the
+/// output is empty yet.
+const DRAIN_POLL_MIN: Duration = Duration::from_millis(5);
+/// Playing out the end: how much longer than it should take to wait for
+/// the output to empty before stopping anyway.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
 /// How often to check whether the output should move to another device
 /// (the system default changed, or a chosen device came back) where the
 /// system doesn't say (see `output_checks`).
@@ -101,6 +107,14 @@ struct EngineState {
     /// the next advance; kept pointing at the same tracks across
     /// removals/reorders.
     queue: VecDeque<usize>,
+    /// The playlist track the playlist's own order goes on from: the last
+    /// one played from the playlist rather than the queue. While queued
+    /// tracks play it stays put, so once they're done the playlist carries
+    /// on where it was, as in other players' "Up next". Kept pointing at
+    /// the same track across removals/reorders, like `queue`.
+    context: Option<usize>,
+    /// The `QueueUpdated` last sent, so it's only sent again on a change.
+    queue_sent: Option<(Vec<usize>, Vec<usize>)>,
     /// Set to cancel the waveform being computed for the current track.
     waveform_cancel: Option<Arc<AtomicBool>>,
     /// The output device asked for (`None`: the system default).
@@ -119,6 +133,12 @@ struct EngineState {
     /// The output's underrun count last reported (or passed over, while
     /// not playing: the end of a playlist playing out isn't one).
     underruns_seen: u64,
+    /// Nothing more to play, but the output still holds the end of the
+    /// last track: playback is still Playing until it has been heard (or
+    /// this deadline passes, should a device stop taking audio), and only
+    /// then Stopped -- so the end isn't cut short in the UI, nor the clock
+    /// stopped before the music is.
+    draining: Option<Instant>,
 }
 
 struct Unstartable {
@@ -158,12 +178,15 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
         playback_mode: PlaybackMode::Normal,
         shuffle: None,
         queue: VecDeque::new(),
+        context: None,
+        queue_sent: None,
         waveform_cancel: None,
         output_request: None,
         playlist_id: 1,
         output_device,
         unstartable: None,
         underruns_seen: 0,
+        draining: None,
     };
     let output_checks = OutputChecks::new();
 
@@ -174,6 +197,10 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
         // per chunk. Otherwise there's nothing to do until a command comes
         // or the output devices are to be checked.
         let timeout = match state.playback_state {
+            // Playing out the end: until the output should be empty.
+            PlaybackState::Playing if state.draining.is_some() => {
+                Some(state.pipeline.time_until_empty().clamp(DRAIN_POLL_MIN, PLAYING_POLL_INTERVAL))
+            }
             PlaybackState::Playing => {
                 let mut next = state.pipeline.time_until_refill();
                 if let Some(spectrum_due) = state.pipeline.time_until_spectrum() {
@@ -221,8 +248,12 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                 if let Some((bars, peaks)) = state.pipeline.audible_spectrum() {
                     let _ = event_tx.send(EngineEvent::SpectrumUpdate { bars, peaks });
                 }
-                refill_output(&mut state, &command_rx, &event_tx);
-                report_underruns(&mut state, &event_tx);
+                if state.draining.is_some() {
+                    finish_draining(&mut state, &event_tx);
+                } else {
+                    refill_output(&mut state, &command_rx, &event_tx);
+                    report_underruns(&mut state, &event_tx);
+                }
             }
             true
         }));
@@ -232,6 +263,7 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
             Err(_) => recover_from_panic(&mut state, &event_tx),
         }
         publish_clock(&state, &clock);
+        send_queue_update(&mut state, &event_tx);
     }
 }
 
@@ -428,7 +460,12 @@ fn handle_command(
             // Normal/RepeatOne just step the index down and stop at 0.
             // Either way, an explicit Previous always navigates for real --
             // unlike a track ending naturally, RepeatOne doesn't apply here.
+            //
+            // A queued track playing: back to the playlist track it was
+            // played after, as the queue was a detour from there.
+            let from_queue = state.context.is_some() && state.context != state.playlist.current_index();
             let index = match state.playback_mode {
+                _ if from_queue => state.context,
                 PlaybackMode::Shuffle => state.shuffle.as_mut().and_then(ShuffleOrder::retreat),
                 PlaybackMode::RepeatAll => {
                     let len = state.playlist.len();
@@ -505,16 +542,21 @@ fn handle_command(
             state.samples_played = 0;
             state.shuffle = None;
             state.queue.clear();
+            state.context = None;
             send_playlist_update(state, event_tx);
         }
         EngineCommand::ReorderPlaylist(order) => {
             if state.playlist.reorder(&order) {
-                for queued in state.queue.iter_mut() {
-                    *queued = order
+                let moved = |old: usize| {
+                    order
                         .iter()
-                        .position(|&old| old == *queued)
-                        .expect("reorder already validated the permutation");
+                        .position(|&from| from == old)
+                        .expect("reorder already validated the permutation")
+                };
+                for queued in state.queue.iter_mut() {
+                    *queued = moved(*queued);
                 }
+                state.context = state.context.map(moved);
                 rebuild_shuffle_order(state, state.playlist.current_index());
                 send_playlist_update(state, event_tx);
             }
@@ -535,6 +577,28 @@ fn handle_command(
                 state.queue.push_back(index);
             }
         }
+        EngineCommand::EnqueueNext(index) => {
+            if index < state.playlist.len() {
+                state.queue.push_front(index);
+            }
+        }
+        EngineCommand::MoveQueued { from, to } => {
+            if from < state.queue.len() && to < state.queue.len() {
+                if let Some(index) = state.queue.remove(from) {
+                    state.queue.insert(to, index);
+                }
+            }
+        }
+        EngineCommand::RemoveQueued(position) => {
+            state.queue.remove(position);
+        }
+        EngineCommand::ClearQueue => state.queue.clear(),
+        EngineCommand::PlayQueued(position) => {
+            if let Some(index) = state.queue.remove(position) {
+                play_from_queue(state, index, event_tx);
+            }
+        }
+        EngineCommand::PlayUpcoming(n) => play_upcoming(state, n, event_tx),
         EngineCommand::SetSpectrumEnabled(enabled) => {
             state.pipeline.set_spectrum_enabled(enabled);
         }
@@ -618,6 +682,7 @@ fn replace_tracks(state: &mut EngineState, paths: Vec<std::path::PathBuf>, event
     state.playlist = Playlist::from_tracks(tracks);
     state.samples_played = 0;
     state.queue.clear();
+    state.context = None;
     rebuild_shuffle_order(state, None);
 }
 
@@ -688,6 +753,13 @@ fn remove_index(state: &mut EngineState, index: usize) -> bool {
             *queued -= 1;
         }
     }
+    // The playlist goes on from the track before the one taken out, so
+    // what followed it still comes next.
+    state.context = match state.context {
+        Some(context) if context == index => index.checked_sub(1),
+        Some(context) if context > index => Some(context - 1),
+        context => context,
+    };
     removed_current
 }
 
@@ -717,6 +789,7 @@ fn switch_playlist(
     }
     state.playlist_id = id;
     state.queue.clear();
+    state.context = current;
     rebuild_shuffle_order(state, current);
     send_playlist_update(state, event_tx);
 }
@@ -803,6 +876,8 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
         format!("Can't play {}: {e}", name.to_string_lossy())
     })?;
     state.playlist.set_current_index(index);
+    state.context = Some(index);
+    state.draining = None;
     state.sample_rate = info.sample_rate;
     state.channels = info.channels;
     state.samples_played = 0;
@@ -861,6 +936,16 @@ fn spawn_waveform_computation(
     }
 }
 
+/// While playing out the end (see `EngineState::draining`): stops once the
+/// output has played it all, or the deadline has passed.
+fn finish_draining(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let Some(deadline) = state.draining else { return };
+    if state.pipeline.queued_samples() == 0 || Instant::now() >= deadline {
+        state.draining = None;
+        set_playback_state(state, PlaybackState::Stopped, event_tx);
+    }
+}
+
 /// Called when a track reaches its end on its own (not via an explicit
 /// Next/Previous command) -- the one place RepeatOne applies, replaying the
 /// same track instead of moving on.
@@ -869,8 +954,13 @@ fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     // it explicitly.
     if state.playback_mode == PlaybackMode::RepeatOne && state.queue.is_empty() {
         if let Some(index) = state.playlist.current_index() {
+            // A queued track played again stays a detour.
+            let context = state.context;
             match load_track(state, index, event_tx) {
-                Ok(()) => return,
+                Ok(()) => {
+                    state.context = context;
+                    return;
+                }
                 // Gone since it started playing: go on to the next.
                 Err(e) => report(event_tx, e),
             }
@@ -884,33 +974,119 @@ fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// stays so; when the playlist runs out (or nothing in it opens),
 /// playback stops.
 fn advance_to_next_track(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
-    let mut from = state.playlist.current_index();
+    // On from where the playlist was, not from a queued track playing.
+    let context = state.context.or(state.playlist.current_index());
+    let mut from = context;
     let mut tried = HashSet::new();
     let mut skipped = Vec::new();
     let opened = loop {
-        let next = match state.queue.pop_front() {
-            Some(queued) => Some(queued),
-            None => mode_next_index(state, from),
+        let (next, queued) = match state.queue.pop_front() {
+            Some(queued) => (Some(queued), true),
+            None => (mode_next_index(state, from), false),
         };
-        let Some(next) = next.filter(|&next| tried.insert(next)) else {
+        let Some(next) = next.filter(|&next| queued || tried.insert(next)) else {
             break false;
         };
         match load_track(state, next, event_tx) {
-            Ok(()) => break true,
+            Ok(()) => {
+                if queued {
+                    state.context = context;
+                }
+                break true;
+            }
             Err(e) => {
                 skipped.push(e);
-                from = Some(next);
+                if !queued {
+                    from = Some(next);
+                }
             }
         }
     };
     if !opened {
-        // Nothing follows: what the output still holds plays to its end.
+        // Nothing follows: what the output still holds plays to its end,
+        // and playback stops once it has (see `EngineState::draining`).
         state.pipeline.finish_output();
-        set_playback_state(state, PlaybackState::Stopped, event_tx);
+        if state.playback_state == PlaybackState::Playing && state.pipeline.queued_samples() > 0 {
+            state.draining = Some(Instant::now() + state.pipeline.time_until_empty() + DRAIN_GRACE);
+        } else {
+            set_playback_state(state, PlaybackState::Stopped, event_tx);
+        }
     }
     // After the track change, so the status bar ends on what was skipped.
     for e in skipped {
         report(event_tx, e);
+    }
+}
+
+/// Plays `index`, taken out of the queue, now: a detour, so the playlist
+/// still goes on from where it was afterwards.
+fn play_from_queue(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) {
+    let context = state.context.or(state.playlist.current_index());
+    drop_queued_audio(state, true);
+    match load_track(state, index, event_tx) {
+        Ok(()) => {
+            state.context = context;
+            set_playback_state(state, PlaybackState::Playing, event_tx);
+        }
+        Err(e) => report(event_tx, e),
+    }
+}
+
+/// See [`EngineCommand::PlayUpcoming`].
+fn play_upcoming(state: &mut EngineState, n: usize, event_tx: &Sender<EngineEvent>) {
+    let index = if state.playback_mode == PlaybackMode::Shuffle {
+        let fresh = shuffle_not_started(state);
+        state.shuffle.as_mut().and_then(|shuffle| shuffle.skip_to(n, fresh))
+    } else {
+        upcoming(state).get(n).copied()
+    };
+    let Some(index) = index else {
+        return;
+    };
+    drop_queued_audio(state, true);
+    match load_track(state, index, event_tx) {
+        Ok(()) => set_playback_state(state, PlaybackState::Playing, event_tx),
+        Err(e) => report(event_tx, e),
+    }
+}
+
+/// In shuffle mode, nothing played yet: the shuffle's first track is still
+/// to come.
+fn shuffle_not_started(state: &EngineState) -> bool {
+    state.context.is_none() && state.playlist.current_index().is_none()
+}
+
+/// Where the playlist goes on after the queue, in the playback mode's order
+/// (see [`EngineEvent::QueueUpdated`]).
+fn upcoming(state: &EngineState) -> Vec<usize> {
+    let len = state.playlist.len();
+    let from = state.context.or(state.playlist.current_index());
+    // Never more than the limit is built: this runs on every wake of the
+    // playback thread, and a library can hold tens of thousands of tracks.
+    let limit = crate::UPCOMING_LIMIT;
+    match state.playback_mode {
+        PlaybackMode::Shuffle => state
+            .shuffle
+            .as_ref()
+            .map(|shuffle| shuffle.upcoming(shuffle_not_started(state)).iter().take(limit).copied().collect())
+            .unwrap_or_default(),
+        PlaybackMode::Normal | PlaybackMode::RepeatOne => (from.map_or(0, |i| i + 1)..len).take(limit).collect(),
+        // Round to the track before this one: every other track, once.
+        PlaybackMode::RepeatAll => match from {
+            Some(from) => (1..len).map(|step| (from + step) % len).take(limit).collect(),
+            None => (0..len).take(limit).collect(),
+        },
+    }
+}
+
+/// Sends `QueueUpdated` when the queue or what follows it has changed since
+/// it was last sent.
+fn send_queue_update(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let now = (state.queue.iter().copied().collect::<Vec<_>>(), upcoming(state));
+    if state.queue_sent.as_ref() != Some(&now) {
+        let (queued, upcoming) = now.clone();
+        state.queue_sent = Some(now);
+        let _ = event_tx.send(EngineEvent::QueueUpdated { queued, upcoming });
     }
 }
 
@@ -943,6 +1119,11 @@ fn set_playback_state(
     if new_state == PlaybackState::Playing {
         // Counted from here: running dry while stopped or paused isn't one.
         state.underruns_seen = state.pipeline.underruns();
+        // Resumed while playing out the end: the time a pause took doesn't
+        // count against it.
+        if state.draining.is_some() {
+            state.draining = Some(Instant::now() + state.pipeline.time_until_empty() + DRAIN_GRACE);
+        }
     }
 }
 
@@ -960,6 +1141,8 @@ fn report_underruns(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// `resume_here` the decoder steps back to what was last heard, so playing
 /// on continues from exactly there.
 fn drop_queued_audio(state: &mut EngineState, resume_here: bool) {
+    // Nothing left of the end being played out, either.
+    state.draining = None;
     let queued = state.pipeline.queued_samples() as u64;
     if queued == 0 {
         return;

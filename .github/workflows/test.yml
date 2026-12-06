@@ -1,0 +1,59 @@
+# Runs the tests on every platform the app ships on, for every push and
+# pull request: `cargo test` for the whole workspace, and clippy on Linux.
+#
+# The engine and app tests play real audio, and the runners have no sound
+# card: sound-ci-helpers gives each one a virtual output device first.
+# The app tests need no display (they use Slint's testing backend).
+
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runner: ubuntu-24.04
+          - name: Windows
+            runner: windows-2025
+          - name: macOS
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        shell: bash
+        # The version rust-toolchain.toml names.
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component clippy
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        # As in README.md's "Building from source".
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libasound2-dev \
+              libxkbcommon-dev libxcb1-dev libx11-dev libxcursor-dev \
+              libxrandr-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev
+      - name: Virtual sound card
+        uses: LABSN/sound-ci-helpers@v1
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

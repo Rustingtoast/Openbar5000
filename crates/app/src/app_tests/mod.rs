@@ -20,6 +20,7 @@ use ui::MainWindow;
 mod editing;
 mod flows;
 mod plugins_and_more;
+mod queue_and_focus;
 mod windows;
 
 thread_local! {

@@ -226,6 +226,12 @@ impl Pipeline {
         Ok(())
     }
 
+    /// How long until what the sink holds has all been heard.
+    pub fn time_until_empty(&self) -> std::time::Duration {
+        let samples_per_sec = self.sample_rate.max(1) as f64 * self.channels.max(1) as f64;
+        std::time::Duration::from_secs_f64(self.sink.queued_samples() as f64 / samples_per_sec)
+    }
+
     /// Samples written to the sink that haven't been heard yet.
     pub fn queued_samples(&self) -> usize {
         self.sink.queued_samples()

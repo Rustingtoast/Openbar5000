@@ -68,6 +68,7 @@ export component PlaylistView inherits Rectangle {
     callback row-cut-clicked(int);
     callback row-copy-clicked(int);
     callback row-enqueue-clicked(int);
+    callback row-play-next-clicked(int);
     callback group-toggle-clicked(string);
     callback collapse-all-clicked();
     callback expand-all-clicked();
@@ -199,7 +200,8 @@ export component PlaylistView inherits Rectangle {
                             MenuItem { title: "Reverse"; activated => { root.sort-clicked("reverse"); } }
                         }
                         MenuSeparator {}
-                        if !row.is-header: MenuItem { title: "Add to playback queue"; activated => { root.row-enqueue-clicked(row.track-index); } }
+                        if !row.is-header: MenuItem { title: "Play Next"; activated => { root.row-play-next-clicked(row.track-index); } }
+                        if !row.is-header: MenuItem { title: "Add to Queue"; activated => { root.row-enqueue-clicked(row.track-index); } }
                         MenuItem { title: "Play"; activated => { root.row-clicked(row.track-index); } }
                         MenuItem { title: "Open containing folder"; activated => { root.row-open-folder-clicked(row.track-index); } }
                         Menu {

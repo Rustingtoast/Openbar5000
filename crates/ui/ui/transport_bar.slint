@@ -141,6 +141,12 @@ export component TransportBar inherits Rectangle {
     callback mute-clicked();
     callback shuffle-clicked();
     callback loop-clicked();
+    /// The queue and focus view buttons, on the seek row like streaming
+    /// players have them; lit while theirs is open.
+    in property <bool> queue-open;
+    in property <bool> focus-open;
+    callback queue-clicked();
+    callback focus-clicked();
 
     // Whole seconds left, "-m:ss" like the reference: from Rust, so it
     // only changes once a second -- worked out here from the position, it
@@ -217,6 +223,22 @@ export component TransportBar inherits Rectangle {
             active: root.shuffle-active;
             label: "Shuffle";
             clicked => { root.shuffle-clicked(); }
+        }
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("assets/icons/queue.svg");
+            active: root.queue-open;
+            label: "Queue";
+            clicked => { root.queue-clicked(); }
+            Tooltip { text: @markdown("Queue"); }
+        }
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("assets/icons/focus.svg");
+            active: root.focus-open;
+            label: "Focus view";
+            clicked => { root.focus-clicked(); }
+            Tooltip { text: @markdown("Focus view"); }
         }
         Rectangle { width: 6px; }
         ThinSlider {
@@ -351,6 +373,12 @@ export component SeekBar inherits Rectangle {
     callback mute-clicked();
     callback shuffle-clicked();
     callback loop-clicked();
+    /// The queue and focus view buttons, on the seek row like streaming
+    /// players have them; lit while theirs is open.
+    in property <bool> queue-open;
+    in property <bool> focus-open;
+    callback queue-clicked();
+    callback focus-clicked();
 
     /// Whole seconds left, "-m:ss" (see `TransportBar`).
     in property <string> remaining-text: "-0:00";
@@ -397,6 +425,22 @@ export component SeekBar inherits Rectangle {
             active: root.shuffle-active;
             label: "Shuffle";
             clicked => { root.shuffle-clicked(); }
+        }
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("assets/icons/queue.svg");
+            active: root.queue-open;
+            label: "Queue";
+            clicked => { root.queue-clicked(); }
+            Tooltip { text: @markdown("Queue"); }
+        }
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("assets/icons/focus.svg");
+            active: root.focus-open;
+            label: "Focus view";
+            clicked => { root.focus-clicked(); }
+            Tooltip { text: @markdown("Focus view"); }
         }
         Rectangle { width: 4px; }
         ThinSlider {
@@ -454,6 +498,12 @@ export component PlaybackOptions inherits Rectangle {
     callback mute-clicked();
     callback shuffle-clicked();
     callback loop-clicked();
+    /// The queue and focus view buttons, on the seek row like streaming
+    /// players have them; lit while theirs is open.
+    in property <bool> queue-open;
+    in property <bool> focus-open;
+    callback queue-clicked();
+    callback focus-clicked();
 
     /// Whole seconds left, "-m:ss" (see `TransportBar`).
     in property <string> remaining-text: "-0:00";
@@ -487,9 +537,27 @@ export component PlaybackOptions inherits Rectangle {
             label: "Shuffle";
             clicked => { root.shuffle-clicked(); }
         }
+        IconButton {
+            width: 22px;
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("assets/icons/queue.svg");
+            active: root.queue-open;
+            label: "Queue";
+            clicked => { root.queue-clicked(); }
+            Tooltip { text: @markdown("Queue"); }
+        }
+        IconButton {
+            width: 22px;
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("assets/icons/focus.svg");
+            active: root.focus-open;
+            label: "Focus view";
+            clicked => { root.focus-clicked(); }
+            Tooltip { text: @markdown("Focus view"); }
+        }
         ThinSlider {
             y: (parent.height - self.height) / 2;
-            width: 56px;
+            width: 48px;
             minimum: 0;
             maximum: 1;
             value: root.volume;

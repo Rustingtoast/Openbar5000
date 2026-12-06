@@ -1,6 +1,55 @@
 import { Button, CheckBox, ComboBox, GroupBox, LineEdit, Palette, ScrollView, SpinBox, TabWidget } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { EqualizerSettingsPage } from "equalizer_settings.slint";
+import { LyricsView, LyricLine, LyricsLooks } from "lyrics_view.slint";
+
+/// One of the lyrics looks to choose from: its icon, name and what it is.
+component LookCard inherits Rectangle {
+    in property <string> style;
+    in property <string> description;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 76px;
+    border-radius: 8px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.text-muted.transparentize(0.7);
+    background: touch.has-hover ? Theme.text-primary.transparentize(0.95) : Theme.bg-raised;
+    accessible-role: radio-button;
+    accessible-label: LyricsLooks.name(root.style);
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: LyricsLooks.icon(root.style);
+                colorize: root.selected ? Theme.accent : Theme.text-primary;
+            }
+            Text {
+                text: LyricsLooks.name(root.style);
+                color: Theme.text-primary;
+                font-weight: 700;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.description;
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+}
 
 export struct ThemeListEntry {
     id: string,
@@ -619,8 +668,46 @@ export component SettingsWindow inherits Window {
     callback spectrum-note-range-changed(string, string);
     callback spectrum-a4-changed(int);
 
-    /// The selected tab; set to open Preferences on a given page.
+    /// The selected tab; set to open Preferences on a given page (see
+    /// `app::settings::PrefsTab` for the order).
     in-out property <int> current-tab: 0;
+
+    // Lyrics tab, driven by `app::lyrics_look`: the themed look and
+    // whether it's on, the prompter's size and the LCD's backlight.
+    in property <bool> lyrics-themed;
+    in property <int> lyrics-theme-index;
+    in property <int> lyrics-prompter-size: 1;
+    in property <int> lyrics-lcd-index;
+    in property <int> lyrics-segment-index;
+    callback lyrics-segment-chosen(int);
+    callback lyrics-themed-toggled(bool);
+    callback lyrics-theme-chosen(int);
+    callback lyrics-prompter-size-chosen(int);
+    callback lyrics-lcd-chosen(int);
+    // The preview's song: a line further every 2 s while the tab is open.
+    property <[LyricLine]> sample-lyrics: [
+        { text: "Morning light across the floor" },
+        { text: "Dust is dancing by the door" },
+        { text: "Put the needle, let it play" },
+        { text: "Spin the quiet hours away" },
+        { text: "Paper planets, golden thread" },
+        { text: "Every song a word unsaid" },
+    ];
+    /// Which tab is Lyrics (set by the app): the preview only moves there.
+    in property <int> lyrics-tab: -1;
+    property <int> sample-line: 2;
+    property <float> sample-progress;
+    sample-timer := Timer {
+        interval: 50ms;
+        running: root.current-tab == root.lyrics-tab && root.visible;
+        triggered => {
+            root.sample-progress += 0.025;
+            if root.sample-progress >= 1 {
+                root.sample-progress = 0;
+                root.sample-line = Math.mod(root.sample-line + 1, root.sample-lyrics.length);
+            }
+        }
+    }
 
     // Equalizer tab (issue #7), driven by `app::equalizer`.
     in property <[string]> eq-band-labels;
@@ -932,6 +1019,120 @@ export component SettingsWindow inherits Window {
                             Row {
                                 Rectangle {}
                                 UnitText { text: "Spectrum also sets the waveform and seekbar. Changing these makes the preset Custom."; colspan: 2; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Lyrics";
+                TabPage {
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+                        alignment: start;
+
+                        SectionHeading { text: "Look"; }
+                        HintText { text: "How the lyrics panel shows the words."; more: "Pick a look here. The first button on the lyrics panel switches it on and off; the one beside it opens this page."; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LookCard {
+                                horizontal-stretch: 1;
+                                style: "scroll";
+                                description: "Ink on parchment, between wooden rods.";
+                                selected: root.lyrics-theme-index == 0;
+                                clicked => { root.lyrics-theme-chosen(0); }
+                            }
+                            LookCard {
+                                horizontal-stretch: 1;
+                                style: "prompter";
+                                description: "Big text on black, read at an arrow.";
+                                selected: root.lyrics-theme-index == 1;
+                                clicked => { root.lyrics-theme-chosen(1); }
+                            }
+                            LookCard {
+                                horizontal-stretch: 1;
+                                style: "lcd";
+                                description: "A backlit display: this line and the next.";
+                                selected: root.lyrics-theme-index == 2;
+                                clicked => { root.lyrics-theme-chosen(2); }
+                            }
+                            LookCard {
+                                horizontal-stretch: 1;
+                                style: "segment";
+                                description: "Lit segments, like a car stereo's display.";
+                                selected: root.lyrics-theme-index == 3;
+                                clicked => { root.lyrics-theme-chosen(3); }
+                            }
+                        }
+                        CheckBox {
+                            text: "Use this look";
+                            checked: root.lyrics-themed;
+                            toggled => { root.lyrics-themed-toggled(self.checked); }
+                        }
+                        HintText { text: "Off: the plain look, in the app's own colours."; }
+
+                        if root.lyrics-theme-index == 1: GridLayout {
+                            spacing: 8px;
+                            Row {
+                                FieldLabel { text: "Text size:"; }
+                                ComboBox {
+                                    model: ["Small", "Medium", "Large"];
+                                    current-index: root.lyrics-prompter-size;
+                                    selected => { root.lyrics-prompter-size-chosen(self.current-index); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        if root.lyrics-theme-index == 2: GridLayout {
+                            spacing: 8px;
+                            Row {
+                                FieldLabel { text: "Backlight:"; }
+                                ComboBox {
+                                    model: ["Green", "Amber", "Blue"];
+                                    current-index: root.lyrics-lcd-index;
+                                    selected => { root.lyrics-lcd-chosen(self.current-index); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        if root.lyrics-theme-index == 3: GridLayout {
+                            spacing: 8px;
+                            Row {
+                                FieldLabel { text: "Colour:"; }
+                                ComboBox {
+                                    model: ["Cyan (VFD)", "Red (LED)", "Green (LED)"];
+                                    current-index: root.lyrics-segment-index;
+                                    selected => { root.lyrics-segment-chosen(self.current-index); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        Rectangle { height: 8px; }
+                        SectionHeading { text: "Preview"; }
+                        Rectangle {
+                            height: 220px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.text-muted.transparentize(0.7);
+                            clip: true;
+                            LyricsView {
+                                x: 1px;
+                                y: 1px;
+                                width: parent.width - 2px;
+                                height: parent.height - 2px;
+                                preview: true;
+                                lines: root.sample-lyrics;
+                                synced: true;
+                                active-line: root.sample-line;
+                                line-progress: root.sample-progress;
+                                style: root.lyrics-themed ? LyricsLooks.ids[root.lyrics-theme-index] : "plain";
+                                theme: LyricsLooks.ids[root.lyrics-theme-index];
+                                prompter-size: root.lyrics-prompter-size;
+                                lcd-color: root.lyrics-lcd-index == 1 ? "amber" : root.lyrics-lcd-index == 2 ? "blue" : "green";
+                                segment-color: root.lyrics-segment-index == 1 ? "red" : root.lyrics-segment-index == 2 ? "green" : "cyan";
                             }
                         }
                     }

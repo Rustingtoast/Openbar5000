@@ -4,8 +4,7 @@ import { Theme } from "theme.slint";
 export component AboutWindow inherits Window {
     title: "About Openbar5000";
     icon: Theme.logo;
-    preferred-width: 380px;
-    preferred-height: 350px;
+    width: 380px;
     background: Theme.bg-raised;
 
     in property <bool> theme-is-dark: true;
@@ -44,9 +43,13 @@ export component AboutWindow inherits Window {
         }
         Text { text: "Built with Rust and Slint."; color: Theme.text-muted; }
         // Slint's Royalty-free license asks for this in the About dialog.
-        AboutSlint { }
+        AboutSlint { max-height: 110px; }
+        // The credits, as lines of their own: the layout counts a text's
+        // line breaks, not the lines word-wrap would make, when it works
+        // out the window's height (so wrapped sentences would push the
+        // Close button out of it).
         Text {
-            text: "UI powered by Slint (https://slint.dev), used under its Royalty-free license.";
+            text: "UI powered by Slint (https://slint.dev),\nused under its Royalty-free license.\n\nSegment display font: DSEG by keshikan\n(https://www.keshikan.net), used under\nthe SIL Open Font License 1.1.";
             color: Theme.text-muted;
             font-size: 11px;
             wrap: word-wrap;

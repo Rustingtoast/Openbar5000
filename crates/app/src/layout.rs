@@ -63,14 +63,18 @@ pub enum PanelKind {
     Library,
     /// The equalizer as a vintage hardware unit with a VFD (issue #7).
     Equalizer,
+    /// "Up next": the track playing, the queue and where the playlist goes
+    /// on (see `crate::queue`).
+    Queue,
     /// Placeholder left by Split/Remove until the user picks a panel.
     Empty,
 }
 
 impl PanelKind {
     /// Panels offered in "Replace with…", in menu order.
-    pub const ALL: [PanelKind; 18] = [
+    pub const ALL: [PanelKind; 19] = [
         PanelKind::Playlist,
+        PanelKind::Queue,
         PanelKind::NowPlaying,
         PanelKind::AlbumArt,
         PanelKind::Vinyl,
@@ -110,6 +114,7 @@ impl PanelKind {
             Self::Biography => "biography",
             Self::Library => "library",
             Self::Equalizer => "equalizer",
+            Self::Queue => "queue",
             Self::Empty => "empty",
         }
     }
@@ -137,6 +142,7 @@ impl PanelKind {
             Self::Biography => "Biography",
             Self::Library => "Library",
             Self::Equalizer => "Vintage equalizer",
+            Self::Queue => "Up next (queue)",
             Self::Empty => "Empty panel",
         }
     }
@@ -156,6 +162,7 @@ impl PanelKind {
             Self::Waveform => "WAV",
             Self::Spectrum => "SPC",
             Self::Equalizer => "EQ",
+            Self::Queue => "QUE",
             Self::PlaybackButtons
             | Self::SeekBar
             | Self::SeekSlider
@@ -185,6 +192,7 @@ impl PanelKind {
             | Self::Lyrics
             | Self::Biography
             | Self::Library
+            | Self::Queue
             | Self::Empty => None,
         }
     }

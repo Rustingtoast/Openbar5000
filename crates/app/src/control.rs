@@ -51,9 +51,6 @@ pub const MAX_LINE: usize = 1 << 20;
 /// The most clients served at once; more are turned away.
 pub const MAX_CLIENTS: usize = 8;
 
-/// Preferences' tabs (Appearance to Plugins).
-const SETTINGS_TABS: i64 = 8;
-
 /// Clients being served.
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -81,6 +78,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("plugin_enable", "id, on"),
     ("plugin_move", "id, by"),
     ("plugin_menu", "index: run a Plugins menu item (see status)"),
+    ("drag", "window, from {x, y}, to {x, y}, steps: presses at from, moves to to in steps, releases (release: false keeps the button down, to look mid-drag)"),
+    ("release", "window, x, y: lets go of the button a drag kept down"),
+    ("queue", "what plays next: the queued tracks and where the playlist goes on (indices and titles)"),
+    ("queue_action", "action: add / play_next (index: playlist row), move (from, to), remove / play_queued (position), play_upcoming (position), clear"),
+    ("view", "focus: open or close the focus view, tab: album / vinyl / lyrics / queue, queue: open or close the queue sheet"),
     ("commands", "this list"),
     ("quit", "close the app"),
 ];
@@ -358,11 +360,25 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
         "show" => {
             match arg_str(request, "what")? {
                 "settings" => {
-                    if let Some(tab) = request.get("tab").and_then(Value::as_i64) {
-                        if !(0..SETTINGS_TABS).contains(&tab) {
-                            return Err(format!("no tab {tab}: 0 to {}", SETTINGS_TABS - 1));
+                    // By number, or by name (its title, any case).
+                    use crate::settings::PrefsTab;
+                    let tab = match request.get("tab") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(name)) => Some(
+                            PrefsTab::ALL
+                                .into_iter()
+                                .find(|tab| tab.title().eq_ignore_ascii_case(name))
+                                .ok_or_else(|| format!("no tab {name:?}"))?,
+                        ),
+                        Some(number) => {
+                            let index = number.as_i64().ok_or("tab: a number or a name")?;
+                            Some(*usize::try_from(index).ok().and_then(|i| PrefsTab::ALL.get(i)).ok_or_else(|| {
+                                format!("no tab {index}: 0 to {}", PrefsTab::ALL.len() - 1)
+                            })?)
                         }
-                        app.settings_window.set_current_tab(tab as i32);
+                    };
+                    if let Some(tab) = tab {
+                        app.settings_window.set_current_tab(tab.index());
                     }
                     main.invoke_settings_clicked();
                 }
@@ -523,6 +539,82 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
             }
             main.invoke_plugin_menu_chosen(index);
             done
+        }
+        "drag" => {
+            let target = window(app, &main, window_name)?;
+            let point = |key: &str| -> Result<LogicalPosition, String> {
+                let p = request.get(key).ok_or_else(|| format!("needs {key}: {{x, y}}"))?;
+                Ok(LogicalPosition::new(arg_f64(p, "x")? as f32, arg_f64(p, "y")? as f32))
+            };
+            let (from, to) = (point("from")?, point("to")?);
+            let steps = request.get("steps").and_then(Value::as_u64).unwrap_or(8).clamp(1, 200) as u32;
+            let button = PointerEventButton::Left;
+            target.dispatch_event(WindowEvent::PointerMoved { position: from });
+            target.dispatch_event(WindowEvent::PointerPressed { position: from, button });
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                let position = LogicalPosition::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+                target.dispatch_event(WindowEvent::PointerMoved { position });
+            }
+            if request.get("release").and_then(Value::as_bool).unwrap_or(true) {
+                target.dispatch_event(WindowEvent::PointerReleased { position: to, button });
+            }
+            done
+        }
+        "release" => {
+            let target = window(app, &main, window_name)?;
+            let position = LogicalPosition::new(arg_f64(request, "x")? as f32, arg_f64(request, "y")? as f32);
+            target.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            done
+        }
+        "queue" => {
+            let state = app.queue.state();
+            let tracks = app.plugins.playlist();
+            let describe = |indices: &[usize]| -> Vec<Value> {
+                indices
+                    .iter()
+                    .map(|&i| json!({"index": i, "title": tracks.get(i).map_or("", |t| t.title.as_str())}))
+                    .collect()
+            };
+            Ok(json!({
+                "queued": describe(&state.queued),
+                "upcoming": describe(&state.upcoming),
+                "playing_from": main.get_queue_playing_from().as_str(),
+                "current": main.get_queue_has_current().then(|| main.get_queue_current().title.to_string()),
+                "rows_shown": {"queued": main.get_queue_queued().row_count(), "upcoming": main.get_queue_upcoming().row_count()},
+            }))
+        }
+        "queue_action" => {
+            let number = |key: &str| -> Result<i32, String> {
+                let v = arg_f64(request, key)?;
+                if v < 0.0 || v > i32::MAX as f64 { Err(format!("{key}: out of range")) } else { Ok(v as i32) }
+            };
+            match arg_str(request, "action")? {
+                "add" => main.invoke_row_enqueue_clicked(number("index")?),
+                "play_next" => main.invoke_row_play_next_clicked(number("index")?),
+                "move" => main.invoke_queue_move(number("from")?, number("to")?),
+                "remove" => main.invoke_queue_remove(number("position")?),
+                "play_queued" => main.invoke_queue_play_queued(number("position")?),
+                "play_upcoming" => main.invoke_queue_play_upcoming(number("position")?),
+                "clear" => main.invoke_queue_clear(),
+                other => return Err(format!("no queue action {other:?}")),
+            }
+            done
+        }
+        "view" => {
+            if let Some(open) = request.get("focus").and_then(Value::as_bool) {
+                main.set_focus_open(open);
+            }
+            if let Some(tab) = request.get("tab").and_then(Value::as_str) {
+                if !crate::queue::FOCUS_TABS.contains(&tab) {
+                    return Err(format!("no focus view tab {tab:?}: {}", crate::queue::FOCUS_TABS.join(", ")));
+                }
+                main.set_focus_tab(tab.into());
+            }
+            if let Some(open) = request.get("queue").and_then(Value::as_bool) {
+                main.set_queue_open(open);
+            }
+            Ok(json!({"focus": main.get_focus_open(), "tab": main.get_focus_tab().as_str(), "queue": main.get_queue_open()}))
         }
         "quit" => {
             let _ = slint::quit_event_loop();

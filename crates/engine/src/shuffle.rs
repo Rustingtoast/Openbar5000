@@ -47,6 +47,28 @@ impl ShuffleOrder {
         self.current()
     }
 
+    /// What the cycle plays after its current track, in order: the rest of
+    /// this cycle (the next one isn't drawn until it starts). With
+    /// `include_current`, the current track too -- when it hasn't been
+    /// heard yet, as before the first Play.
+    pub fn upcoming(&self, include_current: bool) -> &[usize] {
+        let from = if include_current { self.position } else { self.position + 1 };
+        self.order.get(from..).unwrap_or(&[])
+    }
+
+    /// Jumps ahead to the `offset`-th track of [`upcoming`](Self::upcoming)
+    /// (`include_current` as there), passing over the ones before it --
+    /// they count as played in this cycle. `None`, changing nothing, past
+    /// the cycle's end.
+    pub fn skip_to(&mut self, offset: usize, include_current: bool) -> Option<usize> {
+        let target = if include_current { self.position + offset } else { self.position + 1 + offset };
+        if target >= self.order.len() {
+            return None;
+        }
+        self.position = target;
+        self.current()
+    }
+
     /// Moves back to the previous track in the current cycle, or does
     /// nothing if already at its start (mirrors `Playlist::retreat`).
     pub fn retreat(&mut self) -> Option<usize> {
@@ -131,6 +153,23 @@ pub fn random_track(candidates: &[usize], playing: Option<usize>) -> Option<usiz
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn upcoming_is_the_rest_of_the_cycle_and_skip_to_jumps_into_it() {
+        let mut shuffle = ShuffleOrder::new(5, Some(2));
+        assert_eq!(shuffle.current(), Some(2));
+        let rest = shuffle.upcoming(false).to_vec();
+        assert_eq!(rest.len(), 4);
+        assert!(!rest.contains(&2));
+        assert_eq!(shuffle.upcoming(true)[0], 2);
+
+        // The third one along: the two before it are passed over.
+        assert_eq!(shuffle.skip_to(2, false), Some(rest[2]));
+        assert_eq!(shuffle.upcoming(false), &rest[3..]);
+        // Past the end: nothing changes.
+        assert_eq!(shuffle.skip_to(5, false), None);
+        assert_eq!(shuffle.current(), Some(rest[2]));
+    }
 
     #[test]
     fn advance_visits_every_track_exactly_once_before_repeating() {

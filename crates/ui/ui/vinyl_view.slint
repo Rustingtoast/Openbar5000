@@ -609,6 +609,12 @@ export component VinylView inherits Rectangle {
     /// Reading the display's clock (`animation-tick()`) instead keeps Slint
     /// drawing every frame, whatever the rate.
     in property <float> clock: 0;
+    /// The record itself in the middle (the focus view's stage, beside a
+    /// centred cover), the arm reaching out to its right, rather than the
+    /// whole deck centred as in a panel.
+    in property <bool> centre-record: false;
+    /// No background of its own: what's behind shows round the deck.
+    in property <bool> transparent-background: false;
 
     // 33⅓ turns a minute: 200° a second, whatever the frame rate.
     property <bool> display-rate: root.fps <= 0 || root.fps >= 120;
@@ -739,10 +745,17 @@ export component VinylView inherits Rectangle {
     property <float> deck-height: root.vintage ? 1.24 : 1.035;
     // From the deck's left edge to the record's centre.
     property <float> deck-left: root.vintage ? 0.62 : 0.5175;
+    // Centred on the record, the deck reaches further one way than the
+    // other: the wider side has to fit in half the width.
+    property <float> widest-side: Math.max(root.deck-left, root.deck-ratio - root.deck-left);
     property <length> disc: Math.max(0px, Math.min(root.max-disc,
-        (root.width - 2 * root.pad) / root.deck-ratio,
+        root.centre-record
+            ? (root.width / 2 - root.pad) / root.widest-side
+            : (root.width - 2 * root.pad) / root.deck-ratio,
         (root.height - root.top-pad - root.pad) / root.deck-height));
-    property <length> cx: (root.width - root.disc * root.deck-ratio) / 2 + root.disc * root.deck-left;
+    property <length> cx: root.centre-record
+        ? root.width / 2
+        : (root.width - root.disc * root.deck-ratio) / 2 + root.disc * root.deck-left;
     property <length> cy: root.top-pad + (root.height - root.top-pad - root.pad) / 2;
 
     // The record swap: 0 to 1 over `swap-length`. The arm lifts, the old
@@ -780,7 +793,7 @@ export component VinylView inherits Rectangle {
     // Far enough left to be out of sight.
     property <length> away-distance: root.cx + root.disc / 2 + 24px;
 
-    background: Theme.bg-sunken;
+    background: root.transparent-background ? transparent : Theme.bg-sunken;
     clip: true;
 
     // The vintage deck's body: the Vintage Equalizer's faceplate, printed

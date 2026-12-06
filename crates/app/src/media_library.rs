@@ -379,7 +379,7 @@ enum ScanMessage {
 const WATCH_SETTLE: Duration = Duration::from_secs(2);
 
 /// The Media Library tab's index in the Preferences `TabWidget`.
-const MEDIA_LIBRARY_TAB: i32 = 4;
+const MEDIA_LIBRARY_TAB: crate::settings::PrefsTab = crate::settings::PrefsTab::MediaLibrary;
 
 pub struct MediaLibrary {
     main: slint::Weak<MainWindow>,
@@ -859,7 +859,7 @@ impl MediaLibrary {
     /// Opens Preferences on the Media Library tab.
     fn open_preferences(&self) {
         if let Some(preferences) = self.preferences.upgrade() {
-            preferences.set_current_tab(MEDIA_LIBRARY_TAB);
+            preferences.set_current_tab(MEDIA_LIBRARY_TAB.index());
             crate::platform::show_in_front(preferences.window());
         }
     }

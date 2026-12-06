@@ -204,8 +204,8 @@ fn lyrics_are_synced_line_by_line_while_listening() {
     app.wait_for("the lyrics shown", |app| app.window.get_lyric_lines().row_count() >= 2);
     editor.invoke_cancel_clicked();
     assert!(!editor.window().is_visible());
-    app.window.invoke_lyrics_vintage_toggled();
-    assert!(app.window.get_lyrics_vintage());
+    app.window.invoke_lyrics_theme_toggled();
+    assert!(app.window.get_lyrics_themed());
 }
 
 #[test]

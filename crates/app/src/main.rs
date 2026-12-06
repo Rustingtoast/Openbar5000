@@ -20,6 +20,7 @@ mod logo_preview;
 mod layout;
 mod load_guard;
 mod lyrics;
+mod lyrics_look;
 mod media_keys;
 mod media_library;
 mod mods;
@@ -28,6 +29,7 @@ mod platform;
 mod playlist_rows;
 mod playlists;
 mod properties;
+mod queue;
 mod release_notes;
 #[cfg(test)]
 mod review_screenshots;

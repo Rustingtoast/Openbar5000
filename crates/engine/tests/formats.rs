@@ -51,3 +51,34 @@ fn every_common_format_plays_to_its_end() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The end of the playlist is heard before playback stops: the output
+/// still holds its last moments when decoding ends, and Stopped waits for
+/// them (it once came up to 0.3 s early, the end cut short in the UI).
+#[test]
+fn the_last_song_is_heard_to_its_end_before_stopping() {
+    let dir = std::env::temp_dir().join(format!("openbar5000-drain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("end.wav");
+    wav(&path, 44_100, 2, 0.8);
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![path]));
+    engine.send(EngineCommand::Play);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut started = None;
+    let mut played = None;
+    while Instant::now() < deadline && played.is_none() {
+        match engine.try_recv_event() {
+            Some(EngineEvent::PlaybackStateChanged(PlaybackState::Playing)) => started = Some(Instant::now()),
+            Some(EngineEvent::PlaybackStateChanged(PlaybackState::Stopped)) if started.is_some() => {
+                played = started.map(|s| s.elapsed());
+            }
+            Some(EngineEvent::Error(e)) => panic!("{e}"),
+            _ => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    let played = played.expect("didn't stop at the end");
+    assert!(played >= Duration::from_millis(740), "stopped after {played:?} of a 0.8 s song");
+    assert!(played < Duration::from_millis(2_500), "kept playing for {played:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

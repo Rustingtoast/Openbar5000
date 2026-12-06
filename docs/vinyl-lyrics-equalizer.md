@@ -18,7 +18,18 @@ To give a record its own look, right-click it, or a song in the playlist, and ch
 
 ## Lyrics
 
-The **Lyrics** panel (LYR) shows the playing song's lyrics. They scroll with the song, synced or not, with the line being sung lit up. Try the scroll look, like ink on parchment.
+The **Lyrics** panel (LYR) shows the playing song's lyrics. They scroll with the song, synced or not, with the line being sung lit up.
+
+### Lyrics looks
+
+Besides the plain look, the lyrics can wear one of four looks:
+
+- **Scroll**: ink on parchment, between two wooden rods.
+- **Prompter**: big white text on black, like a teleprompter. The line being sung sits at the orange arrow. Choose small, medium or large text.
+- **Big LCD**: a backlit display showing the line being sung and the next one. Choose a green, amber or blue backlight.
+- **Segment display**: lit segments, like a car stereo's or a hi-fi deck's display, with the unlit segments faintly showing. A line too long for the display steps along as it's sung. Choose cyan (like a vacuum-fluorescent display), red or green. The display has capital letters, digits and a few signs only, so accents are dropped ("é" shows as "E").
+
+Pick a look in **Preferences › Lyrics**, which shows a preview of it. On the panel, the first button at the top left switches the look on and off, and the one beside it opens those preferences. The looks also show in the focus view's **Lyrics** tab.
 
 To add or fix lyrics, click **Add lyrics** or **Edit lyrics** in the panel. In the lyrics editor:
 

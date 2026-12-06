@@ -153,8 +153,7 @@ impl Plugins {
             let settings_weak = settings_window.as_weak();
             window.on_plugins_clicked(move || {
                 let Some(settings) = settings_weak.upgrade() else { return };
-                // The last tab: Plugins.
-                settings.set_current_tab(7);
+                settings.set_current_tab(crate::settings::PrefsTab::Plugins.index());
                 crate::platform::show_in_front(settings.window());
             });
         }

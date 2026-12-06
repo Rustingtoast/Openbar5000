@@ -11,12 +11,13 @@ fn preferences_open_on_the_asked_tab_and_show_saved_values() {
     app.window.invoke_settings_clicked();
     assert!(settings.window().is_visible());
     // Opened from elsewhere while open: on that tab (and to the front).
+    use crate::settings::PrefsTab;
     app.window.invoke_eq_settings_clicked();
-    assert_eq!(settings.get_current_tab(), 3);
+    assert_eq!(settings.get_current_tab(), PrefsTab::Equalizer.index());
     app.window.invoke_plugins_clicked();
-    assert_eq!(settings.get_current_tab(), 7);
+    assert_eq!(settings.get_current_tab(), PrefsTab::Plugins.index());
     app.window.invoke_library_folders_clicked();
-    assert_eq!(settings.get_current_tab(), 4);
+    assert_eq!(settings.get_current_tab(), PrefsTab::MediaLibrary.index());
     assert!(settings.window().is_visible());
 
     // Issue #28: dropdowns show what was saved, not the defaults.

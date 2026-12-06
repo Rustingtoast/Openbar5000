@@ -120,6 +120,24 @@ pub enum EngineCommand {
     /// Appends a track to the playback queue: queued tracks play next, in
     /// order, ahead of whatever the playback mode would otherwise pick.
     EnqueueIndex(usize),
+    /// Puts a track at the front of the queue ("Play Next"): it plays as
+    /// soon as the current track ends, ahead of what's queued already.
+    EnqueueNext(usize),
+    /// Moves the queue's entry at `from` so it ends up at `to` (both
+    /// positions in the queue, as `QueueUpdated` lists it). Out of range:
+    /// ignored.
+    MoveQueued { from: usize, to: usize },
+    /// Takes the queue's entry at this position out of the queue.
+    RemoveQueued(usize),
+    /// Empties the queue; the playlist carries on in its own order.
+    ClearQueue,
+    /// Plays the queue's entry at this position now, taking it out of the
+    /// queue; the rest of the queue stays.
+    PlayQueued(usize),
+    /// Plays the `n`-th track of `QueueUpdated`'s `upcoming` list now --
+    /// the ones before it are passed over, and in shuffle mode the shuffle
+    /// carries on from it rather than being drawn again.
+    PlayUpcoming(usize),
     /// Gates the (otherwise per-chunk) live FFT work in the pipeline --
     /// disabled by default so playback never pays for it unless the
     /// spectrum view is actually visible.

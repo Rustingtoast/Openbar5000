@@ -56,7 +56,7 @@ fn tools() -> Value {
         {"name": "play_index", "description": "Plays a playlist row (from 0).", "inputSchema": {"type": "object", "required": ["index"], "properties": {"index": {"type": "integer", "minimum": 0}}}},
         {"name": "show", "description": "Opens a window or overlay, as its menu item would.", "inputSchema": {"type": "object", "required": ["what"], "properties": {
             "what": {"type": "string", "enum": ["settings", "statistics", "docs", "welcome", "whats-new", "year-review", "plugins", "about"]},
-            "tab": {"type": "integer", "description": "For settings: the tab, from 0 (Appearance, Visualizations, Spectrum Analyzer, Equalizer, Media Library, Output, Integrations, Plugins)."},
+            "tab": {"type": ["integer", "string"], "description": "For settings: the tab, by name or from 0 (Appearance, Visualizations, Lyrics, Spectrum Analyzer, Equalizer, Media Library, Output, Integrations, Plugins)."},
             "year": {"type": "integer", "description": "For year-review."}}}},
         {"name": "close", "description": "Closes a window, or the overlay over the main window (window: overlay).", "inputSchema": {"type": "object", "required": ["window"], "properties": {"window": {"type": "string", "enum": ["overlay", "settings", "statistics", "docs", "about"]}}}},
         {"name": "click", "description": "Clicks at a point in a window, in logical pixels from its top left (a screenshot's pixels divided by its scale).", "inputSchema": {"type": "object", "required": ["x", "y"], "properties": {"window": window, "x": {"type": "number"}, "y": {"type": "number"}}}},
@@ -67,6 +67,18 @@ fn tools() -> Value {
         {"name": "plugins", "description": "Lists the plugins (status, errors, logs) or changes them: reload, enable, disable, move (by places), or menu (runs a Plugins menu item by index, see status).", "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["list", "reload", "enable", "disable", "move", "menu"]},
             "id": {"type": "string"}, "by": {"type": "integer"}, "index": {"type": "integer"}}}},
+        {"name": "drag", "description": "Drags with the left button: presses at from, moves to to in steps, releases there (e.g. reordering the queue, moving a divider). Logical pixels, as for click.", "inputSchema": {"type": "object", "required": ["from", "to"], "properties": {"window": window,
+            "from": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+            "to": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+            "steps": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Moves on the way (default 8)."},
+            "release": {"type": "boolean", "description": "Let go at the end (default true). false keeps the button down, to take a screenshot mid-drag; then call release."}}}},
+        {"name": "release", "description": "Lets go of the mouse button a drag with release: false kept down, at a point.", "inputSchema": {"type": "object", "required": ["x", "y"], "properties": {"window": window, "x": {"type": "number"}, "y": {"type": "number"}}}},
+        {"name": "queue", "description": "What plays next: the tracks queued, where the playlist goes on after them (playlist indices and titles), what the views show. With action, changes it: add / play_next (index: a playlist row), move (from, to: queue positions), remove / play_queued (position), play_upcoming (position in upcoming), clear.", "inputSchema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["add", "play_next", "move", "remove", "play_queued", "play_upcoming", "clear"]},
+            "index": {"type": "integer", "minimum": 0}, "position": {"type": "integer", "minimum": 0},
+            "from": {"type": "integer", "minimum": 0}, "to": {"type": "integer", "minimum": 0}}}},
+        {"name": "view", "description": "Opens or closes the focus view (Now Playing) and picks its tab, or opens/closes the queue sheet. Answers what's open.", "inputSchema": {"type": "object", "properties": {
+            "focus": {"type": "boolean"}, "tab": {"type": "string", "enum": ["album", "vinyl", "lyrics", "queue"]}, "queue": {"type": "boolean"}}}},
         {"name": "log", "description": "The last lines of the launched app's log: warnings, errors, panics.", "inputSchema": {"type": "object", "properties": {"lines": {"type": "integer", "minimum": 1, "description": "Default 60."}}}},
         {"name": "quit", "description": "Closes the app.", "inputSchema": none},
         {"name": "command", "description": "Sends any remote control command, for those without a tool of their own (cmd \"commands\" lists them).", "inputSchema": {"type": "object", "required": ["cmd"], "properties": {"cmd": {"type": "string"}, "args": {"type": "object"}}}}
@@ -184,6 +196,13 @@ impl Server {
                 "menu" => self.pass(with("plugin_menu", &["index"])),
                 other => Reply::error(format!("no action {other:?}")),
             },
+            "drag" => self.pass(with("drag", &["window", "from", "to", "steps", "release"])),
+            "release" => self.pass(with("release", &["window", "x", "y"])),
+            "queue" => match args["action"].as_str() {
+                None => self.pass(json!({"cmd": "queue"})),
+                Some(_) => self.pass(with("queue_action", &["action", "index", "position", "from", "to"])),
+            },
+            "view" => self.pass(with("view", &["focus", "tab", "queue"])),
             "log" => self.log(args["lines"].as_u64().unwrap_or(60) as usize),
             "command" => {
                 let mut request = args.get("args").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));

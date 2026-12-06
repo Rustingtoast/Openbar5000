@@ -102,9 +102,100 @@ fn queued_tracks_play_before_the_normal_order() {
 
     engine.send(EngineCommand::Next);
     assert_eq!(next_track_changed(&engine), 2);
-    // Queue consumed -- back to the normal order from where we are now.
+    // The queue was a detour: Previous goes back to where the playlist
+    // was, and Next carries on from there.
     engine.send(EngineCommand::Previous);
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::Next);
     assert_eq!(next_track_changed(&engine), 1);
+}
+
+/// The next `QueueUpdated`: what's queued and what follows it.
+fn next_queue_update(engine: &PlaybackEngine) -> (Vec<usize>, Vec<usize>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some(EngineEvent::QueueUpdated { queued, upcoming }) = engine.try_recv_event() {
+            return (queued, upcoming);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for QueueUpdated");
+}
+
+/// Waits until the engine reports this queue (earlier updates passed over).
+fn wait_for_queue(engine: &PlaybackEngine, queued: &[usize], upcoming: &[usize]) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = None;
+    while Instant::now() < deadline {
+        let update = next_queue_update(engine);
+        if update.0 == queued && update.1 == upcoming {
+            return;
+        }
+        last = Some(update);
+    }
+    panic!("queue never became {queued:?} then {upcoming:?}; last {last:?}");
+}
+
+#[test]
+fn after_the_queue_the_playlist_goes_on_from_where_it_was() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(1));
+    assert_eq!(next_track_changed(&engine), 1);
+
+    engine.send(EngineCommand::EnqueueIndex(4));
+    wait_for_queue(&engine, &[4], &[2, 3, 4]);
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 4);
+    // Track 4 came from the queue: the playlist still goes on after 1.
+    wait_for_queue(&engine, &[], &[2, 3, 4]);
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 2);
+}
+
+#[test]
+fn the_queue_reorders_plays_and_clears() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::Pause);
+
+    engine.send(EngineCommand::EnqueueIndex(2));
+    engine.send(EngineCommand::EnqueueIndex(3));
+    engine.send(EngineCommand::EnqueueNext(4));
+    wait_for_queue(&engine, &[4, 2, 3], &[1, 2, 3, 4]);
+
+    engine.send(EngineCommand::MoveQueued { from: 0, to: 2 });
+    wait_for_queue(&engine, &[2, 3, 4], &[1, 2, 3, 4]);
+    // Out of range: nothing changes, so the next update is the removal's.
+    engine.send(EngineCommand::MoveQueued { from: 0, to: 9 });
+    engine.send(EngineCommand::RemoveQueued(1));
+    assert_eq!(next_queue_update(&engine), (vec![2, 4], vec![1, 2, 3, 4]));
+
+    engine.send(EngineCommand::PlayQueued(1));
+    assert_eq!(next_track_changed(&engine), 4);
+    wait_for_queue(&engine, &[2], &[1, 2, 3, 4]);
+
+    engine.send(EngineCommand::ClearQueue);
+    wait_for_queue(&engine, &[], &[1, 2, 3, 4]);
+    // The third along: 1 and 2 are passed over.
+    engine.send(EngineCommand::PlayUpcoming(2));
+    assert_eq!(next_track_changed(&engine), 3);
+    wait_for_queue(&engine, &[], &[4]);
+}
+
+#[test]
+fn repeat_all_lists_every_other_track_round_to_this_one() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 4]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::SetPlaybackMode(PlaybackMode::RepeatAll));
+    engine.send(EngineCommand::PlayIndex(2));
+    assert_eq!(next_track_changed(&engine), 2);
+    wait_for_queue(&engine, &[], &[3, 0, 1]);
 }
 
 /// The next `PlaylistUpdated`'s track count, current index and playlist id.
@@ -184,6 +275,8 @@ fn events_until(engine: &PlaybackEngine, done: impl Fn(&EngineEvent) -> bool) ->
     let mut events = Vec::new();
     while Instant::now() < deadline {
         match engine.try_recv_event() {
+            // What plays next is reported apart from playback itself.
+            Some(EngineEvent::QueueUpdated { .. }) => {}
             Some(event) => {
                 let finished = done(&event);
                 events.push(event);
@@ -200,7 +293,9 @@ fn events_until(engine: &PlaybackEngine, done: impl Fn(&EngineEvent) -> bool) ->
 /// Every event arriving within `wait`.
 fn events_for(engine: &PlaybackEngine, wait: Duration) -> Vec<EngineEvent> {
     std::thread::sleep(wait);
-    std::iter::from_fn(|| engine.try_recv_event()).collect()
+    std::iter::from_fn(|| engine.try_recv_event())
+        .filter(|event| !matches!(event, EngineEvent::QueueUpdated { .. }))
+        .collect()
 }
 
 fn is_state(event: &EngineEvent, state: PlaybackState) -> bool {

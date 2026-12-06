@@ -122,6 +122,8 @@ pub struct UiHandles {
     pub _docs: Rc<crate::docs::Docs>,
     /// The plugins: unloaded at quitting.
     pub plugins: Rc<crate::mods::app::Plugins>,
+    /// "Up next" (see `crate::queue`).
+    pub queue: Rc<crate::queue::Queue>,
     pub playlist_manager_window: PlaylistManagerWindow,
     pub playlists: Rc<Playlists>,
     pub media_keys_timer: Rc<Timer>,
@@ -212,6 +214,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // "Properties" item, which (unlike the playlist's right-click one) isn't
     // tied to a specific row.
     let current_track: Rc<RefCell<Option<Track>>> = Rc::new(RefCell::new(None));
+    let queue = crate::queue::Queue::wire(window, engine.clone());
 
 
     let properties_window = PropertiesWindow::new().expect("failed to create properties window");
@@ -1165,20 +1168,19 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             .unwrap_or(1) as i32,
     );
     window.set_vinyl_vintage(settings.borrow().vinyl_vintage);
-    window.set_lyrics_vintage(settings.borrow().lyrics_vintage);
+    window.set_focus_tab(crate::queue::focus_tab(&settings.borrow().focus_tab).into());
     {
         let settings = settings.clone();
         let store = store.clone();
-        let window_weak = window.as_weak();
-        window.on_lyrics_vintage_toggled(move || {
-            let vintage = !settings.borrow().lyrics_vintage;
-            settings.borrow_mut().lyrics_vintage = vintage;
-            settings.borrow().save(&store);
-            if let Some(window) = window_weak.upgrade() {
-                window.set_lyrics_vintage(vintage);
+        window.on_focus_tab_changed(move |tab| {
+            let tab = crate::queue::focus_tab(&tab);
+            if settings.borrow().focus_tab != tab {
+                settings.borrow_mut().focus_tab = tab.to_string();
+                settings.borrow().save(&store);
             }
         });
     }
+    crate::lyrics_look::wire(window, &settings_window, settings.clone(), store.clone());
     {
         let settings = settings.clone();
         let store = store.clone();
@@ -1996,6 +1998,25 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     {
+        let playlist_view_state = playlist_view_state.clone();
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        window.on_row_play_next_clicked(move |index| {
+            let Some(title) = playlist_view_state
+                .borrow()
+                .tracks
+                .get(index as usize)
+                .map(|t| t.metadata.title.clone())
+            else {
+                return;
+            };
+            engine.send(EngineCommand::EnqueueNext(index as usize));
+            if let Some(window) = window_weak.upgrade() {
+                window.set_status_text(format!("Plays next: {title}").into());
+            }
+        });
+    }
+    {
         let playlist_model = playlist_model.clone();
         let playlist_view_state = playlist_view_state.clone();
         window.on_group_toggle_clicked(move |key| {
@@ -2417,6 +2438,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let spectrum_requested = Cell::new(None);
     let poll_timer = event_poll_timer.clone();
     let plugins_for_poll = plugins.clone();
+    let queue_for_poll = queue.clone();
 
     let clock = engine.clock().clone();
     let shown_position = Cell::new(Duration::ZERO);
@@ -2441,14 +2463,24 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         // worth drawing.
         let mut latest_spectrum = None;
         let mut playlist_changed = false;
+        // The queue's rows are built once, after every event is in.
+        let mut queue_changed = false;
         while let Some(event) = engine.try_recv_event() {
             match event {
                 EngineEvent::SpectrumUpdate { bars, peaks } => latest_spectrum = Some((bars, peaks)),
+                EngineEvent::QueueUpdated { queued, upcoming } => {
+                    queue_for_poll.set_state(queued, upcoming);
+                    queue_changed = true;
+                }
                 EngineEvent::OutputDeviceChanged { name, fallback } => {
                     audio_output_events.device_changed(&name, fallback);
                 }
                 event => {
                     playlist_changed |= matches!(event, EngineEvent::PlaylistUpdated { .. });
+                    queue_changed |= matches!(
+                        event,
+                        EngineEvent::PlaylistUpdated { .. } | EngineEvent::TrackChanged { .. } | EngineEvent::PlaybackStateChanged(_)
+                    );
                     if let EngineEvent::PlaybackStateChanged(state) = event {
                         playback_state.set(state);
                     }
@@ -2498,6 +2530,14 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                     track_panels.refresh_style_album(&window, album);
                 }
             }
+        }
+        if queue_changed {
+            let mut state = playlist_view_state.borrow_mut();
+            let state = &mut *state;
+            // Stopped: nothing is playing, though the track stays loaded.
+            let current = current_track.borrow();
+            let current = current.as_ref().filter(|_| playback_state.get() != PlaybackState::Stopped);
+            queue_for_poll.refresh(&window, &state.tracks, current, &mut state.covers, &window.get_playlist_name());
         }
         // Tracks added or loaded: put them where the kept sort says. The
         // reorder comes back as one more update, already in order.
@@ -2550,9 +2590,12 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             let settings = settings.borrow();
             (load_guard.capped(settings.visualization_fps), load_guard.capped(settings.vinyl_fps))
         };
-        let vinyl_ticks = vinyl_fps < 120
-            && playback_state.get() == PlaybackState::Playing
-            && window.get_panel_slots().iter().any(|slot| slot.kind == "vinyl");
+        // The focus view covers the panels (they aren't drawn under it):
+        // only what it shows itself counts as on screen.
+        let focus_open = window.get_focus_open();
+        let panel_shown = |kind: &str| !focus_open && window.get_panel_slots().iter().any(|slot| slot.kind == kind);
+        let vinyl_shown = panel_shown("vinyl") || (focus_open && window.get_focus_tab() == "vinyl");
+        let vinyl_ticks = vinyl_fps < 120 && playback_state.get() == PlaybackState::Playing && vinyl_shown;
         let tick_fps = if vinyl_ticks { visualization_fps.max(vinyl_fps) } else { visualization_fps };
         let now = std::time::Instant::now();
         // Half a tick early still counts: the tick after would be later.
@@ -2578,8 +2621,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             window.window().request_redraw();
         }
         let hidden = unseen || frames.starved();
-        let spectrum_shown = settings.borrow().show_visualizations
-            && window.get_panel_slots().iter().any(|slot| slot.kind == "spectrum");
+        let spectrum_shown = settings.borrow().show_visualizations && panel_shown("spectrum");
         let want_spectrum = spectrum_shown && !hidden;
         if spectrum_requested.replace(Some(want_spectrum)) != Some(want_spectrum) {
             engine.send(EngineCommand::SetSpectrumEnabled(want_spectrum));
@@ -2625,6 +2667,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     });
 
     UiHandles {
+        queue: queue.clone(),
         event_poll_timer,
         properties_window,
         about_window,
@@ -4959,7 +5002,9 @@ fn apply_event(
             }
         }
         // Coalesced and applied by the poll timer instead (see `wire`).
-        EngineEvent::SpectrumUpdate { .. } | EngineEvent::OutputDeviceChanged { .. } => {}
+        EngineEvent::SpectrumUpdate { .. }
+        | EngineEvent::OutputDeviceChanged { .. }
+        | EngineEvent::QueueUpdated { .. } => {}
     }
 }
 

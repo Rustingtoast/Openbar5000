@@ -68,8 +68,10 @@ pub struct Settings {
     /// The VNL panel's record on a 1980s deck, like the Vintage Equalizer
     /// (issue #40); toggled on the panel.
     pub vinyl_vintage: bool,
-    /// The lyrics panel's scroll look.
-    pub lyrics_vintage: bool,
+    /// The lyrics' look (Preferences > Lyrics).
+    pub lyrics: crate::lyrics_look::LyricsLook,
+    /// The focus view's tab last chosen (see `crate::queue::FOCUS_TABS`).
+    pub focus_tab: String,
     /// The welcome has been shown (once, on the first start; someone who
     /// used the app before this version has had theirs).
     pub welcome_seen: bool,
@@ -130,7 +132,8 @@ impl Default for Settings {
             artist_wikipedia: true,
             artist_wikipedia_language: "en".to_string(),
             vinyl_vintage: false,
-            lyrics_vintage: false,
+            lyrics: crate::lyrics_look::LyricsLook::default(),
+            focus_tab: "album".to_string(),
             welcome_seen: false,
             last_seen_version: String::new(),
             review_announced: 0,
@@ -194,6 +197,55 @@ pub fn note_name(note: u8) -> String {
 /// The inverse of [`note_name`].
 pub fn note_from_name(name: &str) -> Option<u8> {
     (LOWEST_NOTE..=HIGHEST_NOTE).find(|&note| note_name(note) == name)
+}
+
+/// Preferences' tabs, in order: the one place their positions are known,
+/// for everything that opens Preferences on a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefsTab {
+    Appearance,
+    Visualizations,
+    Lyrics,
+    SpectrumAnalyzer,
+    Equalizer,
+    MediaLibrary,
+    Output,
+    Integrations,
+    Plugins,
+}
+
+impl PrefsTab {
+    pub const ALL: [PrefsTab; 9] = [
+        Self::Appearance,
+        Self::Visualizations,
+        Self::Lyrics,
+        Self::SpectrumAnalyzer,
+        Self::Equalizer,
+        Self::MediaLibrary,
+        Self::Output,
+        Self::Integrations,
+        Self::Plugins,
+    ];
+
+    /// Its position, as the window's `current-tab`.
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|&tab| tab == self).unwrap_or(0) as i32
+    }
+
+    /// Its title, as the window shows it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Visualizations => "Visualizations",
+            Self::Lyrics => "Lyrics",
+            Self::SpectrumAnalyzer => "Spectrum Analyzer",
+            Self::Equalizer => "Equalizer",
+            Self::MediaLibrary => "Media Library",
+            Self::Output => "Output",
+            Self::Integrations => "Integrations",
+            Self::Plugins => "Plugins",
+        }
+    }
 }
 
 /// The visualization frame rates Preferences offers, in its dropdown's
@@ -417,8 +469,9 @@ impl Settings {
         if let Some(v) = get("artist_wikipedia") {
             settings.artist_wikipedia = v == "true";
         }
-        if let Some(v) = get("lyrics_vintage") {
-            settings.lyrics_vintage = v == "true";
+        settings.lyrics = crate::lyrics_look::LyricsLook::load(get);
+        if let Some(v) = get("focus_tab") {
+            settings.focus_tab = crate::queue::focus_tab(&v).to_string();
         }
         if let Some(v) = get("vinyl_vintage") {
             settings.vinyl_vintage = v == "true";
@@ -484,7 +537,8 @@ impl Settings {
     }
 
     pub fn save(&self, store: &Store) {
-        store.set_settings(&[
+        let lyrics = self.lyrics.entries();
+        let mut pairs = vec![
             ("show_waveform", self.show_waveform.to_string()),
             ("show_spectrum", self.show_spectrum.to_string()),
             ("theme_id", self.theme_id.clone()),
@@ -546,7 +600,7 @@ impl Settings {
             ("artist_wikipedia", self.artist_wikipedia.to_string()),
             ("artist_wikipedia_language", self.artist_wikipedia_language.clone()),
             ("vinyl_vintage", self.vinyl_vintage.to_string()),
-            ("lyrics_vintage", self.lyrics_vintage.to_string()),
+            ("focus_tab", self.focus_tab.clone()),
             ("welcome_seen", self.welcome_seen.to_string()),
             ("last_seen_version", self.last_seen_version.clone()),
             ("review_announced", self.review_announced.to_string()),
@@ -570,7 +624,9 @@ impl Settings {
                 self.equalizer.gains_db.map(|gain| gain.to_string()).join(","),
             ),
             ("layout", self.layout.to_json()),
-        ]);
+        ];
+        pairs.extend(lyrics.iter().map(|(key, value)| (*key, value.clone())));
+        store.set_settings(&pairs);
     }
 }
 
@@ -782,5 +838,25 @@ mod spectrum_range_tests {
         let loaded = Settings::load(&store);
         assert!(!loaded.dynamic_performance);
         assert!(!loaded.show_visualizations);
+    }
+}
+
+#[cfg(test)]
+mod prefs_tab_tests {
+    use super::PrefsTab;
+
+    /// `PrefsTab` is the window's tabs in order: read from the window's
+    /// source, so a tab added there and not here (or moved) fails.
+    #[test]
+    fn prefs_tabs_match_the_window() {
+        let source = include_str!("../../ui/ui/settings_window.slint");
+        let titles: Vec<&str> = source
+            .split("Tab {")
+            .skip(1)
+            .filter_map(|tab| tab.trim_start().strip_prefix("title: \""))
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        let expected: Vec<&str> = PrefsTab::ALL.iter().map(|tab| tab.title()).collect();
+        assert_eq!(titles, expected);
     }
 }
