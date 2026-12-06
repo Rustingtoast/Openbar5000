@@ -25,13 +25,39 @@ Write-Host "==> Building Openbar5000 (release) for Windows..."
 Push-Location $RepoRoot
 try {
     cargo build --release --locked -p app --bin openbar5000
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "cargo build failed (exit code $LASTEXITCODE)."
+        exit 1
+    }
 }
 finally {
     Pop-Location
 }
 
+$Exe = Join-Path $RepoRoot "target\release\openbar5000.exe"
+
+# The program must start on a fresh Windows, which has no Visual C++
+# runtime: it's linked in (`+crt-static`, see .cargo\config.toml). Checked
+# with dumpbin, from the Visual Studio build tools the Rust MSVC toolchain
+# needs anyway.
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$DumpBin = if (Test-Path $VsWhere) {
+    & $VsWhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+}
+if ($DumpBin) {
+    $Runtime = & $DumpBin /nologo /dependents $Exe | Select-String -Pattern '^\s*(msvcp|vcruntime)\d+.*\.dll\s*$'
+    if ($Runtime) {
+        Write-Error "openbar5000.exe needs the Visual C++ runtime, which a fresh Windows doesn't have: $(($Runtime | ForEach-Object { $_.Line.Trim() }) -join ', '). Is +crt-static still set in .cargo\config.toml?"
+        exit 1
+    }
+    Write-Host "==> Checked: no Visual C++ runtime DLLs needed"
+}
+else {
+    Write-Warning "Skipping the Visual C++ runtime check: dumpbin not found."
+}
+
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-Copy-Item (Join-Path $RepoRoot "target\release\openbar5000.exe") (Join-Path $DistDir "openbar5000.exe") -Force
+Copy-Item $Exe (Join-Path $DistDir "openbar5000.exe") -Force
 Write-Host "==> Binary: $DistDir\openbar5000.exe"
 
 if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {

@@ -173,6 +173,11 @@ default), adds a Start Menu shortcut and a desktop shortcut, sets the app
 icon, installs `LICENSE.txt` next to the app, and registers a proper
 uninstaller with Windows (Add/Remove Programs).
 
+The app needs nothing else installed: the Visual C++ runtime is linked
+into `openbar5000.exe` (`+crt-static`, in `.cargo\config.toml`), since a
+fresh Windows doesn't have `MSVCP140.dll`. The script checks this with
+`dumpbin` after building, and stops if the program needs those DLLs again.
+
 The license agreement is built by the script on every run: the terms and
 privacy statement in `compile\installer-terms.txt`, then the repository's
 `LICENSE`, turned into the RTF WiX's license page takes (written to

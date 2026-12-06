@@ -111,6 +111,11 @@ pub struct Plugins {
     extensions: Rc<UiExtensions>,
     /// `Manager::panels_changed` as of the panels last shown.
     panels_shown: RefCell<Option<crate::mods::PanelsVersion>>,
+    /// The panels the window shows, and each one's parts: kept, and changed
+    /// in place, so that a panel updating (once a second, say) keeps its
+    /// buttons, and a click on one isn't lost to it being made anew.
+    panel_model: Rc<VecModel<PluginPanelData>>,
+    part_models: RefCell<Vec<Rc<VecModel<PluginPart>>>>,
 }
 
 impl Plugins {
@@ -146,7 +151,10 @@ impl Plugins {
             staged: RefCell::default(),
             extensions,
             panels_shown: RefCell::new(None),
+            panel_model: Rc::new(VecModel::default()),
+            part_models: RefCell::default(),
         });
+        window.set_plugin_panels(ModelRc::from(plugins.panel_model.clone()));
         plugins.reload();
 
         {
@@ -378,8 +386,6 @@ impl Plugins {
         }
     }
 
-    /// Does what the scripts asked for, and shows how they're doing (one
-    /// may have been switched off for its errors).
     /// Shows the scripts' panels again if any has changed since last time.
     fn show_panels(&self) {
         let (changed, panels) = {
@@ -391,35 +397,44 @@ impl Plugins {
             (changed, manager.panels())
         };
         *self.panels_shown.borrow_mut() = Some(changed);
-        if let Some(window) = self.window.upgrade() {
-            let data: Vec<PluginPanelData> = panels
-                .iter()
-                .map(|panel| PluginPanelData {
+        let mut part_models = self.part_models.borrow_mut();
+        part_models.truncate(panels.len());
+        while part_models.len() < panels.len() {
+            part_models.push(Rc::new(VecModel::default()));
+        }
+        let data: Vec<PluginPanelData> = panels
+            .iter()
+            .zip(part_models.iter())
+            .map(|(panel, parts)| {
+                let rows = panel
+                    .content
+                    .parts
+                    .iter()
+                    .map(|part| PluginPart {
+                        kind: part.kind.name().into(),
+                        text: part.text.as_str().into(),
+                        style: part.style.into(),
+                        value: part.value,
+                        action: part.action.map_or(-1, |a| a as i32),
+                    })
+                    .collect();
+                crate::wiring::sync_model(parts, rows);
+                PluginPanelData {
                     id: panel.kind.id().into(),
                     title: panel.content.title.as_str().into(),
-                    parts: ModelRc::from(Rc::new(VecModel::from(
-                        panel
-                            .content
-                            .parts
-                            .iter()
-                            .map(|part| PluginPart {
-                                kind: part.kind.name().into(),
-                                text: part.text.as_str().into(),
-                                style: part.style.into(),
-                                value: part.value,
-                                action: part.action.map_or(-1, |a| a as i32),
-                            })
-                            .collect::<Vec<_>>(),
-                    ))),
-                })
-                .collect();
-            window.set_plugin_panels(ModelRc::from(Rc::new(VecModel::from(data))));
-        }
+                    parts: ModelRc::from(parts.clone()),
+                }
+            })
+            .collect();
+        drop(part_models);
+        crate::wiring::sync_model(&self.panel_model, data);
         // After the window has them: a listener redrawing the layout finds
         // each panel's content there.
         self.extensions.set_panels(panels);
     }
 
+    /// Does what the scripts asked for, and shows how they're doing (one
+    /// may have been switched off for its errors).
     fn after_scripts(&self) {
         self.show_panels();
         let shared = self.manager.borrow().shared().clone();

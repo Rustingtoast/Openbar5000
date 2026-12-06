@@ -32,7 +32,7 @@ The demo is Openbar5000 on a made-up library, for showing it off and trying thin
 
 ![Preferences › Appearance › Logo in the demo: Pretend it's, with each holiday to choose](images/pretend-day.jpg)
 
-Nothing of your own is read or changed: the demo keeps everything in `openbar5000-demo` in the system's temporary folder. Its settings and listening are made fresh every time it starts, so it always starts the same; the songs are made once (a few seconds), and kept.
+Nothing of your own is read or changed: the demo keeps everything in a folder of its own, `openbar5000-demo` in your cache (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows). Its settings and listening are made fresh every time it starts, so it always starts the same; the songs are made once (a few seconds), and kept.
 
 ## The remote control
 

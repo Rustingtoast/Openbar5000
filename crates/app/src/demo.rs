@@ -2,10 +2,10 @@
 //! made-up library, with two years of listening behind it, for showing it
 //! off and trying it out.
 //!
-//! Everything is the demo's own, in `openbar5000-demo` in the system's
-//! temporary folder: its settings and database (`profile`, made fresh at
-//! every start, so the demo always starts the same) and its music
-//! (`music`, made once). Nothing of the user's own is read or changed.
+//! Everything is the demo's own, in a folder of the user's cache (see
+//! [`root`]): its settings and database (`profile`, made fresh at every
+//! start, so the demo always starts the same) and its music (`music`, made
+//! once). Nothing of the user's own is read or changed.
 //!
 //! The music is three albums of generated songs, with covers drawn here
 //! and synced lyrics. The listening history is two years of plays of
@@ -28,8 +28,33 @@ pub fn active() -> bool {
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// The demo's folder: in the user's own cache, which only they can write
+/// to -- not the system's temporary folder, where another user could make
+/// it first and have the demo load their plugins and database. Its songs
+/// can be made again, so a cache is where they belong.
 fn root() -> PathBuf {
-    std::env::temp_dir().join("openbar5000-demo")
+    cache_dir().join("openbar5000-demo")
+}
+
+/// `~/Library/Caches`.
+#[cfg(target_os = "macos")]
+fn cache_dir() -> PathBuf {
+    crate::settings::home_dir().join("Library/Caches")
+}
+
+/// `%LOCALAPPDATA%`, normally `C:\Users\<name>\AppData\Local`.
+#[cfg(target_os = "windows")]
+fn cache_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+/// `$XDG_CACHE_HOME`, normally `~/.cache`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| crate::settings::home_dir().join(".cache"))
 }
 
 fn profile() -> PathBuf {

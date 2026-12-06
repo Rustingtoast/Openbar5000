@@ -726,7 +726,7 @@ fn system_config_dir() -> PathBuf {
 
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
 #[cfg_attr(test, allow(dead_code))]
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default()

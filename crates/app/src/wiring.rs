@@ -2636,6 +2636,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             Some(skin) => skin_occluded.borrow().get() || out_of_sight.get(skin.window()),
             None => occluded.get() || out_of_sight.get(window.window()),
         } || display_power.is_off();
+        if skin.is_some() {
+            skins_for_poll.set_in_sight(!unseen);
+        }
         // The VNL panel's record, below the display's own rate, turns by
         // this tick too (see `VinylClock`): it then comes at the higher of
         // the two rates, and the visualizations update only at theirs --
@@ -3942,8 +3945,6 @@ fn drop_label(drop: Drop, target: PanelKind) -> String {
     }
 }
 
-/// Connects the layout menus, panel-area resizes and divider drags. The
-/// layout itself lives in `settings` (it's saved with them).
 /// View > Layouts: the built-in layouts and the plugins', as menu titles.
 fn show_layout_presets(window: &MainWindow, extensions: &crate::ui_extensions::UiExtensions) {
     let titles: Vec<slint::SharedString> = extensions.presets().into_iter().map(|preset| preset.title.into()).collect();
@@ -4161,6 +4162,8 @@ pub(crate) fn open_layout_file(path: &std::path::Path) -> Result<Layout, String>
     Layout::from_file_json(&text).ok_or_else(|| format!("{} isn't a layout this player can read", path.display()))
 }
 
+/// Connects the layout menus, panel-area resizes and divider drags. The
+/// layout itself lives in `settings` (it's saved with them).
 #[allow(clippy::too_many_arguments)]
 fn wire_layout(
     window: &MainWindow,
@@ -4699,17 +4702,20 @@ const OUT_OF_SIGHT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 /// occlusion events, and minimizing on X11 brings neither -- or, on
 /// Windows, cloaked, as on another virtual desktop, which no event says.
 /// Asking X11 is a round trip to the server, so the answer is kept for a
-/// moment. (Wayland doesn't say; there `FrameWatch` notices instead.)
+/// moment -- for the window it was asked of: the classic window and a
+/// skin's take turns.
 #[derive(Default)]
 struct OutOfSightCheck {
-    last: Cell<Option<(std::time::Instant, bool)>>,
+    /// When it was asked, of which window (its address), and the answer.
+    last: Cell<Option<(std::time::Instant, usize, bool)>>,
 }
 
 impl OutOfSightCheck {
     fn get(&self, window: &slint::Window) -> bool {
         use slint::winit_030::WinitWindowAccessor;
-        if let Some((at, out_of_sight)) = self.last.get() {
-            if at.elapsed() < OUT_OF_SIGHT_CHECK_INTERVAL {
+        let which = std::ptr::from_ref(window) as usize;
+        if let Some((at, of, out_of_sight)) = self.last.get() {
+            if of == which && at.elapsed() < OUT_OF_SIGHT_CHECK_INTERVAL {
                 return out_of_sight;
             }
         }
@@ -4719,7 +4725,7 @@ impl OutOfSightCheck {
                 .flatten()
                 .unwrap_or(false)
             || is_cloaked(window);
-        self.last.set(Some((std::time::Instant::now(), out_of_sight)));
+        self.last.set(Some((std::time::Instant::now(), which, out_of_sight)));
         out_of_sight
     }
 }
@@ -4993,7 +4999,7 @@ impl SpectrumDisplay {
 /// Makes `model` hold `rows`, updating changed rows in place when the
 /// length is unchanged so a repeater bound to it keeps its elements (and
 /// their state, like the playlist's scroll position).
-fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+pub(crate) fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() != rows.len() {
         model.set_vec(rows);
         return;

@@ -307,8 +307,12 @@ fn a_plugins_panel_and_layout_come_into_the_window() {
     assert_eq!(slot().plugin_index, 0);
     let text = || app.window.get_plugin_panels().row_data(0).unwrap().parts.row_data(0).unwrap().text.to_string();
     assert_eq!(text(), "Pressed 0");
+    let parts = app.window.get_plugin_panels().row_data(0).unwrap().parts;
     app.window.invoke_plugin_panel_clicked(0, 0);
     assert_eq!(text(), "Pressed 1");
+    // Changed in place: the same parts, so their buttons aren't made anew
+    // (a click landing as a panel updates would be lost).
+    assert!(app.window.get_plugin_panels().row_data(0).unwrap().parts == parts, "the panel's parts were replaced");
     // Out of range: nothing.
     app.window.invoke_plugin_panel_clicked(5, 0);
     app.window.invoke_plugin_panel_clicked(0, -1);

@@ -46,6 +46,8 @@ pub const SKIN_COMPONENT: &str = "Skin";
 /// How often the skin is brought up to date with the classic window: as
 /// often as the classic window's own position display.
 const SYNC_EVERY: Duration = Duration::from_millis(33);
+/// As [`SYNC_EVERY`], while the skin's window can't be seen.
+const SYNC_UNSEEN_EVERY: Duration = Duration::from_millis(500);
 
 /// How often a skin's files are looked at for changes.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -553,7 +555,7 @@ struct Showing {
     file: SkinFile,
     window: ComponentInstance,
     /// Brings it up to date ([`Bridge`]): runs as long as it's kept.
-    _sync: Timer,
+    sync: Timer,
     /// Looks for changes to its files: as long as it's kept.
     _watch: Timer,
 }
@@ -573,6 +575,8 @@ pub struct Skins {
     waiting: RefCell<Option<Timer>>,
     /// Why the chosen skin isn't showing, if it isn't ("" when all's well).
     error: RefCell<String>,
+    /// Whether the skin's window can be seen (see [`Self::set_in_sight`]).
+    in_sight: std::cell::Cell<bool>,
     /// Whether the app's first window is up ([`Self::show_at_start`]):
     /// before that, the skins there are are only noted.
     started: std::cell::Cell<bool>,
@@ -598,6 +602,7 @@ impl Skins {
             showing: RefCell::default(),
             waiting: RefCell::default(),
             error: RefCell::default(),
+            in_sight: std::cell::Cell::new(true),
             started: std::cell::Cell::new(false),
             on_error: RefCell::default(),
             on_change: RefCell::default(),
@@ -657,6 +662,18 @@ impl Skins {
         self.showing.borrow().as_ref().map(|s| s.file.clone())
     }
 
+    /// Whether the skin's window can be seen, as the app's poll finds out:
+    /// while it can't (minimized, covered, the screen off), it's brought up
+    /// to date only now and then, not 30 times a second.
+    pub fn set_in_sight(&self, in_sight: bool) {
+        if self.in_sight.replace(in_sight) == in_sight {
+            return;
+        }
+        if let Some(showing) = self.showing.borrow().as_ref() {
+            showing.sync.set_interval(if in_sight { SYNC_EVERY } else { SYNC_UNSEEN_EVERY });
+        }
+    }
+
     /// The skin's window, when one is showing (for screenshots).
     pub fn window(&self) -> Option<slint::Weak<ComponentInstance>> {
         self.showing.borrow().as_ref().map(|s| s.window.as_weak())
@@ -686,6 +703,11 @@ impl Skins {
             }
             (Some(file), None) if before.as_ref() != Some(&file) => self.show(file),
             (Some(file), Some(shown)) if shown != file => self.show(file),
+            // Gone while it didn't compile: no longer watched, so a fix to
+            // it can't bring up a skin whose plugin isn't running.
+            (None, None) => {
+                self.waiting.borrow_mut().take();
+            }
             _ => {}
         }
         if !same {
@@ -717,32 +739,43 @@ impl Skins {
     }
 
     /// Compiles `file` and shows it in the classic window's place (or the
-    /// skin showing's); if it doesn't compile, says why and leaves things
-    /// as they are.
+    /// skin showing's). If it doesn't compile, says why: a new version of
+    /// the skin showing leaves it showing; any other skin is chosen all the
+    /// same, and watched from the classic window, so fixing it brings it.
     fn show(self: &Rc<Self>, file: SkinFile) {
         let Some(main) = self.main.upgrade() else { return };
+        // Only a skin a running plugin brings.
+        if !self.available.borrow().contains(&file) {
+            return;
+        }
         let window = match self.instantiate(&file) {
             Ok(window) => window,
             Err(e) => {
+                let showing = self.showing();
+                if showing.as_ref() == Some(&file) {
+                    // Said over the skin, where its maker is looking: the
+                    // classic window's status bar is hidden.
+                    if let Some(showing) = self.showing.borrow().as_ref() {
+                        let said = format!("{}'s newest version didn't compile, so the last one that did is showing.\n{e}", file.title());
+                        let _ = showing.window.set_property("error", Value::String(said.into()));
+                    }
+                } else {
+                    if showing.is_some() {
+                        self.show_classic();
+                    }
+                    self.watch_broken(file.clone());
+                }
                 self.report(format!("{}: {e}", file.title()));
-                // Said over the skin showing too, where its maker is
-                // looking: the classic window's status bar is hidden.
-                if let Some(showing) = self.showing.borrow().as_ref() {
-                    let said = format!("{}'s newest version didn't compile, so the last one that did is showing.\n{e}", file.title());
-                    let _ = showing.window.set_property("error", Value::String(said.into()));
-                }
-                if self.showing.borrow().is_none() {
-                    // Never shown: the classic window stays, and so does
-                    // the choice, so fixing the skin brings it.
-                    self.watch_broken(file);
-                }
                 return;
             }
         };
-        // Where the window that's showing is: there, at its size.
+        // Where the window that's showing is: there, at its size. Not the
+        // classic window before it's first shown (at start-up), which is
+        // nowhere yet: the saved placement puts the skin, or the system.
         match self.showing.borrow().as_ref() {
             Some(old) => take_place(window.window(), old.window.window()),
-            None => take_place(window.window(), main.window()),
+            None if main.window().is_visible() => take_place(window.window(), main.window()),
+            None => {}
         }
         // Shown before the other goes: the app ends with its last window.
         if let Err(e) = window.show() {
@@ -766,10 +799,11 @@ impl Skins {
                 }
             });
         }
+        self.in_sight.set(true);
         let watch = self.watcher(&file);
         self.waiting.borrow_mut().take();
         self.error.borrow_mut().clear();
-        *self.showing.borrow_mut() = Some(Showing { file, window, _sync: sync, _watch: watch });
+        *self.showing.borrow_mut() = Some(Showing { file, window, sync, _watch: watch });
         self.changed();
     }
 

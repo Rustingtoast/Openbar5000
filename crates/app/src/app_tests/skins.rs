@@ -191,6 +191,49 @@ fn a_broken_skin_says_where_and_shows_once_fixed() {
 }
 
 #[test]
+fn another_skin_that_doesnt_compile_is_chosen_and_watched_from_the_classic_window() {
+    let mut broken = PathBuf::new();
+    let app = App::prepared(|dir, store| {
+        skin_plugin(dir, TINY);
+        broken = named_skin_plugin(dir, "other", "Other", BROKEN);
+        choose_before_start(store, "tiny/Tiny");
+    });
+    app.past_overlays();
+    assert!(app.skin().is_some());
+    // Choosing it: not Tiny still showing, as if it were Other's last
+    // version, but the classic window, saying why.
+    app.handles.skins.choose("other/Other");
+    app.tick(20);
+    assert!(app.classic_showing(), "the classic window, not Tiny");
+    assert!(app.handles.skins.error().contains("other.slint:1:"), "{}", app.handles.skins.error());
+    assert_eq!(app.saved().skin, "other/Other");
+    // Fixed: it shows.
+    std::fs::write(&broken, TINY).unwrap();
+    app.tick(1100);
+    let showing = app.handles.skins.showing().expect("Other showing");
+    assert_eq!(showing.id(), "other/Other");
+}
+
+#[test]
+fn a_broken_skin_whose_plugin_stops_isnt_shown_once_fixed() {
+    let mut file = PathBuf::new();
+    let app = App::prepared(|dir, store| {
+        file = skin_plugin(dir, BROKEN);
+        choose_before_start(store, "tiny/Tiny");
+    });
+    app.past_overlays();
+    assert!(app.classic_showing());
+    let settings = &app.handles.settings_window;
+    settings.invoke_plugin_toggled("tiny".into(), false);
+    settings.invoke_plugins_apply_clicked();
+    app.tick(20);
+    // Fixed while its plugin is off: it stays away.
+    std::fs::write(&file, TINY).unwrap();
+    app.tick(1100);
+    assert!(app.classic_showing(), "a skin whose plugin is off came up");
+}
+
+#[test]
 fn a_skin_whose_plugin_stops_gives_the_classic_window_back() {
     let app = App::prepared(|dir, store| {
         skin_plugin(dir, TINY);
