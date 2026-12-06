@@ -221,3 +221,25 @@ pub type PluginEntryFn = unsafe extern "C" fn(host_abi_version: u32) -> *const P
 
 /// The name of the one symbol a plugin library exports (see [`PluginEntryFn`]).
 pub const PLUGIN_ENTRY_SYMBOL: &str = "openbar5000_plugin_entry";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_packs_major_over_minor() {
+        assert_eq!(abi_major(ABI_VERSION), ABI_VERSION_MAJOR);
+        assert_eq!(ABI_VERSION & 0xffff, ABI_VERSION_MINOR as u32);
+        assert_eq!(abi_major((3 << 16) | 7), 3);
+    }
+
+    #[test]
+    fn a_header_says_which_fields_its_struct_has() {
+        let header = AbiHeader::new(std::mem::size_of::<DspVtable>());
+        assert_eq!(header.abi_version, ABI_VERSION);
+        assert!(header.has_field(std::mem::size_of::<DspVtable>()));
+        assert!(header.has_field(std::mem::size_of::<AbiHeader>()));
+        // A field past the end of what the builder knew isn't there.
+        assert!(!header.has_field(std::mem::size_of::<DspVtable>() + 1));
+    }
+}

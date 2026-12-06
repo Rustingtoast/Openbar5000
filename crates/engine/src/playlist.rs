@@ -245,4 +245,122 @@ mod tests {
         assert!(!playlist.reorder(&[0, 2]));
         assert_eq!(names(&playlist), ["a", "b"]);
     }
+
+    /// Thousands of random edits, each checked against a plain list of
+    /// names and which one is current: the playlist never loses, doubles or
+    /// misplaces a song, and its current song is always the one it was.
+    #[test]
+    fn any_edits_keep_the_songs_and_the_current_one_straight() {
+        use rand::rngs::StdRng;
+        use rand::seq::SliceRandom;
+        use rand::{RngExt, SeedableRng};
+
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut playlist = Playlist::new();
+        let (mut model, mut current): (Vec<String>, Option<String>) = (Vec::new(), None);
+        let mut next_name = 0;
+        for step in 0..20_000 {
+            let len = model.len();
+            // Indices in range, just past it, and far past it.
+            let index = match rng.random_range(0..5) {
+                0 => usize::MAX,
+                1 => len,
+                _ => rng.random_range(0..len.max(1)),
+            };
+            match rng.random_range(0..9) {
+                0 | 1 => {
+                    let names: Vec<String> = (0..rng.random_range(1..4))
+                        .map(|_| {
+                            next_name += 1;
+                            format!("song-{next_name}")
+                        })
+                        .collect();
+                    let mut tracks = playlist.tracks().to_vec();
+                    tracks.extend(names.iter().map(|name| track(name)));
+                    let keep = playlist.current_index();
+                    playlist = Playlist::from_tracks(tracks);
+                    if let Some(keep) = keep {
+                        playlist.set_current_index(keep);
+                    }
+                    model.extend(names);
+                }
+                2 => {
+                    let found = playlist.set_current_index(index).map(|t| t.path.display().to_string());
+                    if index < len {
+                        current = Some(model[index].clone());
+                        assert_eq!(found, current);
+                    } else {
+                        assert!(found.is_none());
+                    }
+                }
+                3 => {
+                    let found = playlist.advance().map(|t| t.path.display().to_string());
+                    let at = current.as_ref().map_or(0, |c| model.iter().position(|m| m == c).unwrap() + 1);
+                    let expected = model.get(at).cloned();
+                    assert_eq!(found, expected);
+                    if expected.is_some() {
+                        current = expected;
+                    }
+                }
+                4 => {
+                    let found = playlist.retreat().map(|t| t.path.display().to_string());
+                    let at = current.as_ref().and_then(|c| model.iter().position(|m| m == c));
+                    let expected = at.filter(|&at| at > 0).map(|at| model[at - 1].clone());
+                    assert_eq!(found, expected);
+                    if expected.is_some() {
+                        current = expected;
+                    }
+                }
+                5 => {
+                    playlist.remove(index);
+                    if index < len {
+                        let removed = model.remove(index);
+                        if current.as_ref() == Some(&removed) {
+                            current = None;
+                        }
+                    }
+                }
+                6 => {
+                    let mut order: Vec<usize> = (0..len).collect();
+                    order.shuffle(&mut rng);
+                    // Now and then not a permutation: turned down.
+                    let valid = rng.random_range(0..4) != 0 || len == 0;
+                    if !valid {
+                        match rng.random_range(0..3) {
+                            0 => order.push(0),
+                            1 => order[0] = len,
+                            _ => {
+                                order.pop();
+                            }
+                        }
+                    }
+                    assert_eq!(playlist.reorder(&order), valid, "step {step}");
+                    if valid {
+                        model = order.iter().map(|&i| model[i].clone()).collect();
+                    }
+                }
+                7 => {
+                    // The wrong number of entries is ignored.
+                    let count = if rng.random() { len } else { len + 1 };
+                    playlist.replace_metadata(vec![TrackMetadata { title: "t".into(), ..Default::default() }; count]);
+                    if count == len {
+                        assert!(playlist.tracks().iter().all(|t| t.metadata.title == "t"));
+                    }
+                }
+                _ => {
+                    if rng.random_range(0..20) == 0 {
+                        playlist.clear();
+                        model.clear();
+                        current = None;
+                    }
+                }
+            }
+            assert_eq!(names(&playlist), model, "step {step}");
+            assert_eq!(playlist.len(), model.len());
+            assert_eq!(playlist.is_empty(), model.is_empty());
+            let now = playlist.current().map(|t| t.path.display().to_string());
+            assert_eq!(now, current, "step {step}");
+            assert!(playlist.current_index().is_none_or(|i| i < playlist.len()));
+        }
+    }
 }

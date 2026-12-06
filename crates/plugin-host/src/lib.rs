@@ -6,6 +6,8 @@
 
 #![warn(missing_docs)]
 
+#[cfg(test)]
+mod fake;
 mod loader;
 mod paths;
 mod proxy;

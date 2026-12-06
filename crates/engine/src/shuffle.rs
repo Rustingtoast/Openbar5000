@@ -63,10 +63,9 @@ impl ShuffleOrder {
     /// they count as played in this cycle. `None`, changing nothing, past
     /// the cycle's end.
     pub fn skip_to(&mut self, offset: usize, include_current: bool) -> Option<usize> {
-        let target = if include_current { self.position + offset } else { self.position + 1 + offset };
-        if target >= self.order.len() {
-            return None;
-        }
+        // An offset too big to add is past the end too.
+        let from = if include_current { self.position } else { self.position + 1 };
+        let target = from.checked_add(offset).filter(|&target| target < self.order.len())?;
         self.position = target;
         self.current()
     }
@@ -369,6 +368,108 @@ mod tests {
     impl ShuffleOrder {
         fn clone_order(&self) -> Vec<usize> {
             self.order.clone()
+        }
+    }
+
+    /// Thousands of random moves through orders of every size: the order is
+    /// always every song once, the position always on it, every cycle plays
+    /// each song once, and a new cycle never starts with the song just heard.
+    #[test]
+    fn any_moves_keep_the_order_whole_and_each_cycle_fair() {
+        use rand::rngs::StdRng;
+        use rand::{RngExt, SeedableRng};
+
+        let mut rng = StdRng::seed_from_u64(7);
+        for len in [0usize, 1, 2, 3, 5, 17] {
+            let keep_first = [None, Some(0), Some(len.saturating_sub(1)), Some(len + 3)][rng.random_range(0..4)];
+            let mut shuffle = ShuffleOrder::new(len, keep_first);
+            if let Some(first) = keep_first.filter(|&f| f < len) {
+                assert_eq!(shuffle.current(), Some(first));
+            }
+            // Songs heard since the cycle started, to check it's fair.
+            let mut cycle: Vec<usize> = shuffle.current().into_iter().collect();
+            for step in 0..3_000 {
+                let before = shuffle.current();
+                match rng.random_range(0..7) {
+                    0..=2 => {
+                        let position = shuffle.position;
+                        let next = shuffle.advance();
+                        if len == 0 {
+                            assert_eq!(next, None);
+                        } else if position + 1 == len {
+                            // A new cycle: every song was played once...
+                            let mut heard = cycle.clone();
+                            heard.sort_unstable();
+                            heard.dedup();
+                            assert_eq!(heard.len(), cycle.len(), "len {len}: a song twice in {cycle:?}");
+                            // ...and the next isn't the one just heard.
+                            if len > 1 {
+                                assert_ne!(next, before, "len {len} step {step}");
+                            }
+                            cycle = next.into_iter().collect();
+                        } else {
+                            cycle.extend(next);
+                        }
+                    }
+                    3 => {
+                        let position = shuffle.position;
+                        let back = shuffle.retreat();
+                        if position == 0 {
+                            assert_eq!(back, None);
+                        } else {
+                            cycle.pop();
+                        }
+                    }
+                    4 => {
+                        let include_current = rng.random();
+                        let offset = [0, 1, 2, len, usize::MAX][rng.random_range(0..5)];
+                        let upcoming = shuffle.upcoming(include_current).to_vec();
+                        let position = shuffle.position;
+                        match shuffle.skip_to(offset, include_current) {
+                            Some(song) => {
+                                assert_eq!(Some(&song), upcoming.get(offset));
+                                // Skipped over: as good as heard, for this cycle.
+                                cycle.extend(&shuffle.order[position + 1..=shuffle.position]);
+                            }
+                            None => {
+                                assert!(offset >= upcoming.len());
+                                assert_eq!(shuffle.position, position, "a failed skip moved");
+                            }
+                        }
+                    }
+                    5 => {
+                        // Only some songs allowed (a search), one playing.
+                        let allowed: Vec<bool> = (0..len).map(|_| rng.random_range(0..3) != 0).collect();
+                        let playing = before;
+                        let heard = rng.random();
+                        let picked = shuffle.jump_to_random(|i| allowed[i], heard, playing);
+                        match picked {
+                            Some(song) => assert!(allowed[song]),
+                            None => assert!(!allowed.contains(&true)),
+                        }
+                        // The cycle starts afresh from where it lands.
+                        cycle = if len == 0 { Vec::new() } else { shuffle.order[..=shuffle.position].to_vec() };
+                    }
+                    _ => {
+                        let candidates: Vec<usize> = (0..rng.random_range(0..4)).map(|_| rng.random_range(0..9)).collect();
+                        let playing = candidates.first().copied();
+                        match random_track(&candidates, playing) {
+                            Some(song) => {
+                                assert!(candidates.contains(&song));
+                                if candidates.iter().any(|&c| Some(c) != playing) {
+                                    assert_ne!(Some(song), playing);
+                                }
+                            }
+                            None => assert!(candidates.is_empty()),
+                        }
+                    }
+                }
+                let mut sorted = shuffle.order.clone();
+                sorted.sort_unstable();
+                assert_eq!(sorted, (0..len).collect::<Vec<_>>(), "len {len} step {step}");
+                assert_eq!(shuffle.current().is_some(), len > 0);
+                assert_eq!(shuffle.upcoming(true).first().copied(), shuffle.current());
+            }
         }
     }
 }

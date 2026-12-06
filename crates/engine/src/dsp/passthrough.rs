@@ -15,3 +15,18 @@ impl Dsp for PassthroughDsp {
 
     fn reset(&mut self) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_leaves_the_sound_alone() {
+        let mut effect = PassthroughDsp;
+        let mut samples = [0.3f32, -1.0, f32::MAX];
+        effect.process(&mut samples, 2);
+        effect.reset();
+        assert_eq!(samples, [0.3, -1.0, f32::MAX]);
+        assert_eq!(effect.name(), "Passthrough");
+    }
+}

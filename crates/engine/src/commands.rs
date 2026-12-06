@@ -193,3 +193,27 @@ pub enum EngineCommand {
     /// device that's unplugged falls back to the default until it returns.
     SetOutputDevice(Option<String>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::{GainDsp, PassthroughDsp};
+
+    #[test]
+    fn plugin_effects_are_handed_over_once() {
+        let effects = PluginEffects::new(vec![Box::new(GainDsp::new(0.5)), Box::new(PassthroughDsp)]);
+        let sent = effects.clone();
+        assert_eq!(format!("{effects:?}"), "PluginEffects(2)");
+        // Whoever takes them first has them; the clone shares them.
+        let taken = sent.take();
+        assert_eq!(taken.iter().map(|e| e.name()).collect::<Vec<_>>(), ["Volume", "Passthrough"]);
+        assert!(effects.take().is_empty());
+        assert_eq!(format!("{effects:?}"), "PluginEffects(0)");
+        assert_eq!(format!("{:?}", PluginEffects::default()), "PluginEffects(0)");
+    }
+
+    #[test]
+    fn playback_starts_in_order() {
+        assert_eq!(PlaybackMode::default(), PlaybackMode::Normal);
+    }
+}

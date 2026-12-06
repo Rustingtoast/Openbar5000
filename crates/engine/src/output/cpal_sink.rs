@@ -219,7 +219,10 @@ impl OutputSink for CpalSink {
     }
 
     fn set_volume(&mut self, volume: f32) -> bool {
-        self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        // Not a number: it stays as it was (`clamp` keeps a NaN).
+        if !volume.is_nan() {
+            self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
         true
     }
 

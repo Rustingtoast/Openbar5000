@@ -31,6 +31,8 @@ mod playlist;
 mod shuffle;
 mod spectrum;
 mod tag_editor;
+#[cfg(test)]
+mod test_files;
 mod waveform;
 
 pub use background::lower_thread_priority;

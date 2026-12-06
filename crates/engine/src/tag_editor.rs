@@ -524,4 +524,117 @@ mod tests {
         assert!(details.size > 0 && details.modified.is_some());
         assert!(details.samples().is_some_and(|s| s > 0));
     }
+
+    #[test]
+    fn every_field_and_picture_kind_has_its_own_label() {
+        let fields: std::collections::HashSet<_> = TagField::ALL.iter().map(|f| f.label()).collect();
+        assert_eq!(fields.len(), TagField::ALL.len());
+        let kinds: std::collections::HashSet<_> = PictureKind::ALL.iter().map(|k| k.label()).collect();
+        assert_eq!(kinds.len(), PictureKind::ALL.len());
+        assert!(fields.iter().chain(&kinds).all(|label| !label.is_empty()));
+    }
+
+    /// Each format the editor writes: every field and every kind of
+    /// picture go in and come back out, and the file still reads.
+    #[test]
+    fn every_field_and_picture_round_trips_in_every_format_it_writes() {
+        use crate::test_files::*;
+        let formats: [(&str, Vec<u8>); 4] = [
+            ("song.flac", minimal_flac()),
+            ("song.mp3", mp3_with_id3v23(&[])),
+            ("song.aif", minimal_aiff()),
+            ("song.wav", std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav")).unwrap()),
+        ];
+        for (name, bytes) in formats {
+            let path = temp_file(&format!("round-trip-{name}"), &bytes);
+            let path = path.with_file_name(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let values: Vec<(TagField, String)> = TagField::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &field)| {
+                    let value = match field {
+                        TagField::TrackNumber | TagField::TrackTotal | TagField::DiscNumber | TagField::DiscTotal => {
+                            (i + 1).to_string()
+                        }
+                        TagField::Date | TagField::Year => "2024".to_string(),
+                        _ => format!("{} {name}", field.label()),
+                    };
+                    (field, value)
+                })
+                .collect();
+            let pictures = PictureKind::ALL.iter().map(|&kind| (kind, Some(png()))).collect();
+            edit_tags(&path, &TagEdit { fields: values.clone(), pictures }).unwrap_or_else(|e| panic!("{name}: {e}"));
+
+            let read = read_tag_fields(&path).unwrap();
+            // What the format can hold comes back as written; the basics
+            // every format holds.
+            for (field, value) in &values {
+                let back = field_of(&read, *field);
+                assert!(back.is_empty() || &back == value, "{name} {field:?}: {back:?}");
+            }
+            for basic in [TagField::Artist, TagField::Title, TagField::Album, TagField::TrackNumber] {
+                assert!(!field_of(&read, basic).is_empty(), "{name} lost {basic:?}");
+            }
+            let kinds: Vec<_> = read_pictures(&path).iter().map(|p| p.kind).collect();
+            assert_eq!(kinds, PictureKind::ALL, "{name}");
+            assert!(read_details(&path).sample_rate.is_some(), "{name} no longer reads");
+            // No copy left beside it.
+            let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+            assert!(left.iter().all(|n| !n.to_string_lossy().contains("openbar5000-tmp")), "{name}: {left:?}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    fn field_of(fields: &[(TagField, String)], wanted: TagField) -> String {
+        fields.iter().find(|(f, _)| *f == wanted).map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_flacs_encoder_is_its_vendor_string() {
+        let path = crate::test_files::temp_file("vendor.flac", &crate::test_files::minimal_flac());
+        let details = read_details(&path);
+        assert_eq!((details.codec.as_str(), details.tool.as_str(), details.lossless), ("FLAC", "test", true));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_edit_that_cant_be_made_changes_nothing() {
+        let path = fixture_copy("refused");
+        let before = std::fs::read(&path).unwrap();
+        // Nothing to do: nothing done.
+        edit_tags(&path, &TagEdit::default()).unwrap();
+        // A picture that isn't an image.
+        let edit = TagEdit {
+            fields: vec![(TagField::Title, "kept out".into())],
+            pictures: vec![(PictureKind::Front, Some(b"not an image".to_vec()))],
+        };
+        assert!(edit_tags(&path, &edit).unwrap_err().contains("not a usable image"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "a temporary copy was left");
+
+        // A format it reads but doesn't write.
+        let ape = path.with_file_name("song.ape");
+        std::fs::write(&ape, b"MAC \x96\x0f\0\0\0\0\0\0").unwrap();
+        let title = TagEdit { fields: vec![(TagField::Title, "x".into())], pictures: Vec::new() };
+        assert!(edit_tags(&ape, &title).unwrap_err().contains("isn't supported yet"));
+        // Not music at all.
+        let text = path.with_file_name("notes.txt");
+        std::fs::write(&text, b"hello").unwrap();
+        assert!(edit_tags(&text, &title).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_file_without_an_extension_is_edited_by_what_it_holds() {
+        let path = crate::test_files::temp_file("no-extension", &crate::test_files::minimal_flac());
+        let edit = TagEdit { fields: vec![(TagField::Title, "Bare".into())], pictures: Vec::new() };
+        edit_tags(&path, &edit).unwrap();
+        // (Read back under its proper name: reading goes by the extension.)
+        let named = path.with_file_name("named.flac");
+        std::fs::rename(&path, &named).unwrap();
+        assert_eq!(field_of(&read_tag_fields(&named).unwrap(), TagField::Title), "Bare");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 }

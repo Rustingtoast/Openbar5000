@@ -224,3 +224,125 @@ impl Drop for OutputProxy {
 }
 
 unsafe impl Send for OutputProxy {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{Fake, SharedLog};
+    use std::path::Path;
+
+    /// Whether an error is the one expected.
+    type IsError<E> = fn(&E) -> bool;
+
+    fn calls(log: &SharedLog) -> Vec<String> {
+        log.lock().unwrap().calls.clone()
+    }
+
+    fn decoder(status: AbiStatus, written: usize) -> (DecoderProxy, SharedLog) {
+        let (mut fake, log) = Fake::new(status);
+        fake.written = written;
+        (unsafe { DecoderProxy::new(fake.decoder(), None) }, log)
+    }
+
+    #[test]
+    fn a_plugin_decoder_opens_decodes_seeks_and_is_freed() {
+        let (mut proxy, log) = decoder(AbiStatus::Ok, 3);
+        let info = proxy.open(Path::new("/music/song.x")).unwrap();
+        assert_eq!((info.sample_rate, info.channels, info.duration_ms), (44_100, 2, 1_000));
+        assert_eq!(proxy.info().bits_per_sample, 16);
+        let mut out = [0.0f32; 8];
+        assert_eq!(proxy.next_frame(&mut out).unwrap(), 3);
+        assert_eq!(&out[..4], &[0.5, 0.5, 0.5, 0.0]);
+        proxy.seek(Duration::from_millis(1_500)).unwrap();
+        assert_eq!(calls(&log), ["open /music/song.x", "next_frame 8", "seek 1500"]);
+        drop(proxy);
+        assert!(log.lock().unwrap().destroyed);
+    }
+
+    #[test]
+    fn a_plugin_decoder_never_says_it_wrote_more_than_fit() {
+        let (mut proxy, _) = decoder(AbiStatus::Ok, 1_000);
+        let mut out = [0.0f32; 4];
+        assert_eq!(proxy.next_frame(&mut out).unwrap(), 4);
+    }
+
+    #[test]
+    fn a_plugin_decoder_at_its_end_gives_nothing_more() {
+        let (mut proxy, _) = decoder(AbiStatus::EndOfStream, 0);
+        assert_eq!(proxy.next_frame(&mut [0.0; 4]).unwrap(), 0);
+        assert!(matches!(proxy.seek(Duration::ZERO), Err(DecodeError::EndOfStream)));
+    }
+
+    #[test]
+    fn every_plugin_decoder_status_is_its_error() {
+        let cases: [(AbiStatus, IsError<DecodeError>); 5] = [
+            (AbiStatus::IoError, |e| matches!(e, DecodeError::IoError(_))),
+            (AbiStatus::CorruptStream, |e| matches!(e, DecodeError::CorruptStream(_))),
+            (AbiStatus::SeekUnsupported, |e| matches!(e, DecodeError::SeekUnsupported)),
+            (AbiStatus::UnsupportedFormat, |e| matches!(e, DecodeError::UnsupportedFormat)),
+            // One only an output has: still an error, never a success.
+            (AbiStatus::StreamError, |e| matches!(e, DecodeError::UnsupportedFormat)),
+        ];
+        for (status, expected) in cases {
+            let (mut proxy, _) = decoder(status, 0);
+            assert!(expected(&proxy.open(Path::new("a")).unwrap_err()), "{status:?} open");
+            assert!(expected(&proxy.next_frame(&mut [0.0; 2]).unwrap_err()), "{status:?} next_frame");
+            assert!(expected(&proxy.seek(Duration::ZERO).unwrap_err()), "{status:?} seek");
+        }
+    }
+
+    #[test]
+    fn a_plugin_effect_processes_resets_and_is_freed() {
+        let (fake, log) = Fake::new(AbiStatus::Ok);
+        let mut proxy = unsafe { DspProxy::new(fake.dsp(), None) };
+        assert_eq!(proxy.name(), "Fake");
+        let mut samples = [0.1f32, -0.2, 0.3, -0.4];
+        proxy.process(&mut samples, 2);
+        assert_eq!(samples, [0.2, -0.4, 0.6, -0.8]);
+        proxy.reset();
+        assert_eq!(calls(&log), ["process 4 2", "reset"]);
+        drop(proxy);
+        assert!(log.lock().unwrap().destroyed);
+    }
+
+    #[test]
+    fn a_plugin_effects_name_is_cut_to_fit_and_read_as_best_it_can_be() {
+        let (mut fake, _) = Fake::new(AbiStatus::Ok);
+        // Longer than the 64 bytes asked for, saying so, and not UTF-8.
+        fake.name = b"\xffEffect with a very long name, far longer than any menu would want";
+        let proxy = unsafe { DspProxy::new(fake.dsp(), None) };
+        assert!(proxy.name().starts_with("\u{fffd}Effect with"));
+        assert_eq!(proxy.name().chars().count(), 64);
+    }
+
+    #[test]
+    fn a_plugin_output_plays_and_is_freed() {
+        let (fake, log) = Fake::new(AbiStatus::Ok);
+        let mut proxy = unsafe { OutputProxy::new(fake.output(), None) };
+        proxy.configure(48_000, 2).unwrap();
+        proxy.write(&[0.0; 6]).unwrap();
+        assert_eq!(calls(&log), ["configure 48000 2", "write 6"]);
+        // What the trait leaves to sinks that can, this one can't.
+        assert_eq!((proxy.free_samples(), proxy.queued_samples(), proxy.underruns()), (None, 0, 0));
+        assert!(!proxy.set_volume(0.5));
+        proxy.flush();
+        proxy.finish();
+        drop(proxy);
+        assert!(log.lock().unwrap().destroyed);
+    }
+
+    #[test]
+    fn every_plugin_output_status_is_its_error() {
+        let cases: [(AbiStatus, IsError<OutputError>); 3] = [
+            (AbiStatus::DeviceUnavailable, |e| matches!(e, OutputError::DeviceUnavailable(_))),
+            (AbiStatus::StreamError, |e| matches!(e, OutputError::StreamError(_))),
+            (AbiStatus::CorruptStream, |e| matches!(e, OutputError::UnsupportedConfig { .. })),
+        ];
+        for (status, expected) in cases {
+            let (fake, _) = Fake::new(status);
+            let mut proxy = unsafe { OutputProxy::new(fake.output(), None) };
+            assert!(expected(&proxy.configure(44_100, 2).unwrap_err()), "{status:?} configure");
+            assert!(expected(&proxy.write(&[0.0]).unwrap_err()), "{status:?} write");
+        }
+    }
+}

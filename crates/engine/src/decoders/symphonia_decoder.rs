@@ -62,9 +62,12 @@ impl SymphoniaDecoder {
         Self::default()
     }
 
+    /// Decodes the next packet of the track into `pending`: `false` at the
+    /// end -- and with nothing open, which has nothing to play either.
     fn decode_next_packet(&mut self) -> Result<bool, DecodeError> {
-        let format = self.format.as_mut().expect("open() must be called first");
-        let decoder = self.decoder.as_mut().expect("open() must be called first");
+        let (Some(format), Some(decoder)) = (self.format.as_mut(), self.decoder.as_mut()) else {
+            return Ok(false);
+        };
 
         loop {
             let packet = match format.next_packet() {
@@ -188,7 +191,8 @@ impl Decoder for SymphoniaDecoder {
         // a seek can come out wrong (e.g. MP3's bit reservoir is empty), so
         // it's decoded only to warm the decoder up, then discarded.
         let landing = pos.saturating_sub(SEEK_PREROLL);
-        let time = Time::try_from_secs_f64(landing.as_secs_f64()).unwrap_or(Time::ZERO);
+        // A time too far for symphonia to hold is past any song's end.
+        let time = Time::try_from_secs_f64(landing.as_secs_f64()).ok_or(DecodeError::EndOfStream)?;
         let seeked = format
             .seek(
                 SeekMode::Accurate,
@@ -249,16 +253,33 @@ mod tests {
         let Some(path) = std::env::var_os("OPENBAR_TEST_TRACK") else {
             return;
         };
-        let path = std::path::PathBuf::from(path);
+        assert_seeks_are_sample_exact(std::path::Path::new(&path));
+    }
+
+    /// The same, on a WAV made here: every run, without a real track.
+    #[test]
+    fn seeks_in_a_wav_are_sample_exact() {
+        // 2 min 6 s of a tone whose pitch drifts, so no two moments match.
+        let rate = 8_000;
+        let bytes = crate::test_files::wav(rate, 2, rate * 126, |i, channel| {
+            let t = i as f32 / rate as f32;
+            (t * (300.0 + t) * std::f32::consts::TAU).sin() * if channel == 0 { 0.8 } else { 0.4 }
+        });
+        let path = crate::test_files::temp_file("decoder-seeks.wav", &bytes);
+        assert_seeks_are_sample_exact(&path);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn assert_seeks_are_sample_exact(path: &Path) {
         let mut straight = SymphoniaDecoder::new();
-        let info = straight.open(&path).unwrap();
+        let info = straight.open(path).unwrap();
         let channels = info.channels as usize;
         let rate = info.sample_rate as f64;
         let reference = decode_from(&mut straight, (rate * 125.0) as usize, channels);
 
         for secs in [30.0, 66.75, 120.0] {
             let mut seeked = SymphoniaDecoder::new();
-            seeked.open(&path).unwrap();
+            seeked.open(path).unwrap();
             seeked.seek(Duration::from_secs_f64(secs)).unwrap();
             let got = decode_from(&mut seeked, 4096, channels);
             let start = (secs * rate) as usize * channels;

@@ -139,6 +139,10 @@ impl Pipeline {
 
     /// In the sink when it can (heard at once), else on the samples.
     pub fn set_volume(&mut self, volume: f32) {
+        // Not a number: it stays as it was.
+        if volume.is_nan() {
+            return;
+        }
         self.volume = volume;
         if self.sink.set_volume(volume) {
             self.gain.set_volume(1.0);
@@ -381,6 +385,43 @@ mod tests {
         assert!(pipeline.queued_samples() > 0);
         pipeline.flush();
         assert_eq!(pipeline.queued_samples(), 0);
+    }
+
+    /// A sink that can't set the volume, so the pipeline scales instead.
+    struct ScaledSink(Arc<Mutex<Vec<f32>>>);
+
+    impl OutputSink for ScaledSink {
+        fn configure(&mut self, _: u32, _: u16) -> Result<(), OutputError> {
+            Ok(())
+        }
+        fn write(&mut self, samples: &[f32]) -> Result<(), OutputError> {
+            self.0.lock().unwrap().extend_from_slice(samples);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_volume_that_isnt_a_number_leaves_the_volume_as_it_was() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav");
+        // A sink that takes the volume isn't given one that isn't a number.
+        let sink = RecordingSink::default();
+        let volume = sink.volume.clone();
+        let mut pipeline = Pipeline::new(Box::new(sink));
+        pipeline.set_volume(0.5);
+        pipeline.set_volume(f32::NAN);
+        assert_eq!(*volume.lock().unwrap(), Some(0.5));
+
+        // One that can't: the samples are scaled by the last real volume,
+        // never turned into NaN.
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let mut pipeline = Pipeline::new(Box::new(ScaledSink(written.clone())));
+        pipeline.open_track(Box::new(crate::decoders::SymphoniaDecoder::new()), &fixture).unwrap();
+        pipeline.set_volume(0.5);
+        pipeline.set_volume(f32::NAN);
+        pipeline.process_chunk().unwrap();
+        let samples = written.lock().unwrap().clone();
+        assert!(!samples.is_empty() && samples.iter().all(|s| s.is_finite()));
+        assert!(samples.iter().any(|&s| s != 0.0));
     }
 
     /// An effect that does `op` to every sample, and counts its resets.

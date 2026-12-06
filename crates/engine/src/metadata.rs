@@ -576,6 +576,7 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_files::*;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -604,65 +605,6 @@ mod tests {
         assert_eq!((big.width, big.height), (600, 300));
         let small = scaled_cover(&png(200, 100), 600).unwrap();
         assert_eq!((small.width, small.height), (200, 100));
-    }
-
-    /// A minimal FLAC: "fLaC", STREAMINFO, then an empty (last)
-    /// VORBIS_COMMENT block. Tag reading/writing needs no audio frames.
-    fn minimal_flac() -> Vec<u8> {
-        flac_with_comments(&[])
-    }
-
-    /// `minimal_flac` with these Vorbis comments (`NAME=value` fields).
-    fn flac_with_comments(comments: &[&str]) -> Vec<u8> {
-        let mut bytes = b"fLaC".to_vec();
-        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
-        bytes.extend_from_slice(&[0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-        let packed: u64 = (44_100 << 44) | (1 << 41) | (15 << 36);
-        bytes.extend_from_slice(&packed.to_be_bytes());
-        bytes.extend_from_slice(&[0; 16]);
-        let vendor = b"test";
-        let mut block = Vec::new();
-        block.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
-        block.extend_from_slice(vendor);
-        block.extend_from_slice(&(comments.len() as u32).to_le_bytes());
-        for comment in comments {
-            block.extend_from_slice(&(comment.len() as u32).to_le_bytes());
-            block.extend_from_slice(comment.as_bytes());
-        }
-        let len = block.len() as u32;
-        bytes.extend_from_slice(&[0x84, (len >> 16) as u8, (len >> 8) as u8, len as u8]);
-        bytes.extend_from_slice(&block);
-        bytes
-    }
-
-    /// A minimal MP3 with an ID3v2.3 tag holding `frames` (id, body):
-    /// the tag, then a few silent MPEG-1 Layer III frames.
-    fn mp3_with_id3v23(frames: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let mut tag = Vec::new();
-        for (id, body) in frames {
-            tag.extend_from_slice(id.as_bytes());
-            tag.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            tag.extend_from_slice(&[0, 0]);
-            tag.extend_from_slice(body);
-        }
-        let size = tag.len() as u32;
-        let mut bytes = b"ID3\x03\x00\x00".to_vec();
-        bytes.extend_from_slice(&[(size >> 21) as u8 & 0x7f, (size >> 14) as u8 & 0x7f, (size >> 7) as u8 & 0x7f, size as u8 & 0x7f]);
-        bytes.extend_from_slice(&tag);
-        for _ in 0..8 {
-            // 128 kbps, 44.1 kHz, joint stereo: 417-byte frames.
-            bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
-            bytes.extend_from_slice(&[0; 413]);
-        }
-        bytes
-    }
-
-    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("openbar5000-{}-{}", name, std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
     }
 
     /// The real-world case behind "the lyrics should be in the metadata": a
@@ -837,5 +779,113 @@ mod tests {
         // The unreadable file falls back to its file name, in its own slot.
         assert_eq!(metadata[1].title, "b");
         assert_ne!(metadata[0].title, "b");
+    }
+
+    #[test]
+    fn every_format_has_its_label() {
+        let labels = [
+            (FileType::Aac, "AAC"),
+            (FileType::Aiff, "AIFF"),
+            (FileType::Ape, "APE"),
+            (FileType::Flac, "FLAC"),
+            (FileType::Mpeg, "MP3"),
+            (FileType::Mp4, "MP4"),
+            (FileType::Mpc, "MPC"),
+            (FileType::Opus, "Opus"),
+            (FileType::Vorbis, "Vorbis"),
+            (FileType::Speex, "Speex"),
+            (FileType::Wav, "WAV"),
+            (FileType::WavPack, "WavPack"),
+            (FileType::Custom("DSF"), "DSF"),
+        ];
+        for (file_type, label) in labels {
+            assert_eq!(format_label(file_type), label);
+        }
+    }
+
+    /// An album's covers are decoded once: every track embedding the same
+    /// picture shares one thumbnail.
+    #[test]
+    fn a_cover_is_read_thumbnailed_and_shared() {
+        let path = temp_file("covered.flac", &minimal_flac());
+        let edit = crate::TagEdit { fields: Vec::new(), pictures: vec![(crate::PictureKind::Front, Some(png(400, 200)))] };
+        crate::edit_tags(&path, &edit).unwrap();
+        let twin = path.with_file_name("twin.flac");
+        std::fs::copy(&path, &twin).unwrap();
+
+        let (first, second) = (load_metadata(&path), load_metadata(&twin));
+        let thumb = first.cover_thumbnail.expect("the cover");
+        assert_eq!((thumb.width, thumb.height), (COVER_THUMBNAIL_SIZE, COVER_THUMBNAIL_SIZE / 2));
+        assert!(Arc::ptr_eq(&thumb, &second.cover_thumbnail.unwrap()), "decoded twice");
+        // The panel's bigger one, from the same picture.
+        let big = load_cover_art(&path, 300).unwrap();
+        assert_eq!((big.width, big.height), (300, 150));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn library_tags_are_read_trimmed_and_fall_back_to_the_file_name() {
+        let path = temp_file(
+            "tagged.flac",
+            &flac_with_comments(&[
+                "TITLE= Night Drive ",
+                "ARTIST=Mira Vale",
+                "ALBUMARTIST=Various",
+                "ALBUM=Quiet Hours",
+                "TRACKNUMBER=4",
+                "DISCNUMBER=2",
+                "DATE=2019-11-15",
+                "GENRE=Ambient",
+            ]),
+        );
+        let tags = read_library_tags(&path);
+        assert_eq!(
+            (tags.title.as_str(), tags.artist.as_str(), tags.album_artist.as_str(), tags.album.as_str()),
+            ("Night Drive", "Mira Vale", "Various", "Quiet Hours")
+        );
+        assert_eq!((tags.track_number, tags.disc_number), (Some(4), Some(2)));
+        assert_eq!((tags.date.as_str(), tags.genre.as_str()), ("2019-11-15", "Ambient"));
+
+        // Tags without a title, and a file without tags: named by the file.
+        let untitled = temp_file("untitled.flac", &flac_with_comments(&["ARTIST=Someone"]));
+        assert_eq!(read_library_tags(&untitled).title, "untitled");
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav");
+        let bare = read_library_tags(&fixture);
+        assert_eq!(bare.title, "test_tone");
+        assert!(bare.duration.as_secs_f32() > 1.0, "the length is read even without tags");
+        for path in [path, untitled] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    /// FLAC without a comment block, MP3 without an ID3 tag, AIFF: each
+    /// gets a place for the lyrics made.
+    #[test]
+    fn lyrics_go_into_files_that_had_no_tags_yet() {
+        let mut bare_flac = minimal_flac();
+        // STREAMINFO made the last block, the comments cut off.
+        bare_flac[4] = 0x80;
+        bare_flac.truncate(4 + 4 + 34);
+        let mut bare_mp3 = mp3_with_id3v23(&[]);
+        bare_mp3.drain(..10);
+        for (name, bytes) in [("bare.flac", bare_flac), ("bare.mp3", bare_mp3), ("song.aif", minimal_aiff())] {
+            let path = temp_file(name, &bytes);
+            assert_eq!(read_lyrics(&path), None, "{name}");
+            write_lyrics(&path, "first line\nsecond line\n").unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(read_lyrics(&path).as_deref(), Some("first line\nsecond line"), "{name}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn lyrics_arent_written_where_they_cant_be() {
+        let ape = temp_file("song.ape", b"MAC \x96\x0f\0\0\0\0\0\0");
+        assert!(write_lyrics(&ape, "x").unwrap_err().contains("isn't supported yet"));
+        assert_eq!(read_lyrics(&ape), None);
+        let text = temp_file("notes.txt", b"just text");
+        assert!(write_lyrics(&text, "x").is_err());
+        for path in [ape, text] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
     }
 }

@@ -25,6 +25,9 @@ const MAX_CHUNKS_PER_REFILL: usize = 32;
 const LOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// The longest the playback thread sleeps while playing.
 const PLAYING_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The most samples `samples_played` counts: what [`publish_clock`] still
+/// reads as an `i64`. Only a seek to a time no song lasts gets near it.
+const MAX_SAMPLES_PLAYED: u64 = i64::MAX as u64;
 /// Playing out the end: the shortest wait between looks at whether the
 /// output is empty yet.
 const DRAIN_POLL_MIN: Duration = Duration::from_millis(5);
@@ -358,7 +361,11 @@ impl OutputChecks {
 /// to the next track when one ends.
 fn refill_output(state: &mut EngineState, command_rx: &Receiver<EngineCommand>, event_tx: &Sender<EngineEvent>) {
     for _ in 0..MAX_CHUNKS_PER_REFILL {
+        // Playing out the end (nothing followed the track that just
+        // finished): nothing more to decode -- going on would find the
+        // finished track again, and try what follows it once per chunk.
         if state.playback_state != PlaybackState::Playing
+            || state.draining.is_some()
             || !state.pipeline.has_room_for_chunk()
             || !command_rx.is_empty()
         {
@@ -366,7 +373,9 @@ fn refill_output(state: &mut EngineState, command_rx: &Receiver<EngineCommand>, 
         }
         match state.pipeline.process_chunk() {
             Ok(0) => on_track_finished(state, event_tx),
-            Ok(written) => state.samples_played += written as u64,
+            Ok(written) => {
+                state.samples_played = state.samples_played.saturating_add(written as u64).min(MAX_SAMPLES_PLAYED)
+            }
             Err(e) => {
                 let _ = event_tx.send(EngineEvent::Error(e.to_string()));
                 set_playback_state(state, PlaybackState::Stopped, event_tx);
@@ -443,8 +452,10 @@ fn handle_command(
             drop_queued_audio(state, false);
             match state.pipeline.seek(pos) {
                 Ok(()) => {
-                    state.samples_played =
-                        (pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64) as u64;
+                    // (A float past u64's range becomes u64::MAX.)
+                    state.samples_played = ((pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64)
+                        as u64)
+                        .min(MAX_SAMPLES_PLAYED);
                 }
                 // Past the end of the stream -- its length was only
                 // estimated (from an MP3's bitrate, say), or a remote control
@@ -492,6 +503,9 @@ fn handle_command(
                 report(event_tx, e);
             }
         }
+        // Not a number: no volume at all, so it stays as it was (`clamp`
+        // keeps a NaN, which would make every sample one).
+        EngineCommand::SetVolume(volume) if volume.is_nan() => {}
         EngineCommand::SetVolume(volume) => {
             state.volume = volume.clamp(0.0, 1.0);
             state.pipeline.set_volume(state.volume);
@@ -864,7 +878,8 @@ fn send_playlist_update(state: &EngineState, event_tx: &Sender<EngineEvent>) {
 /// [`report`].
 fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) -> Result<(), String> {
     let Some(track) = state.playlist.tracks().get(index).cloned() else {
-        return Err(format!("There's no track {} in the playlist", index + 1));
+        // (Counted from 1, in a type usize::MAX + 1 fits.)
+        return Err(format!("There's no track {} in the playlist", index as u128 + 1));
     };
 
     let mut opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
@@ -1108,7 +1123,9 @@ fn mode_next_index(state: &mut EngineState, from: Option<usize>) -> Option<usize
         PlaybackMode::RepeatAll => {
             let len = state.playlist.len();
             let next = from.map(|i| i + 1).unwrap_or(0);
-            (len > 0).then_some(next % len)
+            // (`then`, not `then_some`: `next % len` mustn't be worked out
+            // when there's nothing to divide by.)
+            (len > 0).then(|| next % len)
         }
     }
 }

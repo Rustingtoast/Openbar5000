@@ -67,3 +67,35 @@ impl fmt::Display for OutputError {
 }
 
 impl std::error::Error for OutputError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_says_what_went_wrong() {
+        let decode = [
+            (DecodeError::UnsupportedFormat, "unsupported audio format"),
+            (DecodeError::IoError("no such file".into()), "io error: no such file"),
+            (DecodeError::CorruptStream("bad header".into()), "corrupt stream: bad header"),
+            (DecodeError::EndOfStream, "end of stream"),
+            (DecodeError::SeekUnsupported, "seeking is not supported by this decoder"),
+        ];
+        for (error, says) in decode {
+            assert_eq!(error.to_string(), says);
+            let _: &dyn std::error::Error = &error;
+        }
+        let output = [
+            (OutputError::DeviceUnavailable("unplugged".into()), "output device unavailable: unplugged"),
+            (
+                OutputError::UnsupportedConfig { sample_rate: 384_000, channels: 9 },
+                "unsupported output config: 384000Hz x9ch",
+            ),
+            (OutputError::StreamError("lost".into()), "output stream error: lost"),
+        ];
+        for (error, says) in output {
+            assert_eq!(error.to_string(), says);
+            let _: &dyn std::error::Error = &error;
+        }
+    }
+}

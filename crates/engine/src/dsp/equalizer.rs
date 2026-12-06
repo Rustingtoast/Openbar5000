@@ -191,6 +191,37 @@ mod tests {
 
     const RATE: u32 = 44_100;
 
+    #[test]
+    fn it_works_only_when_on_and_not_flat() {
+        let mut settings = EqualizerSettings::default();
+        assert!(!settings.is_active());
+        settings.gains_db[3] = 4;
+        assert!(!settings.is_active(), "off");
+        settings.enabled = true;
+        assert!(settings.is_active());
+        settings.gains_db = [0; EQ_BAND_COUNT];
+        assert!(!settings.is_active(), "flat");
+        assert_eq!(EqualizerDsp::default().name(), "Equalizer");
+    }
+
+    #[test]
+    fn more_channels_than_it_was_set_up_for_pass_through_the_extra_ones() {
+        let mut eq = EqualizerDsp::new();
+        let mut settings = EqualizerSettings { enabled: true, ..Default::default() };
+        settings.gains_db[5] = 12;
+        eq.set_format(RATE, 2);
+        eq.set_settings(settings);
+        // Four channels where it was set up for two: the last two are left
+        // as they are, the first two filtered.
+        let mut samples: Vec<f32> = (0..4_000).map(|i| ((i / 4) as f32 * 0.05).sin() * 0.1).collect();
+        let before = samples.clone();
+        eq.process(&mut samples, 4);
+        for (frame, original) in samples.chunks(4).zip(before.chunks(4)) {
+            assert_eq!(&frame[2..], &original[2..]);
+        }
+        assert!(samples.chunks(4).zip(before.chunks(4)).any(|(a, b)| a[0] != b[0]));
+    }
+
     /// RMS level, in dB, of a stereo sine at `frequency` after the EQ (the
     /// first half second skipped while the filters settle).
     fn level_after(eq: &mut EqualizerDsp, frequency: f64) -> f64 {
