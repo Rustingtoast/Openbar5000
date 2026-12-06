@@ -1733,6 +1733,20 @@ impl WinitWindowAdapter {
             let recreating_window = matches!(visibility, WindowVisibility::Shown);
 
             let Some(winit_window) = self.winit_window() else {
+                // Openbar5000 patch: the window takes the size it's made at (see `ensure_window`)
+                // now, not once it's made, so that the application sees it from here on: to
+                // place the window before it's made (`set_position`), knowing how big it is.
+                let fullscreen = match &*self.winit_window_or_none.borrow() {
+                    WinitWindowOrNone::None(attributes) => attributes.borrow().fullscreen.is_some(),
+                    WinitWindowOrNone::HasWindow { .. } => false,
+                };
+                if !platform_dictates_window_size()
+                    && !self.has_explicit_size.get()
+                    && !fullscreen
+                    && let Some(preferred_size) = self.preferred_size()
+                {
+                    self.resize_window(preferred_size.into())?;
+                }
                 // Can't really show it on the screen, safe it in the attributes and try again later
                 // by registering it for activation when we can.
                 self.winit_window_or_none.borrow().set_visible(true);

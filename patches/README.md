@@ -135,13 +135,29 @@ size.
 maximized on the second screen reopens maximized there, every time out of
 four tries; before, never. Un-maximizing is still followed and saved.
 
+**What (9):** `winitwindowadapter.rs`, `set_visibility`: a window shown
+before it's made (made later, from the event loop) takes the size it will
+be made at -- its preferred size, as `ensure_window` gives it -- right
+away.
+
+**Why:** until it's made, upstream's window keeps its minimum size, so the
+application can't place it by its real size before it appears. Openbar5000
+opens its other windows centred over the main one (`app::platform::
+show_in_front`); placed by the minimum size, they were off centre, and with
+no place given the window manager put them on the main screen, whichever
+one the player was on.
+
+**Effect** (Linux Mint, X11, two screens, the player on the second):
+Documentation, Preferences, Statistics and About open centred over the
+player, on its screen; before, at the top left of the main screen.
+
 **Updating Slint:** if a newer `i-slint-backend-winit` still has the old
 `request_throttled_redraw`, still compares the icon's cache keys, is still
 on a winit without window icons on Wayland, still makes every window at
 start-up, still has no clipboard in a Flatpak on Wayland, still sizes a
 window before its menu bar goes in, still ends the event loop when a
-frame fails, or still loses a maximize asked for before the window is
-mapped on X11, copy the new release here and re-apply what's still needed. If
+frame fails, still loses a maximize asked for before the window is
+mapped on X11, or still keeps a window's minimum size until it's made, copy the new release here and re-apply what's still needed. If
 none is, delete this folder and the `[patch.crates-io]` entry. Either way,
 keep the version in step with `slint`'s.
 

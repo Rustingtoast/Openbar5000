@@ -38,15 +38,98 @@ pub fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
     }
 }
 
+/// A rectangle on the desktop, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frame {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Where the app's main window is (the skin's, when one shows), and the
+/// screen it's on: what the other windows open over.
+pub type MainFrame = Box<dyn Fn() -> Option<(Frame, Option<Frame>)>>;
+
+thread_local! {
+    static OPEN_OVER: std::cell::RefCell<Option<MainFrame>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Says where the main window is, for [`show_in_front`] to open the other
+/// windows over it: on its screen, not wherever the system puts a new
+/// window (its main screen, with two).
+pub fn open_windows_over(main: MainFrame) {
+    OPEN_OVER.with(|over| *over.borrow_mut() = Some(main));
+}
+
+/// Where `window` is, and its screen, when winit can say which: the
+/// window's position (its frame's top left) and the size of what's in it,
+/// from Slint, which knows them for any window it shows.
+pub fn frame_of(window: &slint::Window) -> Option<(Frame, Option<Frame>)> {
+    use slint::winit_030::WinitWindowAccessor;
+    if !window.is_visible() {
+        return None;
+    }
+    let (position, size) = (window.position(), window.size());
+    let frame = Frame { x: position.x, y: position.y, width: size.width as i32, height: size.height as i32 };
+    let screen = window
+        .with_winit_window(|winit| {
+            winit.current_monitor().map(|monitor| {
+                let (position, size) = (monitor.position(), monitor.size());
+                Frame { x: position.x, y: position.y, width: size.width as i32, height: size.height as i32 }
+            })
+        })
+        .flatten();
+    Some((frame, screen))
+}
+
+/// Where a window `size` big opens over `main`: centred on it, and moved
+/// into `screen` (the main window's) as far as it fits, its top left
+/// corner kept on it whatever happens.
+pub fn centered_over(main: Frame, screen: Option<Frame>, (width, height): (i32, i32)) -> (i32, i32) {
+    let mut x = main.x + (main.width - width) / 2;
+    let mut y = main.y + (main.height - height) / 2;
+    if let Some(screen) = screen {
+        x = x.min(screen.x + screen.width - width).max(screen.x);
+        y = y.min(screen.y + screen.height - height).max(screen.y);
+    }
+    (x, y)
+}
+
+/// Puts `window` centred over the main window (see [`open_windows_over`]).
+fn place_over_main(window: &slint::Window) {
+    let over = OPEN_OVER.with(|over| over.borrow().as_ref().and_then(|main| main()));
+    if let Some((main, screen)) = over {
+        let size = window.size();
+        if size.width > 0 && size.height > 0 {
+            let (x, y) = centered_over(main, screen, (size.width as i32, size.height as i32));
+            window.set_position(slint::PhysicalPosition::new(x, y));
+        }
+    }
+}
+
 /// Shows `window`, and -- if it was showing already, behind others --
-/// brings it to the front with the keyboard focus. Wayland compositors
-/// don't let a program raise its own window; a window shown anew does get
-/// the focus there, so it's hidden and shown again (keeping what's in it).
+/// brings it to the front with the keyboard focus. A window shown anew
+/// opens over the main window (see [`open_windows_over`]). Wayland
+/// compositors don't let a program raise its own window, or place it; a
+/// window shown anew does get the focus there, so it's hidden and shown
+/// again (keeping what's in it).
 pub fn show_in_front(window: &slint::Window) {
     use slint::winit_030::WinitWindowAccessor;
     if !window.is_visible() {
+        // A window shown for the first time is made a moment after `show`,
+        // at the size it takes then: placed after it, it's made in its
+        // place. One made before (shown, then closed) is mapped by `show`
+        // itself, so it's placed first, at the size it already has.
+        let made = window.with_winit_window(|_| ()).is_some();
+        if made {
+            place_over_main(window);
+        }
         if let Err(e) = window.show() {
             tracing::warn!("couldn't show a window: {e}");
+        }
+        if !made {
+            place_over_main(window);
         }
         return;
     }
@@ -152,4 +235,30 @@ fn reveal(path: &Path) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(path);
     Command::new("xdg-open").arg(dir).spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(x: i32, y: i32, width: i32, height: i32) -> Frame {
+        Frame { x, y, width, height }
+    }
+
+    #[test]
+    fn a_window_opens_centred_over_the_main_one_on_its_screen() {
+        // The main window on a second, portrait screen right of the first.
+        let screen = frame(2560, 0, 1080, 1920);
+        let main = frame(2590, 172, 1000, 700);
+        assert_eq!(centered_over(main, Some(screen), (920, 680)), (2630, 182));
+        // Bigger than the main window: still centred, still on its screen.
+        assert_eq!(centered_over(main, Some(screen), (1060, 900)), (2560, 72));
+        // Wider than the screen: its left edge on it.
+        assert_eq!(centered_over(main, Some(screen), (1400, 700)), (2560, 172));
+        // Near the screen's bottom: pushed up onto it.
+        let low = frame(2600, 1700, 600, 200);
+        assert_eq!(centered_over(low, Some(screen), (800, 600)), (2560, 1320));
+        // No screen known: centred, whatever it covers.
+        assert_eq!(centered_over(main, None, (920, 680)), (2630, 182));
+    }
 }

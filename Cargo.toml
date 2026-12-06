@@ -111,13 +111,14 @@ opt-level = 3
 [profile.dev.package.symphonia-metadata]
 opt-level = 3
 
-# Slint's winit backend with eight changes (see `patches/README.md`): on X11
+# Slint's winit backend with nine changes (see `patches/README.md`): on X11
 # it drew every frame twice; a window icon loaded at run time never showed;
 # on Wayland no window icon showed at all; every window, shown or not, was
 # made at start-up; in a Flatpak on Wayland there was no clipboard; on
 # Windows a window given its size came out short by its menu bar; a
 # frame that failed, as after a GPU driver reset, ended the app; and on X11
-# a window reopened maximized came out at its normal size. And Slint's
+# a window reopened maximized came out at its normal size; and a window
+# not made yet didn't know its size, to be placed by. And Slint's
 # Skia renderer with one: once the GPU device was lost, it crashed. And
 # Slint's core with two: it asked the GPU for a feature wgpu warns about,
 # and a sub-menu with no room on the right was drawn over its parent menu.

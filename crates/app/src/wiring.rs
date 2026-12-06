@@ -735,6 +735,16 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         )
     };
     let skins = wire_skins(window, &settings_window, &settings, &store, &ui_extensions, &notice);
+    // Every other window opens over the one showing: on its screen.
+    {
+        let (main, skins) = (window.as_weak(), Rc::downgrade(&skins));
+        crate::platform::open_windows_over(Box::new(move || {
+            if let Some(skin) = skins.upgrade().and_then(|skins| skins.window()).and_then(|skin| skin.upgrade()) {
+                return crate::platform::frame_of(skin.window());
+            }
+            main.upgrade().and_then(|main| crate::platform::frame_of(main.window()))
+        }));
+    }
 
     playlist_view_state.borrow_mut().grouping = settings.borrow().playlist_grouping;
     playlist_view_state.borrow_mut().list_view = settings.borrow().playlist_list_view;
