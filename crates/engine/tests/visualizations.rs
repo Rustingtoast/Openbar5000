@@ -116,8 +116,9 @@ fn spectrum_updates_at_its_configured_rate_and_the_clock_runs_smoothly() {
     let distinct = positions.windows(2).filter(|w| w[1] > w[0]).count();
     assert!(
         distinct * 10 >= positions.len() * 8,
-        "the clock moved on only {distinct} of {} reads",
-        positions.len()
+        "the clock moved on only {distinct} of {} reads (ms: {:?})",
+        positions.len(),
+        positions.iter().map(Duration::as_millis).collect::<Vec<_>>()
     );
     let advanced = *positions.last().unwrap() - positions[0];
     assert!(
