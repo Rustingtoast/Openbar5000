@@ -1234,10 +1234,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             }
         });
     }
-    // Backs the frame rates off while the system is at its limit (a game
-    // running): see `load_guard`.
-    let load_guard = Rc::new(crate::load_guard::LoadGuard::new(crate::resources::start()));
-    load_guard.set_enabled(settings.borrow().dynamic_performance);
+    // Holds the frame rates down while starting and while the system is at
+    // its limit (a game running): see `load_guard`.
+    let load_guard = Rc::new(crate::load_guard::LoadGuard::new(crate::resources::start(), std::time::Instant::now()));
+    load_guard.set_enabled(settings.borrow().dynamic_performance, std::time::Instant::now());
     settings_window.set_dynamic_performance(settings.borrow().dynamic_performance);
     // The frame rates: a preset, or set by hand under Advanced (Custom).
     let apply_rates = {
@@ -1254,11 +1254,16 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             if let Some(settings_window) = settings_window_weak.upgrade() {
                 show_performance(&settings_window, &settings);
                 settings_window.set_performance_note(
-                    load_guard
-                        .limit()
-                        .map(|fps| format!("The system is busy, so drawing is held at {fps} fps for now."))
-                        .unwrap_or_default()
-                        .into(),
+                    match load_guard.hold() {
+                        Some((fps, crate::load_guard::Cause::Starting)) => format!(
+                            "Drawing at {fps} fps while starting up, until the computer shows it has room to spare."
+                        ),
+                        Some((fps, crate::load_guard::Cause::Busy)) => {
+                            format!("The system is busy, so drawing is held at {fps} fps for now.")
+                        }
+                        None => String::new(),
+                    }
+                    .into(),
                 );
             }
         })
@@ -1272,7 +1277,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         settings_window.on_dynamic_performance_toggled(move |on| {
             settings.borrow_mut().dynamic_performance = on;
             settings.borrow().save(&store);
-            load_guard.set_enabled(on);
+            load_guard.set_enabled(on, std::time::Instant::now());
             // The note about a limit goes too, if one was in force.
             apply_rates();
         });

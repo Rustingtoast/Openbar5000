@@ -40,7 +40,8 @@ pub struct Settings {
     /// Holiday logos (issue #23); Pride Month shows regardless.
     pub holiday_logos: bool,
     /// Dynamic performance adjustment (Preferences > Visualizations; on by
-    /// default): the frame rates back off while the system is at its limit
+    /// default): the frame rates start held at 30 fps, rise once the system
+    /// shows it has room to spare, and back off while it's at its limit
     /// (see `load_guard`).
     pub dynamic_performance: bool,
     /// The waveform and spectrum (Preferences > Visualizations; on by

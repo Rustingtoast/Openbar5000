@@ -14,9 +14,16 @@ These are in **Preferences › Visualizations**.
 
 ## Dynamic performance adjustment
 
-On by default. While a game or another demanding program keeps your computer busy (the GPU or CPU near its limit, or memory running short), Openbar5000 draws at 30 or 15 fps for a while instead of competing with it, and comes back up once things calm down. A note in Preferences says when it's holding back.
+On by default. Openbar5000 then draws only as fast as your computer can easily spare, so it never competes with a game or another demanding program:
 
-Turn it off to keep the frame rates you chose, whatever else is running.
+- **It starts gently.** For the first moments after it opens, the waveform, spectrum and vinyl draw at 30 fps at most. Once the computer has had plenty of room to spare for about twenty seconds, they go up to the frame rates you chose.
+- **It backs off quickly.** When the graphics card or the processor stays near its limit, or memory runs short, it drops to 30 fps within a few seconds, and to 15 fps if that isn't enough.
+- **It comes back slowly.** It goes back up one step at a time, and only after things have stayed calm for a while. If a step up is undone straight away (say a game is still running), it waits longer before trying again, up to five minutes.
+- **It doesn't flicker.** A load that's busy but not at its limit holds the frame rate where it is, so it doesn't keep going up and down.
+
+A note in Preferences says when it's holding back, and why. A short flicker of activity never counts: it looks at the last few seconds, not a single moment.
+
+Turn it off to keep the frame rates you chose from the start, whatever else is running. Turning it back on starts over gently, as when the app opens.
 
 ## Show the waveform and spectrum
 
