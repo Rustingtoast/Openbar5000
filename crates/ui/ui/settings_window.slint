@@ -1,5 +1,7 @@
 import { Button, CheckBox, ComboBox, GroupBox, LineEdit, Palette, ScrollView, SpinBox, TabWidget } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+// A plugin's log, in the built-in code font (see docs_window.slint).
+import "assets/fonts/DejaVuSansMono.ttf";
 import { EqualizerSettingsPage } from "equalizer_settings.slint";
 import { LyricsView, LyricLine, LyricsLooks } from "lyrics_view.slint";
 
@@ -458,7 +460,7 @@ component PluginCard inherits Rectangle {
         }
         if root.plugin.log != "": Text {
             text: root.plugin.log;
-            font-family: "monospace";
+            font-family: "DejaVu Sans Mono";
             font-size: 10px;
             color: Theme.text-muted;
             wrap: word-wrap;

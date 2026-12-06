@@ -1,8 +1,9 @@
 //! Lyrics model for the Lyrics panel: synced (LRC-style, one timestamp per
-//! line) or plain text. Nothing *finds* lyrics yet -- a source (embedded
-//! tags, a `.lrc` file next to the track, an online service) only has to
-//! produce a [`Lyrics`] and hand it to the panel; display, highlighting
-//! and scrolling with playback already work from that.
+//! line) or plain text. They come from the song's own tags
+//! (`engine::read_lyrics`, written back by the lyrics editor); another
+//! source (a `.lrc` file next to the track, an online service) would only
+//! have to produce a [`Lyrics`] and hand it to the panel: display,
+//! highlighting and scrolling with playback work from that.
 
 use std::time::Duration;
 

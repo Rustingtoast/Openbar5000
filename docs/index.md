@@ -12,6 +12,7 @@ This guide is also built into the app: **Help › Documentation**.
 
 ## Contents
 
+- [New to music players?](basics.md): files, tags, playlists and the queue, explained from the start.
 - [Getting started](getting-started.md): install, add your music, play.
 - [Playlists and the library](playlists-and-library.md): playlists, grouping, sorting, the media library.
 - [Layout and panels](layout-and-panels.md): move, split and swap the panels, or change the whole window with a skin.
@@ -24,6 +25,7 @@ This guide is also built into the app: **Help › Documentation**.
 
 ## For developers
 
+- [Working on Openbar5000](developers.md) `DEV`: build it, how the code is laid out and fits together, and how to change it.
 - [Writing plugins](plugins.md) `DEV`: Lua scripts, theme packs and audio effects, with a full reference of the script API.
 - [Making skins](skins.md) `DEV`: replace the whole window with one you design, with the skin API.
 - [Testing and the MCP server](testing.md) `DEV`: the tests, the remote control, and letting an AI agent drive the app.

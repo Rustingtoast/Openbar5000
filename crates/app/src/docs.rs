@@ -15,6 +15,7 @@ pub const ONLINE: &str = "https://rustingtoast.github.io/Openbar5000/";
 /// The pages, in order: (file, its Markdown).
 const SOURCES: &[(&str, &str)] = &[
     ("index.md", include_str!("../../../docs/index.md")),
+    ("basics.md", include_str!("../../../docs/basics.md")),
     ("getting-started.md", include_str!("../../../docs/getting-started.md")),
     ("playlists-and-library.md", include_str!("../../../docs/playlists-and-library.md")),
     ("layout-and-panels.md", include_str!("../../../docs/layout-and-panels.md")),
@@ -27,6 +28,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("plugins.md", include_str!("../../../docs/plugins.md")),
     ("skins.md", include_str!("../../../docs/skins.md")),
     ("testing.md", include_str!("../../../docs/testing.md")),
+    ("developers.md", include_str!("../../../docs/developers.md")),
 ];
 
 /// The pictures the pages show: (path as the Markdown gives it, the file).
@@ -490,7 +492,7 @@ mod tests {
         let pages = pages();
         let plugins = pages.iter().find(|p| p.file == "plugins.md").unwrap();
         assert_eq!(plugins.tag, "DEV");
-        let for_developers = ["plugins.md", "skins.md", "testing.md"];
+        let for_developers = ["plugins.md", "skins.md", "testing.md", "developers.md"];
         assert!(pages.iter().filter(|p| !for_developers.contains(&p.file)).all(|p| p.tag.is_empty()));
         assert!(pages.iter().filter(|p| for_developers.contains(&p.file)).all(|p| p.tag == "DEV"));
         assert_eq!(front_matter("no front matter"), Vec::new());

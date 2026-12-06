@@ -4,6 +4,8 @@ title: Getting started
 
 # Getting started
 
+New to music players altogether? [New to music players?](basics.md) explains the ideas first.
+
 ## Install
 
 Download the installer for your system from the [latest release](https://github.com/Rustingtoast/Openbar5000/releases/latest).
