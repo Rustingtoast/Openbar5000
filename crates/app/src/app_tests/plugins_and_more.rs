@@ -157,6 +157,88 @@ fn the_library_plays_into_its_own_playlist() {
 }
 
 #[test]
+fn library_folders_are_added_browsed_and_removed() {
+    let app = App::new();
+    app.past_overlays();
+    let music = app.dir.join("library");
+    silence(&music.join("Artist/Album/one.wav"), 30);
+    silence(&music.join("Artist/Album/two.wav"), 30);
+    silence(&music.join("Other/Single/three.wav"), 30);
+    let library = &app.handles.media_library;
+    let rows = |app: &App| app.window.get_library_rows().iter().collect::<Vec<_>>();
+    assert!(!app.window.get_library_has_folders());
+
+    // Added (as the dialog's choice would be): kept, scanned, and its songs
+    // into the playlist so there's something to play.
+    library.add_folder_path(music.clone());
+    assert_eq!(app.saved().library_folders, std::slice::from_ref(&music));
+    assert!(app.window.get_library_has_folders());
+    app.wait_for("the library scanned", |app| app.window.get_library_rows().row_count() > 0);
+    app.wait_for("its songs in the playlist", |app| app.playlist_len() == 3);
+    // Added again: once.
+    library.add_folder_path(music.clone());
+    assert_eq!(app.saved().library_folders.len(), 1);
+
+    // Browsed: every grouping, opened and closed, searched.
+    for grouping in 0..app.window.get_library_groupings().row_count() as i32 {
+        app.window.invoke_library_grouping_changed(grouping);
+        assert!(!rows(&app).is_empty(), "grouping {grouping}");
+    }
+    app.window.invoke_library_grouping_changed(99);
+    app.window.invoke_library_grouping_changed(0);
+    let groups = rows(&app).iter().filter(|r| r.is_group).count();
+    // Groups in groups: opened until none is left closed.
+    for _ in 0..20 {
+        let Some(closed) = rows(&app).iter().position(|r| r.is_group && !r.expanded) else { break };
+        app.window.invoke_library_row_toggled(closed as i32);
+    }
+    assert_eq!(rows(&app).iter().filter(|r| !r.is_group).count(), 3, "every song shown");
+    app.window.invoke_library_row_clicked(0);
+    app.window.invoke_library_row_clicked(-1);
+    app.window.invoke_library_row_clicked(999);
+    app.window.invoke_library_collapse_all_clicked();
+    assert_eq!(rows(&app).iter().filter(|r| r.is_group).count(), groups);
+    assert!(rows(&app).iter().all(|r| r.is_group));
+    app.window.invoke_library_search_edited("three".into());
+    app.wait_for("the search", |app| app.window.get_library_rows().iter().any(|r| r.text.contains("three")));
+    assert!(rows(&app).iter().all(|r| r.is_group || r.text.contains("three")), "{:?}", rows(&app).iter().map(|r| r.text.to_string()).collect::<Vec<_>>());
+    app.window.invoke_library_search_edited("".into());
+
+    // A song from it added to the playlist: just that one; a group: all of
+    // it. Rows that aren't there: nothing.
+    let before = app.playlist_len();
+    let track = loop {
+        if let Some(track) = rows(&app).iter().position(|r| !r.is_group) {
+            break track;
+        }
+        app.window.invoke_library_row_toggled(rows(&app).iter().position(|r| r.is_group && !r.expanded).unwrap() as i32);
+    };
+    app.window.invoke_library_row_add_clicked(track as i32);
+    app.wait_for("the song added", |app| app.playlist_len() == before + 1);
+    app.window.invoke_library_row_add_clicked(0);
+    app.wait_for("the group added", |app| app.playlist_len() > before + 1);
+    app.window.invoke_library_row_add_clicked(999);
+    app.window.invoke_library_row_activated(999);
+
+    // Rescanned, from either window; its folders shown in Preferences.
+    app.window.invoke_library_rescan_clicked();
+    app.handles.settings_window.invoke_library_rescan_clicked();
+    app.window.invoke_library_folders_clicked();
+    assert!(app.handles.settings_window.window().is_visible());
+    assert_eq!(app.handles.settings_window.get_library_folders().row_count(), 1);
+    app.tick(300);
+
+    // Removed: gone from the library (not a folder that isn't one).
+    app.handles.settings_window.invoke_library_remove_folder_clicked(5);
+    app.handles.settings_window.invoke_library_remove_folder_clicked(-1);
+    assert_eq!(app.saved().library_folders.len(), 1);
+    app.handles.settings_window.invoke_library_remove_folder_clicked(0);
+    assert!(app.saved().library_folders.is_empty());
+    assert!(!app.window.get_library_has_folders());
+    app.wait_for("the library emptied", |app| app.window.get_library_rows().row_count() == 0);
+}
+
+#[test]
 fn a_music_folder_added_comes_into_the_playlist_once() {
     let app = App::new();
     app.past_overlays();

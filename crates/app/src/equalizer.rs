@@ -510,7 +510,12 @@ impl Equalizer {
         else {
             return;
         };
-        let result = std::fs::read_to_string(&path)
+        self.load_preset_file(&path);
+    }
+
+    /// The preset at `path` (a foobar2000 `.feq`), loaded.
+    pub(crate) fn load_preset_file(&self, path: &std::path::Path) {
+        let result = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|text| parse_feq(&text));
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -525,7 +530,7 @@ impl Equalizer {
     }
 
     fn save_preset(&self) {
-        let Some(mut path) = crate::platform::file_dialog_over(self.window.window())
+        let Some(path) = crate::platform::file_dialog_over(self.window.window())
             .set_title("Save equalizer preset")
             .add_filter("Equalizer preset", &["feq"])
             .set_file_name("Preset.feq")
@@ -533,6 +538,12 @@ impl Equalizer {
         else {
             return;
         };
+        self.save_preset_file(path);
+    }
+
+    /// The gains, saved as a preset at `path` (`.feq` added if it has no
+    /// extension).
+    pub(crate) fn save_preset_file(&self, mut path: std::path::PathBuf) {
         if path.extension().is_none() {
             path.set_extension("feq");
         }

@@ -306,3 +306,37 @@ fn the_classic_window_never_shows_beside_a_skin() {
     assert!(app.window.window().is_maximized());
     assert_eq!(app.saved().skin, "");
 }
+
+#[test]
+fn a_skin_gets_the_playlist_and_its_menu_opens_the_classic_windows_own() {
+    let app = App::prepared(|dir, store| {
+        skin_plugin(dir, TINY);
+        choose_before_start(store, "tiny/Tiny");
+    });
+    app.past_overlays();
+    app.songs(&["a.wav", "b.wav"]);
+    app.tick(300);
+    let skin = app.skin().expect("the skin showing");
+    let Value::Model(rows) = player(&skin, "playlist") else { panic!("not a list") };
+    assert!(rows.row_count() >= 2, "the songs, headers and all");
+    let Value::Model(playlists) = player(&skin, "playlists") else { panic!("not a list") };
+    assert!(playlists.row_count() >= 1);
+    // Menu items that open a window (the file dialogs and Exit aside).
+    for item in ["playlists", "preferences", "equalizer", "statistics", "plugins", "docs", "about"] {
+        skin.invoke("menu", &[Value::String(item.into())]).unwrap();
+        app.tick(20);
+    }
+    assert!(app.handles.settings_window.window().is_visible());
+    assert!(app.handles.docs_window.window().is_visible());
+    // Nonsense: nothing, and the skin still showing.
+    skin.invoke("menu", &[Value::String("no-such-item".into())]).unwrap();
+    skin.invoke("menu", &[Value::Number(3.0)]).unwrap();
+    skin.invoke("plugin-menu-chosen", &[Value::Number(99.0)]).unwrap();
+    app.tick(20);
+    assert!(app.skin().is_some());
+    // A skin past the list's end: none, so the classic window.
+    skin.invoke("skin-chosen", &[Value::Number(42.0)]).unwrap();
+    drop(skin);
+    app.tick(20);
+    assert!(app.classic_showing());
+}

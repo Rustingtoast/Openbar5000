@@ -248,10 +248,15 @@ impl WindowPlacement {
 
     /// Before the window is made: where it was, if that still fits.
     fn restore(&self, event_loop: &ActiveEventLoop) {
+        self.restore_on(&screens(event_loop));
+    }
+
+    /// [`Self::restore`], with these `screens` connected.
+    fn restore_on(&self, screens: &[Screen]) {
         let Some(saved) = self.saved.take() else {
             return;
         };
-        if !saved.fits(&screens(event_loop)) {
+        if !saved.fits(screens) {
             tracing::info!("the screens changed since the window was closed: opening it in its default place");
             return;
         }
@@ -425,5 +430,112 @@ mod tests {
         assert_eq!(WindowPlacement::load(&store).saved.get(), placement.current.get());
         store.set_settings(&[(SETTING, "not json".to_string())]);
         assert!(WindowPlacement::load(&store).saved.get().is_none());
+    }
+
+    #[test]
+    fn nonsense_saved_is_never_restored() {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let saved = |placement: Placement| {
+            store.set_settings(&[(SETTING, serde_json::to_string(&placement).unwrap())]);
+            WindowPlacement::load(&store).saved.get()
+        };
+        let good = placed(rect(10, 20, 900, 650), 1.0);
+        assert_eq!(saved(good), Some(good));
+        assert_eq!(saved(Placement { width: 0.0, ..good }), None);
+        assert_eq!(saved(Placement { height: -5.0, ..good }), None);
+        assert_eq!(saved(Placement { scale: 0.0, ..good }), None);
+        // Not a number at all: JSON has none, so it can't even be read.
+        for json in [r#"{"frame":null,"scale":1.0,"width":"wide","height":600.0,"maximized":false}"#, "", "null", "[]"] {
+            store.set_settings(&[(SETTING, json.to_string())]);
+            assert_eq!(WindowPlacement::load(&store).saved.get(), None, "{json}");
+        }
+    }
+
+    /// The app's window on the test backend, placed by a [`WindowPlacement`]
+    /// that has `saved` saved.
+    fn restored(saved: Option<Placement>, screens: &[Screen]) -> (crate::app_tests::App, Rc<WindowPlacement>) {
+        let app = crate::app_tests::App::new();
+        if let Some(saved) = saved {
+            app.store.set_settings(&[(SETTING, serde_json::to_string(&saved).unwrap())]);
+        }
+        let placement = WindowPlacement::load(&app.store);
+        placement.attach(&app.window);
+        placement.restore_on(screens);
+        (app, placement)
+    }
+
+    #[test]
+    fn a_window_is_put_back_where_it_was_closed() {
+        let screens = [screen(0, 0, 2560, 1440, 1.0), screen(2560, 0, 1080, 1920, 1.0)];
+        let saved = Placement { width: 1000.0, height: 700.0, ..placed(rect(2590, 172, 1002, 740), 1.0) };
+        let (app, placement) = restored(Some(saved), &screens);
+        let size = app.window.window().size().to_logical(app.window.window().scale_factor());
+        // (Its position is set too; the test backend keeps none to check.)
+        assert_eq!((size.width, size.height), (1000.0, 700.0));
+        assert!(!app.window.window().is_maximized());
+        // What's saved on quitting, if it isn't moved: the same.
+        assert_eq!(placement.current.get(), Some(saved));
+        // Restored once: a second time, there's nothing left to restore.
+        app.window.window().set_size(slint::LogicalSize::new(800.0, 500.0));
+        placement.restore_on(&screens);
+        assert_eq!(app.window.window().size().to_logical(1.0).width, 800.0);
+    }
+
+    #[test]
+    fn a_maximized_window_comes_back_maximized() {
+        let screens = [screen(0, 0, 1920, 1080, 1.0)];
+        let saved = Placement { maximized: true, ..placed(rect(100, 100, 800, 600), 1.0) };
+        let (app, placement) = restored(Some(saved), &screens);
+        assert!(app.window.window().is_maximized());
+        assert_eq!(placement.current.get(), Some(saved));
+    }
+
+    #[test]
+    fn a_window_whose_screen_is_gone_opens_at_its_default_place() {
+        // Closed on a second screen, unplugged since.
+        let saved = placed(rect(2000, 100, 800, 600), 1.0);
+        let (app, placement) = restored(Some(saved), &[screen(0, 0, 1920, 1080, 1.0)]);
+        let size = app.window.window().size().to_logical(app.window.window().scale_factor());
+        assert_eq!((size.width, size.height), (1200.0, 760.0), "the size the test app starts at");
+        assert_eq!(placement.current.get(), None);
+        // Nothing noted since: nothing saved over what was there.
+        placement.save();
+        assert_eq!(WindowPlacement::load(&app.store).saved.get(), Some(saved));
+    }
+
+    #[test]
+    fn a_window_on_a_screen_set_to_another_scale_opens_at_its_default_place() {
+        let saved = placed(rect(100, 100, 800, 600), 2.0);
+        let (_, placement) = restored(Some(saved), &[screen(0, 0, 3840, 2160, 1.5)]);
+        assert_eq!(placement.current.get(), None);
+        let (_, placement) = restored(Some(saved), &[screen(0, 0, 3840, 2160, 2.0)]);
+        assert_eq!(placement.current.get(), Some(saved));
+    }
+
+    #[test]
+    fn without_anything_saved_the_window_opens_as_on_a_first_start() {
+        let (app, placement) = restored(None, &[screen(0, 0, 1920, 1080, 1.0)]);
+        assert_eq!(placement.current.get(), None);
+        placement.save();
+        assert_eq!(app.store.get_setting(SETTING), None);
+    }
+
+    #[test]
+    fn with_no_window_attached_nothing_is_placed() {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_settings(&[(SETTING, serde_json::to_string(&placed(rect(0, 0, 800, 600), 1.0)).unwrap())]);
+        let placement = WindowPlacement::load(&store);
+        placement.restore_on(&[screen(0, 0, 1920, 1080, 1.0)]);
+        assert_eq!(placement.current.get(), None);
+    }
+
+    #[test]
+    fn desktop_coordinates_are_pixels_off_macos() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(to_desktop(3000.0, 2.0), 1500);
+        } else {
+            assert_eq!(to_desktop(3000.4, 2.0), 3000);
+            assert_eq!(desktop_position(5, -7), slint::WindowPosition::Physical(slint::PhysicalPosition::new(5, -7)));
+        }
     }
 }

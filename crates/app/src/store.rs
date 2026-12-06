@@ -146,12 +146,31 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> rusqlite::Result<Self> {
-        let path = db_path();
+        Self::open_at(&db_path())
+    }
+
+    /// The database at `path`, made if there's none. One that's damaged --
+    /// not a database at all, or one whose contents are broken -- is moved
+    /// aside, next to it as [`DAMAGED_SUFFIX`], and a new one started:
+    /// otherwise nothing would ever be saved again, start after start.
+    /// Kept rather than deleted, for whoever wants to try to get it back.
+    fn open_at(path: &Path) -> rusqlite::Result<Self> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let conn = Connection::open(path)?;
-        Self::from_connection(conn)
+        match Connection::open(path).and_then(Self::from_connection) {
+            Err(e) if is_damaged(&e) => {
+                let mut aside = path.as_os_str().to_owned();
+                aside.push(DAMAGED_SUFFIX);
+                tracing::error!("the database is damaged ({e}): starting a new one, the old one kept as {}", PathBuf::from(&aside).display());
+                if let Err(rename) = std::fs::rename(path, &aside) {
+                    tracing::error!("couldn't move the damaged database aside: {rename}");
+                    return Err(e);
+                }
+                Self::from_connection(Connection::open(path)?)
+            }
+            opened => opened,
+        }
     }
 
     /// A database that lives only as long as the app: for tests, and to run
@@ -165,6 +184,10 @@ impl Store {
         // for it rather than fail the write.
         conn.busy_timeout(std::time::Duration::from_secs(3))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Reads the schema, which a damaged file fails at here rather than
+        // at every query later (see `open_at`). Its version, in the header,
+        // reads fine even then.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))?;
         run_migrations(&conn)?;
         Ok(Self { conn })
     }
@@ -711,16 +734,40 @@ fn parse_or_black(hex: &str) -> slint::Color {
 }
 
 fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    migrate(conn, MIGRATIONS)
+}
+
+/// Runs the `migrations` a database hasn't had yet. Each one, with the
+/// version it brings the database to, is a transaction: one cut short (the
+/// app killed, the disk full) leaves the database as it was before it, to
+/// be tried again at the next start -- not half done, and then failing at
+/// every start on the tables it had made already. A database from a newer
+/// release (past the last version here) is left as it is.
+fn migrate(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<()> {
     let current_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    for (i, migration) in MIGRATIONS.iter().enumerate() {
+    for (i, migration) in migrations.iter().enumerate() {
         let version = i as i32 + 1;
         if version <= current_version {
             continue;
         }
-        conn.execute_batch(migration)?;
-        conn.pragma_update(None, "user_version", version)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(migration)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
     }
     Ok(())
+}
+
+/// What a damaged database is renamed with (see [`Store::open`]).
+pub const DAMAGED_SUFFIX: &str = ".damaged";
+
+/// Whether `error` says the database file itself is broken -- not that it's
+/// busy, locked or can't be reached, which may pass.
+fn is_damaged(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
 }
 
 fn db_path() -> PathBuf {
@@ -949,5 +996,146 @@ mod tests {
         let stats = store.play_stats(Path::new("/x.wav")).unwrap();
         assert_eq!((stats.count, stats.first_played, stats.last_played), (2, 100, 300));
         assert_eq!(store.plays_between(0, 1000).iter().map(|p| p.played_at).collect::<Vec<_>>(), [100, 200, 300]);
+    }
+
+    /// Everything the app keeps, written and read back.
+    fn use_every_table(store: &Store) {
+        store.set_settings(&[("volume", "0.5".into())]);
+        assert_eq!(store.get_setting("volume").as_deref(), Some("0.5"));
+        assert!(store.has_settings());
+        store.save_artist_info("a", Some("{}"), Some(b"png"));
+        assert_eq!(store.artist_info("a"), Some((Some("{}".into()), Some(b"png".to_vec()))));
+        let track = LibraryTrack {
+            path: "/m/a.flac".into(),
+            modified: 1,
+            size: 2,
+            tags: engine::LibraryTags { title: "A".into(), track_number: Some(1), ..Default::default() },
+        };
+        store.update_library(std::slice::from_ref(&track), &[]);
+        assert_eq!(store.library_tracks(), std::slice::from_ref(&track));
+        store.update_library(&[], std::slice::from_ref(&track.path));
+        assert!(store.library_tracks().is_empty());
+        let style = StoredVinylStyle {
+            color: "#101010".into(),
+            design: "classic".into(),
+            label: None,
+            label_art: true,
+            clarity: Some(0.5),
+            label_clarity: None,
+            texture: None,
+        };
+        store.set_vinyl_style("k", &style);
+        assert_eq!(store.vinyl_style("k"), Some(style));
+        store.remove_vinyl_style("k");
+        assert_eq!(store.vinyl_style("k"), None);
+        let id = store.create_playlist("Mine", &[PathBuf::from("/m/a.flac")]);
+        assert_eq!(store.playlist_paths(id, true), [PathBuf::from("/m/a.flac")]);
+        store.record_play(Path::new("/m/a.flac"), 10);
+        assert_eq!(store.play_stats(Path::new("/m/a.flac")).map(|s| s.count), Some(1));
+        store.delete_playlist(id);
+    }
+
+    #[test]
+    fn a_database_from_every_earlier_release_is_brought_up_to_date() {
+        for version in 0..=MIGRATIONS.len() {
+            let conn = Connection::open_in_memory().unwrap();
+            for migration in &MIGRATIONS[..version] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", version as i32).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+            if version >= 1 {
+                conn.execute("INSERT INTO settings (key, value) VALUES ('theme_id', 'mine')", []).unwrap();
+            }
+            let store = Store::from_connection(conn).unwrap_or_else(|e| panic!("from version {version}: {e}"));
+            let now: i32 = store.conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            assert_eq!(now as usize, MIGRATIONS.len());
+            if version >= 1 {
+                assert_eq!(store.get_setting("theme_id").as_deref(), Some("mine"), "kept from version {version}");
+            }
+            use_every_table(&store);
+        }
+    }
+
+    #[test]
+    fn a_migration_cut_short_leaves_the_database_as_it_was() {
+        let conn = Connection::open_in_memory().unwrap();
+        let migrations = ["CREATE TABLE one (x)", "CREATE TABLE two (x); INSERT INTO nowhere VALUES (1);"];
+        assert!(migrate(&conn, &migrations).is_err());
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, 1, "the first one done");
+        let two: bool = conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'two')", [], |row| row.get(0))
+            .unwrap();
+        assert!(!two, "none of the second one kept");
+        // Fixed (a later release), it goes through next time.
+        let fixed = ["CREATE TABLE one (x)", "CREATE TABLE two (x)"];
+        migrate(&conn, &fixed).unwrap();
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, 2);
+    }
+
+    #[test]
+    fn a_database_from_a_newer_release_is_opened_as_it_is() {
+        let conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS {
+            conn.execute_batch(migration).unwrap();
+        }
+        let future = MIGRATIONS.len() as i32 + 5;
+        conn.pragma_update(None, "user_version", future).unwrap();
+        let store = Store::from_connection(conn).unwrap();
+        let version: i32 = store.conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, future);
+        use_every_table(&store);
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("openbar5000-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_damaged_database_is_kept_aside_and_a_new_one_started() {
+        let dir = scratch_dir("damaged");
+        let path = db_path_in(&dir);
+        // Not a database at all: a file of the same name, garbage in it.
+        let garbage = vec![0x5a; 8192];
+        std::fs::write(&path, &garbage).unwrap();
+        let store = Store::open_at(&path).unwrap();
+        use_every_table(&store);
+        drop(store);
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(DAMAGED_SUFFIX);
+        assert_eq!(std::fs::read(&aside).unwrap(), garbage, "kept as it was");
+        // The new one is saved to, and opens again.
+        let store = Store::open_at(&path).unwrap();
+        assert_eq!(store.get_setting("volume").as_deref(), Some("0.5"));
+        drop(store);
+
+        // A real database, its contents damaged past its header.
+        std::fs::remove_file(&aside).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        for byte in bytes.iter_mut().skip(100) {
+            *byte = 0xff;
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let store = Store::open_at(&path).unwrap();
+        use_every_table(&store);
+        drop(store);
+        assert!(std::path::Path::new(&aside).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_or_new_database_file_just_opens() {
+        let dir = scratch_dir("empty");
+        let path = db_path_in(&dir.join("not").join("made").join("yet"));
+        use_every_table(&Store::open_at(&path).unwrap());
+        // Empty: what a crash right after making it leaves.
+        std::fs::write(&path, b"").unwrap();
+        use_every_table(&Store::open_at(&path).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

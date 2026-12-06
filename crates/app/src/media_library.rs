@@ -827,17 +827,22 @@ impl MediaLibrary {
             _ => rfd::FileDialog::new(),
         };
         let folder = dialog.set_title("Add music folder").pick_folder()?;
+        self.add_folder_path(folder.clone());
+        Some(folder)
+    }
+
+    /// `folder` added to the library (see `add_folder`).
+    pub(crate) fn add_folder_path(&self, folder: PathBuf) {
         self.playlists.add_folder_to_active(folder.clone());
         {
             let mut settings = self.settings.borrow_mut();
             if settings.library_folders.contains(&folder) {
-                return Some(folder);
+                return;
             }
-            settings.library_folders.push(folder.clone());
+            settings.library_folders.push(folder);
             settings.save(&self.store);
         }
         self.folders_changed();
-        Some(folder)
     }
 
     fn remove_folder(&self, index: i32) {

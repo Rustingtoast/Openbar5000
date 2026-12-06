@@ -108,15 +108,22 @@ fn token_wanted() -> Option<String> {
 /// Starts listening, if switched on (see the module's comment). Call on the
 /// UI thread, before the event loop runs; [`stop`] once it has ended.
 pub fn start(handles: Rc<UiHandles>) {
-    let Some(port) = port_wanted() else { return };
-    let token = token_wanted();
+    if let Some(port) = port_wanted() {
+        listen(handles, port, token_wanted());
+    }
+}
+
+/// Listens on `port` (0: any free one) for requests carrying `token`, if
+/// one is given; the port it listens on, if it could.
+fn listen(handles: Rc<UiHandles>, port: u16, token: Option<String>) -> Option<u16> {
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(listener) => listener,
         Err(e) => {
             tracing::warn!("remote control: couldn't listen on port {port}: {e}");
-            return;
+            return None;
         }
     };
+    let port = listener.local_addr().map_or(port, |address| address.port());
     APP.with(|app| *app.borrow_mut() = Some(handles));
     tracing::info!("remote control: listening on 127.0.0.1:{port}");
     let spawned = std::thread::Builder::new().name("remote-control".into()).spawn(move || {
@@ -137,8 +144,12 @@ pub fn start(handles: Rc<UiHandles>) {
             }
         }
     });
-    if let Err(e) = spawned {
-        tracing::warn!("remote control: couldn't start: {e}");
+    match spawned {
+        Ok(_) => Some(port),
+        Err(e) => {
+            tracing::warn!("remote control: couldn't start: {e}");
+            None
+        }
     }
 }
 
@@ -763,6 +774,64 @@ mod tests {
     fn an_endless_line_is_hung_up_on() {
         let (answer, carried_out) = talk(None, &vec![b'{'; MAX_LINE + 100]);
         assert_eq!((answer.as_str(), carried_out), ("", 0));
+    }
+
+    /// A client of the app's server on `port`: each of `lines` sent, and
+    /// the answers.
+    fn ask(port: u16, lines: &[Value]) -> Vec<Value> {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        lines
+            .iter()
+            .map(|line| {
+                writeln!(client, "{line}").unwrap();
+                let mut answer = String::new();
+                reader.read_line(&mut answer).unwrap();
+                serde_json::from_str(&answer).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_server_answers_whoever_has_the_token_and_turns_away_a_crowd() {
+        let app = crate::app_tests::App::new();
+        let port = listen(app.handles.clone(), 0, Some("s3cret".into())).unwrap();
+        // The test backend runs no event loop to hand requests to: the
+        // answer says the app can't take them, rather than hanging.
+        let answers = ask(
+            port,
+            &[
+                json!({"cmd": "status", "token": "s3cret"}),
+                json!({"cmd": "status"}),
+                json!({"cmd": "open", "paths": ["/no/such/song.mp3"], "token": "s3cret"}),
+            ],
+        );
+        assert_eq!(answers[0], json!({"ok": false, "error": "the app is closing"}));
+        assert_eq!(answers[1], json!({"ok": false, "error": "wrong or missing token"}));
+        assert_eq!(answers[2]["error"], "not there: /no/such/song.mp3");
+        // Clients past the most served at once are told so, and hung up on.
+        let crowd: Vec<TcpStream> = (0..MAX_CLIENTS).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while CLIENTS.load(Ordering::SeqCst) < MAX_CLIENTS {
+            assert!(std::time::Instant::now() < deadline, "the crowd never got served");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut turned_away = String::new();
+        let one_more = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        one_more.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        BufReader::new(one_more).read_line(&mut turned_away).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&turned_away).unwrap()["error"], "too many clients");
+        drop(crowd);
+        while CLIENTS.load(Ordering::SeqCst) > 0 {
+            assert!(std::time::Instant::now() < deadline, "the crowd never left");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop();
+        assert!(APP.with(|app| app.borrow().is_none()));
+        // A port taken already: not listening, nothing worse.
+        let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        assert_eq!(listen(app.handles.clone(), taken.local_addr().unwrap().port(), None), None);
     }
 
     #[test]

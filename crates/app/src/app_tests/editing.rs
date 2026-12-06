@@ -234,6 +234,59 @@ fn the_equalizer_presets_and_its_look() {
 }
 
 #[test]
+fn equalizer_presets_are_saved_to_files_and_loaded_back() {
+    let app = App::new();
+    app.past_overlays();
+    let settings = &app.handles.settings_window;
+    let equalizer = &app.handles.equalizer;
+    let gains = |app: &App| -> Vec<i32> { app.handles.settings_window.get_eq_gains().iter().collect() };
+    // A curve of one's own, by its bands (one out of range: nothing).
+    for (band, gain) in [(0, 6), (3, -4), (9, 30)] {
+        settings.invoke_eq_band_changed(band, gain);
+    }
+    settings.invoke_eq_band_changed(42, 3);
+    settings.invoke_eq_band_changed(-1, 3);
+    let mine = gains(&app);
+    assert_eq!((mine[0], mine[3], mine[9]), (6, -4, settings.get_eq_max_db()), "{mine:?}");
+    // Stepped from the main window's equalizer panel, kept in range.
+    app.window.invoke_eq_step(0, 100);
+    app.window.invoke_eq_step(99, 1);
+    assert_eq!(gains(&app)[0], settings.get_eq_max_db());
+    app.window.invoke_eq_step(0, 6 - settings.get_eq_max_db());
+    assert_eq!(gains(&app), mine);
+
+    // Saved (".feq" added), changed, loaded back.
+    let file = app.dir.join("Mine");
+    equalizer.save_preset_file(file.clone());
+    assert_eq!(settings.get_eq_status(), "Saved Mine.feq.");
+    let saved = app.dir.join("Mine.feq");
+    assert!(saved.is_file());
+    app.window.invoke_eq_flat_clicked();
+    assert!(gains(&app).iter().all(|&g| g == 0));
+    equalizer.load_preset_file(&saved);
+    assert_eq!(settings.get_eq_status(), "Loaded Mine.feq.");
+    assert_eq!(gains(&app), mine);
+
+    // Files it can't read or write: said so, the curve as it was.
+    let broken = app.dir.join("broken.feq");
+    std::fs::write(&broken, "these aren't numbers").unwrap();
+    equalizer.load_preset_file(&broken);
+    assert!(settings.get_eq_status().starts_with("Couldn\u{2019}t load broken.feq"), "{}", settings.get_eq_status());
+    equalizer.load_preset_file(&app.dir.join("gone.feq"));
+    assert!(settings.get_eq_status().starts_with("Couldn\u{2019}t load gone.feq"));
+    equalizer.save_preset_file(app.dir.join("no folder").join("x.feq"));
+    assert!(settings.get_eq_status().starts_with("Couldn\u{2019}t save x.feq"));
+    assert_eq!(gains(&app), mine);
+
+    // The display's colour, chosen from its swatches or the picker.
+    settings.invoke_eq_vfd_color_chosen(slint::Color::from_rgb_u8(0xff, 0x80, 0x00));
+    app.tick(20);
+    assert_eq!(app.saved().equalizer_vfd_color.to_lowercase(), "#ff8000");
+    settings.invoke_eq_vfd_pick_clicked();
+    app.tick(20);
+}
+
+#[test]
 fn the_playlist_manager_renames_copies_and_removes() {
     let app = App::new();
     app.past_overlays();

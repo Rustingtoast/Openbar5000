@@ -289,6 +289,8 @@ pub fn inline(markdown: &str) -> (String, Option<String>) {
                     rest = &rest[end + 2..];
                     continue;
                 }
+                // None closes it ("the ` key"): a backtick, as typed.
+                out.push('`');
             }
             '*' => {}
             '\\' => {
@@ -298,6 +300,8 @@ pub fn inline(markdown: &str) -> (String, Option<String>) {
                     rest = &rest[1 + next.len_utf8()..];
                     continue;
                 }
+                // At the very end, nothing to escape: as typed.
+                out.push('\\');
             }
             _ => out.push(c),
         }
@@ -580,5 +584,78 @@ mod tests {
         assert!(found.iter().any(|&i| pages[i].file == "themes.md"));
         assert_eq!(search(&pages, "").len(), pages.len());
         assert!(search(&pages, "zzzz-nothing").is_empty());
+    }
+
+    #[test]
+    fn code_escapes_and_links_in_running_text() {
+        assert_eq!(inline("Press `Ctrl+\\` then \\*not bold\\*").0, "Press Ctrl+\\ then *not bold*");
+        // Unclosed: shown as typed.
+        assert_eq!(inline("a `b and [c").0, "a `b and [c");
+        assert_eq!(inline("ends with \\").0, "ends with \\");
+        let (text, link) = inline("See [the **themes**](themes.md) and [more](plugins.md).");
+        assert_eq!(text, "See the themes and more.");
+        assert_eq!(link.as_deref(), Some("themes.md"), "the first page linked");
+        // Every kind has the id the window draws it by.
+        for (kind, id) in [
+            (Kind::Title, "title"),
+            (Kind::Heading, "heading"),
+            (Kind::Subheading, "subheading"),
+            (Kind::Paragraph, "paragraph"),
+            (Kind::Bullet, "bullet"),
+            (Kind::Step, "step"),
+            (Kind::Quote, "quote"),
+            (Kind::Code, "code"),
+            (Kind::Image, "image"),
+        ] {
+            assert_eq!(kind.id(), id);
+        }
+        // A line indented under a paragraph (not a list) joins it.
+        let (_, blocks) = parse("Some text\n  more of it\n\n### Small\n");
+        assert_eq!(blocks[0].text, "Some text more of it");
+        assert_eq!(blocks[1].kind, Kind::Subheading);
+    }
+
+    #[test]
+    fn the_window_finds_pages_follows_links_and_closes() {
+        use slint::{ComponentHandle, Model};
+        crate::app_tests::test_backend();
+        let window = DocsWindow::new().unwrap();
+        let docs = Docs::wire(&window);
+        let titles = || window.get_page_titles().iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let all = titles().len();
+        assert_eq!(all, docs.pages.len());
+        assert_eq!(window.get_page_title(), docs.pages[0].title);
+        // Searching narrows the list, keeping the page shown if it's found.
+        window.invoke_search_edited("equalizer".into());
+        assert!(titles().len() < all && !titles().is_empty(), "{:?}", titles());
+        let shown = window.get_page_title().to_string();
+        assert!(titles().contains(&shown));
+        window.invoke_page_chosen(titles().len() as i32 - 1);
+        window.invoke_page_chosen(-5);
+        window.invoke_page_chosen(999);
+        // Nothing found: said so, no page.
+        window.invoke_search_edited("zzzz-nothing-like-it".into());
+        assert_eq!(window.get_page_title(), "Nothing found");
+        assert_eq!(window.get_blocks().row_count(), 0);
+        // A link: its page, the search cleared so it's listed.
+        window.invoke_link_clicked("plugins.md".into());
+        let plugins = docs.pages.iter().find(|p| p.file == "plugins.md").unwrap();
+        assert_eq!(window.get_page_title(), plugins.title);
+        assert_eq!(titles().len(), all);
+        assert_eq!(window.get_search(), "");
+        window.invoke_link_clicked("no-such-page.md".into());
+        assert_eq!(window.get_page_title(), plugins.title);
+        // Opened on a page by name, then closed.
+        docs.show_file(&window, "themes.md");
+        assert!(window.window().is_visible());
+        assert_eq!(window.get_page_title(), docs.pages.iter().find(|p| p.file == "themes.md").unwrap().title);
+        docs.show_file(&window, "missing.md");
+        window.invoke_close_clicked();
+        assert!(!window.window().is_visible());
+        // Every page drawn, pictures and all, without a panic.
+        for page in 0..docs.pages.len() {
+            window.invoke_page_chosen(page as i32);
+            assert!(window.get_blocks().row_count() > 0, "{}", docs.pages[page].file);
+        }
     }
 }

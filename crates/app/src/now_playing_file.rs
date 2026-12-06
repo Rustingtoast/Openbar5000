@@ -132,10 +132,12 @@ impl NowPlayingFile {
     }
 }
 
-/// Where `settings` say to write, if anywhere.
+/// Where `settings` say to write, if anywhere. Only a full path: the Save
+/// dialog always gives one, and a relative one (a damaged setting) would
+/// be a file wherever the app happened to be started from.
 fn chosen_path(settings: &Settings) -> Option<PathBuf> {
-    let path = &settings.now_playing_file_path;
-    (settings.now_playing_file_enabled && !path.is_empty()).then(|| PathBuf::from(path))
+    let path = PathBuf::from(&settings.now_playing_file_path);
+    (settings.now_playing_file_enabled && path.is_absolute()).then_some(path)
 }
 
 /// The writer thread: writes each file handed to it, skipping to the newest
@@ -331,5 +333,101 @@ mod tests {
         // Nothing left behind next to it.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The file's contents, once it has some: written off the UI thread.
+    fn read_when_written(path: &Path, wanted: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(file) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok())
+                .filter(|file| wanted(file))
+            {
+                return file;
+            }
+            assert!(std::time::Instant::now() < deadline, "{} never written as wanted", path.display());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_file_where_its_folder_cant_be_had_is_skipped_and_the_next_one_written() {
+        let dir = std::env::temp_dir().join(format!("openbar5000-nowplaying-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = NowPlayingFile::new(Some(dir.join("no such folder").join("np.json")));
+        let track = track();
+        let playing = |elapsed| NowPlaying { track: Some(&track), state: PlaybackState::Playing, elapsed };
+        // Fails, twice (logged once); unchanged contents aren't even sent.
+        file.update(&playing(Duration::ZERO));
+        file.update(&playing(Duration::ZERO));
+        file.update(&playing(Duration::from_secs(1)));
+        // Pointed somewhere it can write: written there at once.
+        let path = dir.join("np.json");
+        file.set_path(Some(path.clone()));
+        file.update(&playing(Duration::from_secs(1)));
+        assert_eq!(read_when_written(&path, |_| true)["nowplaying"]["elapsed"], 1);
+        // Pointed nowhere: nothing more written.
+        file.set_path(None);
+        file.update(&playing(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(read_when_written(&path, |_| true)["nowplaying"]["elapsed"], 1);
+        drop(file);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_full_path_switched_on_is_written_to() {
+        let full = std::env::temp_dir().join("np.json");
+        let chosen = |enabled: bool, path: &str| {
+            chosen_path(&Settings {
+                now_playing_file_enabled: enabled,
+                now_playing_file_path: path.to_string(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(chosen(true, &full.display().to_string()), Some(full.clone()));
+        assert_eq!(chosen(false, &full.display().to_string()), None);
+        assert_eq!(chosen(true, ""), None);
+        // A damaged setting: not a file beside wherever the app started.
+        assert_eq!(chosen(true, "true"), None);
+        assert_eq!(chosen(true, "folder/np.json"), None);
+    }
+
+    #[test]
+    fn switched_on_in_preferences_it_follows_what_plays() {
+        use crate::app_tests::App;
+        let path = std::env::temp_dir().join(format!("openbar5000-nowplaying-app-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let chosen = path.clone();
+        let app = App::prepared(move |_, store| {
+            store.set_settings(&[
+                ("now_playing_file_path", chosen.display().to_string()),
+                ("now_playing_file_enabled", "false".into()),
+            ]);
+        });
+        app.past_overlays();
+        let preferences = &app.handles.settings_window;
+        assert!(!preferences.get_now_playing_file_enabled());
+        assert_eq!(preferences.get_now_playing_file_path(), path.display().to_string());
+        // On, with a file chosen already: no dialog, just on.
+        preferences.invoke_now_playing_file_toggled(true);
+        assert!(preferences.get_now_playing_file_enabled());
+        assert!(app.saved().now_playing_file_enabled);
+        app.songs(&["a.wav"]);
+        app.window.invoke_row_clicked(0);
+        app.wait_playing(true);
+        let file = read_when_written(&path, |file| file["nowplaying"]["playing"] == 1);
+        assert_eq!(file["nowplaying"]["title"], "a");
+        // Off: left as it was.
+        preferences.invoke_now_playing_file_toggled(false);
+        assert!(!app.saved().now_playing_file_enabled);
+        app.window.invoke_stop_clicked();
+        app.wait_playing(false);
+        app.tick(1500);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(read_when_written(&path, |_| true)["nowplaying"]["playing"], 1);
+        drop(app);
+        let _ = std::fs::remove_file(&path);
     }
 }

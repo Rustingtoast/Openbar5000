@@ -358,6 +358,15 @@ impl PropertiesEditor {
         self.window.set_vinyl_can_turn(can_turn);
     }
 
+    /// Tests: the number the image being read now will answer with (see
+    /// `choose_texture`), as if one were.
+    #[cfg(test)]
+    pub(crate) fn texture_request_now(&self) -> i32 {
+        let request = self.texture_request.get().wrapping_add(1);
+        self.texture_request.set(request);
+        request
+    }
+
     /// Opens the window for `tracks`, on its first tab.
     pub fn open(&self, tracks: Vec<PropertiesTrack>) {
         // A colour being picked, or a texture being read, was for the
@@ -751,7 +760,13 @@ impl PropertiesEditor {
         else {
             return;
         };
-        let data = match std::fs::read(&file) {
+        self.add_picture_file(index, &file);
+    }
+
+    /// The picture at `file`, as the one of kind `index` (see `add_picture`).
+    pub(crate) fn add_picture_file(&self, index: i32, file: &std::path::Path) {
+        let Some(&kind) = usize::try_from(index).ok().and_then(|i| PictureKind::ALL.get(i)) else { return };
+        let data = match std::fs::read(file) {
             Ok(data) => data,
             Err(e) => {
                 self.window.set_status(format!("Couldn\u{2019}t read the picture: {e}").into());

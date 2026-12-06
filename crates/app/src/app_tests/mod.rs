@@ -21,11 +21,23 @@ mod editing;
 mod flows;
 mod plugins_and_more;
 mod queue_and_focus;
+mod records;
 mod skins;
+mod stability;
 mod windows;
 
 thread_local! {
     static BACKEND: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Slint's headless test backend, on this thread (once): for a test that
+/// makes a window of its own, without a whole [`App`].
+pub fn test_backend() {
+    BACKEND.with(|done| {
+        if !done.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
+    });
 }
 
 /// A test's app.
@@ -87,11 +99,7 @@ impl App {
     }
 
     fn start(dir: Option<PathBuf>, on_disk: bool) -> Self {
-        BACKEND.with(|done| {
-            if !done.replace(true) {
-                i_slint_backend_testing::init_no_event_loop();
-            }
-        });
+        test_backend();
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = dir.unwrap_or_else(|| {
             let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

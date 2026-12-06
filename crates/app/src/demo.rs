@@ -80,11 +80,16 @@ pub fn use_profile() {
 
 /// A fresh profile, and the music, made if it isn't there yet.
 pub fn prepare() {
-    let _ = std::fs::remove_dir_all(profile());
-    if let Err(e) = std::fs::create_dir_all(profile()) {
-        tracing::error!("demo: couldn't make its folder {}: {e}", profile().display());
+    prepare_in(&profile(), &music());
+}
+
+/// [`prepare`], in these folders.
+fn prepare_in(profile: &Path, music: &Path) {
+    let _ = std::fs::remove_dir_all(profile);
+    if let Err(e) = std::fs::create_dir_all(profile) {
+        tracing::error!("demo: couldn't make its folder {}: {e}", profile.display());
     }
-    if let Err(e) = make_music(&music()) {
+    if let Err(e) = make_music(music) {
         tracing::error!("demo: couldn't make its songs: {e}");
     }
 }
@@ -92,7 +97,12 @@ pub fn prepare() {
 /// Fills the fresh database: the songs in playlists and the library, the
 /// welcome seen, and the two years of listening.
 pub fn fill(store: &Store) {
-    let songs = songs(&music());
+    fill_from(store, &music());
+}
+
+/// [`fill`], with the songs in `music`.
+fn fill_from(store: &Store, music: &Path) {
+    let songs = songs(music);
     let paths = |album: &str| -> Vec<PathBuf> { songs.iter().filter(|s| album.is_empty() || s.album == album).map(|s| s.path.clone()).collect() };
     store.save_playlist(crate::store::DEFAULT_PLAYLIST_ID, &paths(""));
     store.create_playlist("Quiet Hours", &paths("Quiet Hours"));
@@ -101,7 +111,7 @@ pub fn fill(store: &Store) {
     let mut settings = crate::settings::Settings::load(store);
     settings.welcome_seen = true;
     settings.last_seen_version = crate::release_notes::VERSION.to_string();
-    settings.library_folders = vec![music()];
+    settings.library_folders = vec![music.to_path_buf()];
     settings.volume = 0.5;
     settings.save(store);
 
@@ -109,7 +119,7 @@ pub fn fill(store: &Store) {
     if let Err(e) = store.import_plays(&plays) {
         tracing::error!("demo: couldn't write its listening history: {e}");
     }
-    tracing::info!("demo: {} songs, {} plays over two years, in {}", songs.len(), plays.len(), root().display());
+    tracing::info!("demo: {} songs, {} plays over two years, in {}", songs.len(), plays.len(), music.display());
 }
 
 // --- The music -----------------------------------------------------------
@@ -613,5 +623,43 @@ mod tests {
         assert!(engine::load_cover_art(&song.path, 64).is_some());
         assert!(engine::read_lyrics(&song.path).unwrap().starts_with("[00:04.00]"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_whole_demo_is_made_once_and_filled_in() {
+        let root = std::env::temp_dir().join(format!("openbar5000-demo-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (profile, music) = (root.join("profile"), root.join("music"));
+        // Something left in the profile from last time: gone.
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("openbar5000.db"), "old").unwrap();
+        prepare_in(&profile, &music);
+        assert!(!profile.join("openbar5000.db").exists());
+        let made = songs(&music);
+        assert!(made.iter().all(|song| song.path.is_file()), "every song made");
+        assert_eq!(std::fs::read_to_string(music.join(".made")).unwrap(), MUSIC_VERSION);
+        // Made already: not made again.
+        let stamp = std::fs::metadata(&made[0].path).unwrap().modified().unwrap();
+        prepare_in(&profile, &music);
+        assert_eq!(std::fs::metadata(&made[0].path).unwrap().modified().unwrap(), stamp);
+
+        let store = Store::open_in_memory().unwrap();
+        fill_from(&store, &music);
+        let lists: Vec<String> = store.playlists().into_iter().map(|p| p.name).collect();
+        assert!(lists.contains(&"Quiet Hours".to_string()) && lists.contains(&"Night Drive".to_string()), "{lists:?}");
+        assert_eq!(store.playlist_paths(crate::store::DEFAULT_PLAYLIST_ID, false).len(), made.len());
+        let settings = crate::settings::Settings::load(&store);
+        assert!(settings.welcome_seen);
+        assert_eq!(settings.library_folders, std::slice::from_ref(&music));
+        assert!(store.play_years().len() >= 2, "two years of listening: {:?}", store.play_years());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn its_folders_are_in_the_users_own_cache() {
+        assert!(root().ends_with("openbar5000-demo"));
+        assert!(root().is_absolute());
+        assert_eq!(profile(), root().join("profile"));
+        assert_eq!(music(), root().join("music"));
     }
 }

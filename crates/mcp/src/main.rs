@@ -512,6 +512,246 @@ mod tests {
         assert!(status["result"]["content"][0]["text"].as_str().unwrap().contains("launch"));
     }
 
+    /// A stand-in for the app on a port of its own: answers each request
+    /// with `answer`, and keeps them, for the test to look at.
+    struct FakeApp {
+        port: u16,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    impl FakeApp {
+        fn start(answer: impl Fn(&Value) -> String + Send + 'static) -> Self {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = requests.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let mut line = String::new();
+                    if BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).is_err() {
+                        continue;
+                    }
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let reply = answer(&request);
+                    kept.lock().unwrap().push(request);
+                    let _ = writeln!(&stream, "{reply}");
+                }
+            });
+            Self { port, requests }
+        }
+
+        /// The requests made, without the token.
+        fn requests(&self) -> Vec<Value> {
+            let mut requests = self.requests.lock().unwrap().clone();
+            for request in &mut requests {
+                request.as_object_mut().unwrap().remove("token");
+            }
+            requests
+        }
+
+        fn server(&self) -> Server {
+            Server { port: self.port, child: None, log: None, token: "t0k".into() }
+        }
+    }
+
+    fn ok(result: Value) -> String {
+        json!({"ok": true, "result": result}).to_string()
+    }
+
+    fn text(reply: &Reply) -> &str {
+        reply.content[0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn every_tool_asks_the_app_for_what_it_says() {
+        let app = FakeApp::start(|_| ok(Value::Null));
+        let mut server = app.server();
+        let calls = [
+            ("status", json!({}), json!({"cmd": "status"})),
+            ("playlist", json!({}), json!({"cmd": "playlist"})),
+            ("themes", json!({}), json!({"cmd": "themes"})),
+            ("playback", json!({"action": "next"}), json!({"cmd": "next"})),
+            ("seek", json!({"seconds": 12}), json!({"cmd": "seek", "seconds": 12})),
+            ("volume", json!({"value": 0.5}), json!({"cmd": "volume", "value": 0.5})),
+            ("open", json!({"paths": ["/m"]}), json!({"cmd": "open", "paths": ["/m"]})),
+            ("play_index", json!({"index": 2}), json!({"cmd": "play_index", "index": 2})),
+            ("show", json!({"what": "settings", "tab": 3}), json!({"cmd": "show", "what": "settings", "tab": 3})),
+            ("close", json!({"window": "docs"}), json!({"cmd": "close", "window": "docs"})),
+            ("click", json!({"x": 1, "y": 2}), json!({"cmd": "click", "x": 1, "y": 2})),
+            ("scroll", json!({"x": 1, "y": 2, "dy": -3}), json!({"cmd": "scroll", "x": 1, "y": 2, "dy": -3})),
+            ("hover", json!({"window": "about", "x": 1, "y": 2}), json!({"cmd": "hover", "window": "about", "x": 1, "y": 2})),
+            ("key", json!({"text": "a"}), json!({"cmd": "key", "text": "a"})),
+            ("resize", json!({"width": 900, "height": 600}), json!({"cmd": "resize", "width": 900, "height": 600})),
+            ("theme", json!({"id": "dark"}), json!({"cmd": "theme", "id": "dark"})),
+            ("plugins", json!({}), json!({"cmd": "plugins"})),
+            ("plugins", json!({"action": "reload"}), json!({"cmd": "plugins_reload"})),
+            ("plugins", json!({"action": "enable", "id": "x"}), json!({"cmd": "plugin_enable", "id": "x", "on": true})),
+            ("plugins", json!({"action": "disable", "id": "x"}), json!({"cmd": "plugin_enable", "id": "x", "on": false})),
+            ("plugins", json!({"action": "move", "id": "x", "by": -1}), json!({"cmd": "plugin_move", "id": "x", "by": -1})),
+            ("plugins", json!({"action": "menu", "index": 0}), json!({"cmd": "plugin_menu", "index": 0})),
+            ("drag", json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}}), json!({"cmd": "drag", "from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}})),
+            ("release", json!({"x": 1, "y": 1}), json!({"cmd": "release", "x": 1, "y": 1})),
+            ("queue", json!({}), json!({"cmd": "queue"})),
+            ("queue", json!({"action": "add", "index": 1}), json!({"cmd": "queue_action", "action": "add", "index": 1})),
+            ("view", json!({"focus": true}), json!({"cmd": "view", "focus": true})),
+            ("layout", json!({"choose": "mine"}), json!({"cmd": "layout", "choose": "mine"})),
+            ("skin", json!({"choose": ""}), json!({"cmd": "skin", "choose": ""})),
+            ("command", json!({"cmd": "status", "args": {"x": 1}}), json!({"cmd": "status", "x": 1})),
+            ("command", json!({"cmd": "status", "args": "not an object"}), json!({"cmd": "status"})),
+        ];
+        for (tool, args, _) in &calls {
+            let reply = server.call(tool, args);
+            assert!(!reply.error, "{tool}: {}", text(&reply));
+            assert_eq!(text(&reply), "Done.");
+        }
+        let expected: Vec<Value> = calls.iter().map(|(_, _, request)| request.clone()).collect();
+        assert_eq!(app.requests(), expected);
+        // Every request carries the token.
+        assert!(app.requests.lock().unwrap().iter().all(|r| r["token"] == "t0k"));
+    }
+
+    #[test]
+    fn tools_without_what_they_need_say_so_without_asking_the_app() {
+        let app = FakeApp::start(|_| ok(Value::Null));
+        let mut server = app.server();
+        for (tool, args, says) in [
+            ("playback", json!({}), "needs action"),
+            ("plugins", json!({"action": "explode"}), "no action \"explode\""),
+            ("nonsense", json!({}), "no tool \"nonsense\""),
+        ] {
+            let reply = server.call(tool, &args);
+            assert!(reply.error);
+            assert_eq!(text(&reply), says);
+        }
+        assert!(app.requests().is_empty());
+    }
+
+    #[test]
+    fn the_apps_answers_and_errors_are_passed_on() {
+        let app = FakeApp::start(|request| match request["cmd"].as_str().unwrap() {
+            "status" => ok(json!({"playing": true})),
+            "seek" => json!({"ok": false, "error": "no song"}).to_string(),
+            "volume" => json!({"ok": false}).to_string(),
+            _ => "not json at all".into(),
+        });
+        let mut server = app.server();
+        let status = server.call("status", &json!({}));
+        assert!(!status.error);
+        assert_eq!(serde_json::from_str::<Value>(text(&status)).unwrap(), json!({"playing": true}));
+        let seek = server.call("seek", &json!({"seconds": 1}));
+        assert!(seek.error);
+        assert_eq!(text(&seek), "no song");
+        assert_eq!(text(&server.call("volume", &json!({"value": 1}))), "failed");
+        let odd = server.call("themes", &json!({}));
+        assert!(odd.error && text(&odd).contains("an odd answer"), "{}", text(&odd));
+    }
+
+    #[test]
+    fn a_screenshot_comes_back_as_the_picture_and_its_size() {
+        let app = FakeApp::start(|request| {
+            let path = request["path"].as_str().unwrap();
+            if request["window"] == "about" {
+                return json!({"ok": false, "error": "the about window isn't open"}).to_string();
+            }
+            if request["window"] != "gone" {
+                std::fs::write(path, b"\x89PNG").unwrap();
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+            ok(json!({"width": 10, "height": 20, "scale": 1.0, "zoom": request["zoom"].as_u64().unwrap_or(1)}))
+        });
+        let mut server = app.server();
+        let shot = server.call("screenshot", &json!({"window": "docs", "zoom": 2, "region": {"x": 0}}));
+        assert!(!shot.error);
+        assert_eq!(shot.content[0], json!({"type": "image", "data": "iVBORw==", "mimeType": "image/png"}));
+        let caption = shot.content[1]["text"].as_str().unwrap();
+        assert!(caption.starts_with("docs: 10x20 pixels at scale 1.0, zoom 2"), "{caption}");
+        assert_eq!(app.requests()[0]["region"], json!({"x": 0}));
+        let closed = server.call("screenshot", &json!({"window": "about"}));
+        assert!(closed.error && text(&closed).contains("isn't open"));
+        let unread = server.call("screenshot", &json!({"window": "gone"}));
+        assert!(unread.error && text(&unread).starts_with("couldn't read"));
+    }
+
+    #[test]
+    fn the_log_is_its_last_lines_without_colour_codes() {
+        let mut server = Server { port: 1, child: None, log: None, token: String::new() };
+        assert!(text(&server.call("log", &json!({}))).contains("wasn't launched"));
+        let dir = std::env::temp_dir().join(format!("openbar5000-mcp-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        let lines: Vec<String> = (0..100).map(|i| format!("\u{1b}[32mline {i}\u{1b}[0m")).collect();
+        std::fs::write(&log, lines.join("\n")).unwrap();
+        server.log = Some(log);
+        assert_eq!(text(&server.call("log", &json!({"lines": 2}))), "line 98\nline 99");
+        assert_eq!(text(&server.call("log", &json!({}))).lines().count(), 60);
+        assert_eq!(text(&server.call("log", &json!({"lines": 1000}))).lines().count(), 100);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn plugins_are_copied_folders_and_all() {
+        let dir = std::env::temp_dir().join(format!("openbar5000-mcp-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let from = dir.join("from");
+        std::fs::create_dir_all(from.join("one/inner")).unwrap();
+        std::fs::write(from.join("one/plugin.toml"), "id = \"one\"").unwrap();
+        std::fs::write(from.join("one/inner/x.lua"), "-- x").unwrap();
+        copy_dir(&from, &dir.join("to")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("to/one/inner/x.lua")).unwrap(), "-- x");
+        assert_eq!(std::fs::read_to_string(dir.join("to/one/plugin.toml")).unwrap(), "id = \"one\"");
+        assert!(copy_dir(&dir.join("missing"), &dir.join("to2")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn quitting_waits_for_the_app_to_end() {
+        let app = FakeApp::start(|_| ok(Value::Null));
+        let mut server = app.server();
+        // A program that ends at once, as the app does when told to quit.
+        let child = if cfg!(windows) {
+            Command::new("cmd").args(["/C", "exit"]).spawn()
+        } else {
+            Command::new("true").spawn()
+        };
+        server.child = Some(child.unwrap());
+        let started = Instant::now();
+        assert_eq!(text(&server.call("quit", &json!({}))), "Done.");
+        assert!(server.child.is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(app.requests(), [json!({"cmd": "quit"})]);
+    }
+
+    #[test]
+    fn a_tool_call_goes_through_json_rpc() {
+        let app = FakeApp::start(|_| ok(json!({"volume": 1.0})));
+        let mut server = app.server();
+        let reply = answer(
+            &mut server,
+            &json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "status", "arguments": {}}}),
+        )
+        .unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["result"]["isError"], false);
+        let ping = answer(&mut server, &json!({"jsonrpc": "2.0", "id": "p", "method": "ping"})).unwrap();
+        assert_eq!(ping["result"], json!({}));
+        // No arguments at all: taken as none.
+        let bare = answer(&mut server, &json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "playlist"}})).unwrap();
+        assert_eq!(bare["result"]["isError"], false);
+    }
+
+    #[test]
+    fn the_app_is_found_next_to_this_program_or_where_it_says() {
+        // Next to the test program there's none: it says how to get one.
+        if std::env::var_os("OPENBAR5000_BIN").is_none() {
+            match Server::app_path() {
+                Ok(path) => assert!(path.is_file()),
+                Err(e) => assert!(e.contains("OPENBAR5000_BIN"), "{e}"),
+            }
+        }
+    }
+
     #[test]
     fn tokens_are_long_and_never_the_same() {
         let tokens: std::collections::HashSet<String> = (0..100).map(|_| new_token()).collect();
