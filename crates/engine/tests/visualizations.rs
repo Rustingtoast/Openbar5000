@@ -89,7 +89,17 @@ fn spectrum_updates_at_its_configured_rate_and_the_clock_runs_smoothly() {
             None => std::thread::sleep(Duration::from_millis(1)),
         }
     }
-    // One second, well inside the ~2.1s fixture.
+    // And from when the output is really under way: a virtual one (CI's
+    // PulseAudio null sink) can take its first tenth of a second, then
+    // stand still for most of a second before it goes on. The clock rightly
+    // holds still then, and that's not what's measured here either.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while engine.clock().position() < Duration::from_millis(250) {
+        assert!(Instant::now() < deadline, "playback didn't get under way: at {:?}", engine.clock().position());
+        while engine.try_recv_event().is_some() {}
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // One second, inside the ~2.1s fixture.
     let start = Instant::now();
     let mut spectrum = 0u32;
     let mut positions = Vec::new();

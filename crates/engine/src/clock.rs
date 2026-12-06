@@ -169,23 +169,25 @@ mod tests {
     #[test]
     fn holds_still_rather_than_running_back_while_the_output_starts() {
         let clock = PlaybackClock::default();
+        // Times given, not read: a publish working out "now" itself would
+        // make the numbers depend on how fast the test runs.
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
         // 1000 frames a second: a frame is a millisecond. Playing, but the
         // output hasn't taken anything yet.
-        clock.publish(0, 1_000, 1_000, true, Duration::ZERO);
-        let at = clock.lock().at.unwrap();
-        assert_eq!(clock.position_at(at + Duration::from_millis(8)), Duration::from_millis(8));
-        // Still nothing heard: the reading holds instead of going back.
-        clock.publish(0, 1_000, 1_000, true, Duration::ZERO);
-        let at = clock.lock().at.unwrap();
-        assert_eq!(clock.position_at(at + Duration::from_millis(1)), Duration::from_millis(8));
+        clock.publish_at(0, 1_000, 1_000, true, Duration::ZERO, ms(0));
+        assert_eq!(clock.position_at(ms(8)), Duration::from_millis(8));
+        // A report anchored back at the start (still nothing heard): the
+        // reading holds instead of going back.
+        clock.publish_at(0, 1_000, 1_000, true, Duration::ZERO, ms(0));
+        assert_eq!(clock.position_at(ms(1)), Duration::from_millis(8));
         // Playback catches up and goes on from there.
-        assert_eq!(clock.position_at(at + Duration::from_millis(20)), Duration::from_millis(20));
+        assert_eq!(clock.position_at(ms(20)), Duration::from_millis(20));
 
         // Seeking back starts a new run, free to go back.
-        clock.publish(10, 1_000, 1_000, true, Duration::ZERO);
-        clock.publish(0, 100, 1_000, false, Duration::ZERO);
-        let at = clock.lock().at.unwrap();
-        assert_eq!(clock.position_at(at), Duration::ZERO);
+        clock.publish_at(10, 1_000, 1_000, true, Duration::ZERO, ms(30));
+        clock.publish_at(0, 100, 1_000, false, Duration::ZERO, ms(30));
+        assert_eq!(clock.position_at(ms(30)), Duration::ZERO);
     }
 
     /// An output taking audio in bursts: what it reports heard stands
