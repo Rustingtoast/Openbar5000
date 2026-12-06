@@ -19,6 +19,10 @@
 //! [[layouts]]                  # window layouts, in View > Layouts
 //! name = "Big cover"
 //! file = "big-cover.json"
+//!
+//! [[skins]]                    # whole new windows (see `crate::skins`)
+//! name = "Shelf"
+//! file = "shelf.slint"
 //! ```
 //!
 //! Every part is optional, so a plugin can be just a theme pack, just a
@@ -71,9 +75,10 @@ pub struct Manifest {
     pub themes: Vec<String>,
     pub library: Option<String>,
     pub layouts: Vec<LayoutFile>,
+    pub skins: Vec<LayoutFile>,
 }
 
-/// A layout a plugin brings: its name in View > Layouts, and its file (a
+/// A layout (or skin: the same two keys) a plugin brings: its name in View > Layouts, and its file (a
 /// layout as the app saves it: View > Layouts > Save Layout to File).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +107,8 @@ struct RawManifest {
     library: Option<String>,
     #[serde(default)]
     layouts: Vec<LayoutFile>,
+    #[serde(default)]
+    skins: Vec<LayoutFile>,
 }
 
 /// A path inside the plugin's folder: relative, and not climbing out.
@@ -125,11 +132,21 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     if raw.api != API_VERSION {
         return Err(format!("made for plugin API {}, this player has API {API_VERSION}", raw.api));
     }
-    for file in raw.script.iter().chain(&raw.themes).chain(&raw.library).chain(raw.layouts.iter().map(|l| &l.file)) {
+    for file in raw.script.iter().chain(&raw.themes).chain(&raw.library).chain(raw.layouts.iter().chain(&raw.skins).map(|l| &l.file)) {
         inside(file)?;
     }
     if raw.layouts.iter().any(|layout| layout.name.trim().is_empty()) {
         return Err("a layout has no name".into());
+    }
+    if raw.skins.iter().any(|skin| skin.name.trim().is_empty()) {
+        return Err("a skin has no name".into());
+    }
+    // Chosen by name: two of the same name couldn't be told apart.
+    for (what, names) in [("layouts", &raw.layouts), ("skins", &raw.skins)] {
+        let mut seen = std::collections::HashSet::new();
+        if let Some(twice) = names.iter().map(|file| file.name.trim()).find(|name| !seen.insert(*name)) {
+            return Err(format!("two {what} are called \"{twice}\""));
+        }
     }
     Ok(Manifest {
         id,
@@ -142,6 +159,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         themes: raw.themes,
         library: raw.library,
         layouts: raw.layouts,
+        skins: raw.skins,
     })
 }
 
@@ -256,6 +274,8 @@ pub struct Plugin {
     pub themes: Vec<PathBuf>,
     /// Its layouts, read and checked: (name, layout).
     pub layouts: Vec<(String, Layout)>,
+    /// Its skins: (name, file). Compiled only when chosen.
+    pub skins: Vec<(String, PathBuf)>,
 }
 
 impl Plugin {
@@ -398,6 +418,7 @@ impl Manager {
             effect_name: None,
             themes: Vec::new(),
             layouts: Vec::new(),
+            skins: Vec::new(),
         };
         let manifest = match &plugin.found.manifest {
             Ok(manifest) => manifest.clone(),
@@ -420,6 +441,7 @@ impl Manager {
                 plugin.native = None;
                 plugin.themes.clear();
                 plugin.layouts.clear();
+                plugin.skins.clear();
             }
         }
         plugin
@@ -437,6 +459,13 @@ impl Manager {
             let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("couldn't read layout {file}: {e}"))?;
             let layout = Layout::from_file_json(&text).ok_or_else(|| format!("layout {file} isn't a layout this player can read"))?;
             plugin.layouts.push((name.trim().to_string(), layout));
+        }
+        for LayoutFile { name, file } in &manifest.skins {
+            let path = dir.join(file);
+            if !path.is_file() {
+                return Err(format!("skin {file} isn't there"));
+            }
+            plugin.skins.push((name.trim().to_string(), path));
         }
         if let Some(name) = &manifest.library {
             let path = library_candidates(dir, name)
@@ -550,6 +579,22 @@ impl Manager {
         }
     }
 
+    /// The running plugins' skins, in the plugins' order.
+    pub fn skins(&self) -> Vec<crate::skins::SkinFile> {
+        self.plugins
+            .iter()
+            .filter(|p| p.status == Status::Running)
+            .flat_map(|p| {
+                p.skins.iter().map(move |(name, path)| crate::skins::SkinFile {
+                    plugin_id: p.found.id.clone(),
+                    plugin_name: p.name().to_string(),
+                    name: name.clone(),
+                    path: path.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// The running plugins' layouts: (the plugin's name, the layout's name,
     /// the layout).
     pub fn layouts(&self) -> Vec<(String, String, Layout)> {
@@ -649,6 +694,11 @@ impl Manager {
                     0 => {}
                     1 => provides.push("a layout".into()),
                     n => provides.push(format!("{n} layouts")),
+                }
+                match manifest.map_or(0, |m| m.skins.len()) {
+                    0 => {}
+                    1 => provides.push("a skin".into()),
+                    n => provides.push(format!("{n} skins")),
                 }
                 match plugin.script.as_ref().map_or(0, |s| s.panels().len()) {
                     0 => {}

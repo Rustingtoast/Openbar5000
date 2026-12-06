@@ -251,12 +251,13 @@ impl Plugins {
 
     /// Reloads every plugin and everything they bring.
     pub fn reload(&self) {
-        let (effects, themes, menu, rows, layouts) = {
+        let (effects, themes, menu, rows, layouts, skins) = {
             let mut manager = self.manager.borrow_mut();
             manager.load();
-            (manager.take_effects(), manager.themes(), manager.menu(), manager.rows(), manager.layouts())
+            (manager.take_effects(), manager.themes(), manager.menu(), manager.rows(), manager.layouts(), manager.skins())
         };
         self.extensions.set_plugin_layouts(layouts);
+        self.extensions.set_skins(skins);
         self.engine.send(EngineCommand::SetPluginEffects(PluginEffects::new(effects)));
         (self.on_themes)(themes);
         if let Some(window) = self.window.upgrade() {

@@ -122,6 +122,8 @@ pub struct UiHandles {
     pub _docs: Rc<crate::docs::Docs>,
     /// The plugins: unloaded at quitting.
     pub plugins: Rc<crate::mods::app::Plugins>,
+    /// The skin showing instead of this window, if one is (`crate::skins`).
+    pub skins: Rc<crate::skins::Skins>,
     /// "Up next" (see `crate::queue`).
     pub queue: Rc<crate::queue::Queue>,
     pub playlist_manager_window: PlaylistManagerWindow,
@@ -709,6 +711,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             ui_extensions.clone(),
         )
     };
+    let skins = wire_skins(window, &settings_window, &settings, &store, &ui_extensions, &notice);
 
     playlist_view_state.borrow_mut().grouping = settings.borrow().playlist_grouping;
     playlist_view_state.borrow_mut().list_view = settings.borrow().playlist_list_view;
@@ -1766,16 +1769,21 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     {
         let window_weak = window.as_weak();
         let settings_window_weak = settings_window.as_weak();
+        let skins = Rc::downgrade(&skins);
         settings_window.on_edit_layout_clicked(move || {
             // Closed as by its Close button (what it opened goes too).
             if let Some(settings_window) = settings_window_weak.upgrade() {
                 settings_window.invoke_close_clicked();
             }
+            // The layout is the classic window's: from a skin, back to it.
+            if let Some(skins) = skins.upgrade().filter(|skins| skins.showing().is_some()) {
+                skins.back_to_classic();
+            }
             if let Some(window) = window_weak.upgrade() {
                 if !window.get_layout_editing() {
                     window.invoke_layout_edit_toggled();
                 }
-                raise(&window);
+                raise(window.window());
             }
         });
     }
@@ -2250,7 +2258,11 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let media_keys = media_keys.clone();
         let window_weak = window.as_weak();
         window.on_seek_requested(move |position_seconds| {
-            let position = Duration::from_secs_f32(position_seconds.max(0.0));
+            // Not a time at all (from a plugin or a skin, say): no seek.
+            let Ok(position) = Duration::try_from_secs_f32(position_seconds.max(0.0)) else {
+                tracing::warn!("seek to {position_seconds} s: not a time");
+                return;
+            };
             engine.send(EngineCommand::Seek(position));
             if let Some(media) = media_keys.borrow_mut().as_mut() {
                 media.seeked(position);
@@ -2298,6 +2310,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             });
         }
         window.on_volume_changed(move |volume| {
+            if volume.is_nan() {
+                tracing::warn!("volume set to NaN: ignored");
+                return;
+            }
             let volume = volume.clamp(0.0, 1.0);
             // Any volume set -- the slider, the media keys -- unmutes.
             muted_from.set(None);
@@ -2384,7 +2400,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let timer = Rc::downgrade(&media_keys_timer);
         media_keys_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             let Some(window) = window_weak.upgrade() else { return };
-            let handle = native_window_handle(&window);
+            let handle = native_window_handle(window.window());
             attempts.set(attempts.get() + 1);
             let ready = handle.is_some() || !cfg!(windows);
             if ready {
@@ -2434,6 +2450,19 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     let out_of_sight = OutOfSightCheck::default();
+    // A skin's window is watched as this one is: its frames, and whether
+    // the system says it's covered (each window's own say: one going away
+    // may still send it).
+    let skin_occluded = Rc::new(RefCell::new(Rc::new(Cell::new(false))));
+    {
+        let (frames, skin_occluded) = (frames.clone(), skin_occluded.clone());
+        skins.on_window(move |skin| {
+            let occluded = Rc::new(Cell::new(false));
+            *skin_occluded.borrow_mut() = occluded.clone();
+            watch_skin_window(skin.window(), frames.clone(), occluded);
+        });
+    }
+    let skins_for_poll = skins.clone();
     let display_power = DisplayPower::watch();
     // What the engine was last told, so it's only told about changes.
     let spectrum_requested = Cell::new(None);
@@ -2582,7 +2611,15 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         // soon as it can. (A window starved of frames still is: that keeps a
         // frame asked for, which a Wayland compositor answers once the
         // window is in sight again.)
-        let unseen = occluded.get() || out_of_sight.get(&window) || display_power.is_off();
+        //
+        // With a skin showing, the classic window is hidden: what counts is
+        // the skin's window, which shows the position and lyric line (set
+        // here, and passed on to it) but none of the classic panels.
+        let skin = skins_for_poll.window().and_then(|skin| skin.upgrade());
+        let unseen = match &skin {
+            Some(skin) => skin_occluded.borrow().get() || out_of_sight.get(skin.window()),
+            None => occluded.get() || out_of_sight.get(window.window()),
+        } || display_power.is_off();
         // The VNL panel's record, below the display's own rate, turns by
         // this tick too (see `VinylClock`): it then comes at the higher of
         // the two rates, and the visualizations update only at theirs --
@@ -2594,8 +2631,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         // The focus view covers the panels (they aren't drawn under it):
         // only what it shows itself counts as on screen.
         let focus_open = window.get_focus_open();
-        let panel_shown = |kind: &str| !focus_open && window.get_panel_slots().iter().any(|slot| slot.kind == kind);
-        let vinyl_shown = panel_shown("vinyl") || (focus_open && window.get_focus_tab() == "vinyl");
+        let classic = skin.is_none();
+        let panel_shown = |kind: &str| classic && !focus_open && window.get_panel_slots().iter().any(|slot| slot.kind == kind);
+        let vinyl_shown = panel_shown("vinyl") || (classic && focus_open && window.get_focus_tab() == "vinyl");
         let vinyl_ticks = vinyl_fps < 120 && playback_state.get() == PlaybackState::Playing && vinyl_shown;
         let tick_fps = if vinyl_ticks { visualization_fps.max(vinyl_fps) } else { visualization_fps };
         let now = std::time::Instant::now();
@@ -2619,7 +2657,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             frames.changed();
         }
         if frames.take_probe() {
-            window.window().request_redraw();
+            match &skin {
+                Some(skin) => skin.window().request_redraw(),
+                None => window.window().request_redraw(),
+            }
         }
         let hidden = unseen || frames.starved();
         let spectrum_shown = settings.borrow().show_visualizations && panel_shown("spectrum");
@@ -2642,7 +2683,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             .map(|media| std::iter::from_fn(|| media.try_recv()).collect())
             .unwrap_or_default();
         for action in actions {
-            apply_media_action(&window, &clock, action);
+            let shown = skin.as_ref().map_or(window.window(), |skin| skin.window());
+            apply_media_action(&window, shown, &clock, action);
         }
         while let Some(event) = presence.try_recv_event() {
             if let Some(settings_window) = settings_window_weak.upgrade() {
@@ -2668,6 +2710,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     });
 
     UiHandles {
+        skins,
         queue: queue.clone(),
         event_poll_timer,
         properties_window,
@@ -3356,7 +3399,8 @@ fn track_info_rows(track: &Track) -> Vec<InfoRow> {
 /// on-screen controls, so both behave identically. Seeks go from the
 /// `clock`, not the window: media keys work while it's minimized, when
 /// the position isn't shown.
-fn apply_media_action(window: &MainWindow, clock: &PlaybackClock, action: MediaAction) {
+/// `shown` is the window showing: the classic one, or a skin's.
+fn apply_media_action(window: &MainWindow, shown: &slint::Window, clock: &PlaybackClock, action: MediaAction) {
     match action {
         MediaAction::Play => window.invoke_menu_play_clicked(),
         MediaAction::Pause => window.invoke_menu_pause_clicked(),
@@ -3373,22 +3417,22 @@ fn apply_media_action(window: &MainWindow, clock: &PlaybackClock, action: MediaA
             window.set_volume(volume);
             window.invoke_volume_changed(volume);
         }
-        MediaAction::Raise => raise(window),
+        MediaAction::Raise => raise(shown),
         MediaAction::Quit => window.invoke_exit_clicked(),
     }
 }
 
-/// Brings the main window to the front, minimized or not. Slint's `show`
+/// Brings the main window (a skin's, when one shows) to the front, minimized or not. Slint's `show`
 /// only maps a hidden window; un-minimizing and focusing it is up to
 /// winit. On Wayland, an app can neither tell it's minimized nor raise
 /// itself outright: it asks the compositor to activate the window, which
 /// restores it -- or, if the compositor won't hand focus over, flags it in
 /// the task bar instead. winit only makes that request when asked for the
 /// user's attention (its `focus_window` does nothing there).
-fn raise(window: &MainWindow) {
+fn raise(window: &slint::Window) {
     use slint::winit_030::WinitWindowAccessor;
     let _ = window.show();
-    window.window().with_winit_window(|winit| {
+    window.with_winit_window(|winit| {
         // `None` on Wayland, which would only warn that it can't.
         if winit.is_minimized() == Some(true) {
             winit.set_minimized(false);
@@ -3408,16 +3452,16 @@ fn raise(window: &MainWindow) {
 /// The main window's native handle where the OS media controls need one
 /// (Windows' SMTC) or it's asked about (`is_cloaked`); `None` elsewhere.
 #[cfg(windows)]
-fn native_window_handle(window: &MainWindow) -> Option<*mut std::ffi::c_void> {
+fn native_window_handle(window: &slint::Window) -> Option<*mut std::ffi::c_void> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match window.window().window_handle().window_handle().ok()?.as_raw() {
+    match window.window_handle().window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
         _ => None,
     }
 }
 
 #[cfg(not(windows))]
-fn native_window_handle(_window: &MainWindow) -> Option<*mut std::ffi::c_void> {
+fn native_window_handle(_window: &slint::Window) -> Option<*mut std::ffi::c_void> {
     None
 }
 
@@ -3992,6 +4036,64 @@ fn wire_layout_presets(
             }
         });
     }
+}
+
+/// Skins (`crate::skins`): the plugins' skins offered in Preferences >
+/// Appearance, the one chosen shown once the app starts
+/// ([`crate::skins::Skins::show_at_start`]), and why one isn't, if it isn't.
+fn wire_skins(
+    window: &MainWindow,
+    settings_window: &SettingsWindow,
+    settings: &Rc<RefCell<Settings>>,
+    store: &Rc<Store>,
+    extensions: &Rc<crate::ui_extensions::UiExtensions>,
+    notice: &Rc<StatusNotice>,
+) -> Rc<crate::skins::Skins> {
+    let skins = crate::skins::Skins::new(window, settings.clone(), store.clone(), crate::settings::config_dir().join("skin-api"));
+    skins.set_available(extensions.skins());
+    let show_choices = {
+        let (skins, settings_window) = (Rc::downgrade(&skins), settings_window.as_weak());
+        move || {
+            let (Some(skins), Some(settings_window)) = (skins.upgrade(), settings_window.upgrade()) else { return };
+            let available = skins.available();
+            let chosen = skins.chosen();
+            let titles: Vec<slint::SharedString> =
+                std::iter::once("Classic".to_string()).chain(available.iter().map(|s| s.title())).map(Into::into).collect();
+            settings_window.set_skin_choices(ModelRc::from(Rc::new(VecModel::from(titles))));
+            let index = available.iter().position(|s| s.id() == chosen).map_or(0, |i| i + 1);
+            settings_window.set_skin_index(index as i32);
+            settings_window.set_skin_error(skins.error().into());
+        }
+    };
+    show_choices();
+    skins.on_change(show_choices);
+    {
+        let notice = notice.clone();
+        skins.on_error(move |message| {
+            // The first line in the status bar; all of it in Preferences.
+            notice.show(message.lines().next().unwrap_or_default().to_string());
+        });
+    }
+    {
+        let skins = Rc::downgrade(&skins);
+        settings_window.on_skin_chosen(move |index| {
+            let Some(skins) = skins.upgrade() else { return };
+            let id = match usize::try_from(index - 1) {
+                Ok(i) => skins.available().get(i).map(crate::skins::SkinFile::id).unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            skins.choose(&id);
+        });
+    }
+    {
+        let (skins, extensions_weak) = (Rc::downgrade(&skins), Rc::downgrade(extensions));
+        extensions.on_change(move || {
+            if let (Some(skins), Some(extensions)) = (skins.upgrade(), extensions_weak.upgrade()) {
+                skins.set_available(extensions.skins());
+            }
+        });
+    }
+    skins
 }
 
 /// A short notice in the status bar ("Queued: Night Train"), over the
@@ -4588,16 +4690,15 @@ struct OutOfSightCheck {
 }
 
 impl OutOfSightCheck {
-    fn get(&self, window: &MainWindow) -> bool {
+    fn get(&self, window: &slint::Window) -> bool {
         use slint::winit_030::WinitWindowAccessor;
         if let Some((at, out_of_sight)) = self.last.get() {
             if at.elapsed() < OUT_OF_SIGHT_CHECK_INTERVAL {
                 return out_of_sight;
             }
         }
-        let out_of_sight = window.window().is_minimized()
+        let out_of_sight = window.is_minimized()
             || window
-                .window()
                 .with_winit_window(|winit| winit.is_minimized())
                 .flatten()
                 .unwrap_or(false)
@@ -4607,10 +4708,35 @@ impl OutOfSightCheck {
     }
 }
 
+/// Watches a skin's window as the classic one is watched: every frame
+/// drawn told to `frames`, the GPU's errors survived (see
+/// `report_renderer`), and whether it's covered kept in `occluded`.
+fn watch_skin_window(window: &slint::Window, frames: Rc<FrameWatch>, occluded: Rc<Cell<bool>>) {
+    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+    let result = window.set_rendering_notifier(move |state, api| match state {
+        slint::RenderingState::AfterRendering => frames.drawn(),
+        slint::RenderingState::RenderingSetup => {
+            if let slint::GraphicsAPI::WGPU30 { device, .. } = api {
+                survive_gpu_errors(device);
+            }
+        }
+        _ => {}
+    });
+    if let Err(e) = result {
+        tracing::debug!("skin window: no rendering notifier: {e}");
+    }
+    window.on_winit_window_event(move |_, event| {
+        if let WindowEvent::Occluded(now) = event {
+            occluded.set(*now);
+        }
+        EventResult::Propagate
+    });
+}
+
 /// Whether Windows keeps the window from being shown though it's open --
 /// on another virtual desktop, say.
 #[cfg(windows)]
-fn is_cloaked(window: &MainWindow) -> bool {
+fn is_cloaked(window: &slint::Window) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     let Some(hwnd) = native_window_handle(window) else {
@@ -4630,7 +4756,7 @@ fn is_cloaked(window: &MainWindow) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_cloaked(_window: &MainWindow) -> bool {
+fn is_cloaked(_window: &slint::Window) -> bool {
     false
 }
 

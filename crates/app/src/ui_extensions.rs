@@ -27,6 +27,7 @@ pub struct Preset {
 pub struct UiExtensions {
     plugin_presets: RefCell<Vec<Preset>>,
     panels: RefCell<Vec<LoadedPanel>>,
+    skins: RefCell<Vec<crate::skins::SkinFile>>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
 }
 
@@ -60,6 +61,18 @@ impl UiExtensions {
             *self.plugin_presets.borrow_mut() = presets;
             self.changed();
         }
+    }
+
+    /// The plugins' skins, after a load.
+    pub fn set_skins(&self, skins: Vec<crate::skins::SkinFile>) {
+        if *self.skins.borrow() != skins {
+            *self.skins.borrow_mut() = skins;
+            self.changed();
+        }
+    }
+
+    pub fn skins(&self) -> Vec<crate::skins::SkinFile> {
+        self.skins.borrow().clone()
     }
 
     /// The scripts' panels now. Listeners hear of it only when panels come

@@ -24,16 +24,16 @@ The **Lyrics** panel (LYR) shows the playing song's lyrics. They scroll with the
 
 ![The four looks: Scroll, Prompter, Big LCD and Segment display](images/lyrics-looks.jpg)
 
-Besides the plain look, the lyrics can wear one of four looks:
+Besides **Plain** (clean lines in the app's own colours, the look they start with), the lyrics can wear one of four looks:
 
 - **Scroll**: ink on parchment, between two wooden rods.
 - **Prompter**: big white text on black, like a teleprompter. The line being sung sits at the orange arrow. Choose small, medium or large text.
 - **Big LCD**: a backlit display showing the line being sung and the next one. Choose a green, amber or blue backlight.
 - **Segment display**: lit segments, like a car stereo's or a hi-fi deck's display, with the unlit segments faintly showing. A line too long for the display steps along as it's sung. Choose cyan (like a vacuum-fluorescent display), red or green. The display has capital letters, digits and a few signs only, so accents are dropped ("é" shows as "E").
 
-Pick a look in **Preferences › Lyrics**, which shows a preview of it. On the panel, the first button at the top left switches the look on and off, and the one beside it opens those preferences. The looks also show in the focus view's **Lyrics** tab.
+Pick a look in **Preferences › Lyrics** by clicking its card; the preview below shows it. On the panel, the first button at the top left switches between Plain and the look you picked last, and the one beside it opens those preferences. The looks also show in the focus view's **Lyrics** tab.
 
-![Preferences › Lyrics: the four looks, the colour of the segment display, and a preview](images/lyrics-settings.jpg)
+![Preferences › Lyrics: Plain and the four looks, the Big LCD's backlight, and a preview](images/lyrics-settings.jpg)
 
 To add or fix lyrics, click **Add lyrics** or **Edit lyrics** in the panel. In the lyrics editor:
 

@@ -82,6 +82,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("release", "window, x, y: lets go of the button a drag kept down"),
     ("queue", "what plays next: the queued tracks and where the playlist goes on (indices and titles)"),
     ("queue_action", "action: add / play_next (index: playlist row), move (from, to), remove / play_queued (position), play_upcoming (position), clear"),
+    ("skin", "the skins plugins bring, the one chosen and showing, and why not if not; choose: a skin's id, or \"\" for the classic window"),
     ("layout", "the layouts View > Layouts offers and the panels placed (kind, label, where); choose: a layout's title, or \"mine\" for My Layout"),
     ("view", "focus: open or close the focus view, tab: album / vinyl / lyrics / queue, queue: open or close the queue sheet"),
     ("commands", "this list"),
@@ -262,15 +263,22 @@ fn arg_str<'a>(request: &'a Value, key: &str) -> Result<&'a str, String> {
     request.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: text"))
 }
 
-/// A window by name, as a `slint::Window`.
-fn window<'a>(app: &'a UiHandles, main: &'a ui::MainWindow, name: &str) -> Result<&'a slint::Window, String> {
+/// A window by name, as a `slint::Window`. `skin`: the skin's window, when
+/// one is showing (the main window is then hidden).
+fn window<'a>(
+    app: &'a UiHandles,
+    main: &'a ui::MainWindow,
+    skin: Option<&'a slint_interpreter::ComponentInstance>,
+    name: &str,
+) -> Result<&'a slint::Window, String> {
     Ok(match name {
         "" | "main" => main.window(),
+        "skin" => skin.ok_or("no skin is showing (see the skin command)")?.window(),
         "settings" => app.settings_window.window(),
         "statistics" => app.stats_window.window(),
         "docs" => app.docs_window.window(),
         "about" => app.about_window.window(),
-        other => return Err(format!("no window {other:?}: main, settings, statistics, docs or about")),
+        other => return Err(format!("no window {other:?}: main, skin, settings, statistics, docs or about")),
     })
 }
 
@@ -278,6 +286,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
     let main = app.main_window.upgrade().ok_or("the main window is gone")?;
     let cmd = arg_str(request, "cmd")?;
     let window_name = request.get("window").and_then(Value::as_str).unwrap_or("");
+    let skin = app.skins.window().and_then(|w| w.upgrade());
     let done = Ok(Value::Null);
     match cmd {
         "commands" => Ok(COMMANDS.iter().map(|(c, args)| json!({"cmd": c, "args": args})).collect()),
@@ -407,12 +416,12 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
                     main.invoke_modal_closed(modal);
                 }
             } else {
-                window(app, &main, window_name)?.hide().map_err(|e| e.to_string())?;
+                window(app, &main, skin.as_ref(), window_name)?.hide().map_err(|e| e.to_string())?;
             }
             done
         }
         "screenshot" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             if !target.is_visible() {
                 return Err(format!("the {} window isn't open", if window_name.is_empty() { "main" } else { window_name }));
             }
@@ -451,7 +460,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
             Ok(json!({"path": path.display().to_string(), "width": picture.width(), "height": picture.height(), "scale": scale, "zoom": zoom, "region": region}))
         }
         "click" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             let position = LogicalPosition::new(arg_f64(request, "x")? as f32, arg_f64(request, "y")? as f32);
             let button = PointerEventButton::Left;
             target.dispatch_event(WindowEvent::PointerMoved { position });
@@ -460,13 +469,13 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
             done
         }
         "hover" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             let position = LogicalPosition::new(arg_f64(request, "x")? as f32, arg_f64(request, "y")? as f32);
             target.dispatch_event(WindowEvent::PointerMoved { position });
             done
         }
         "scroll" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             let position = LogicalPosition::new(arg_f64(request, "x")? as f32, arg_f64(request, "y")? as f32);
             let delta_y = request.get("dy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let delta_x = request.get("dx").and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -475,7 +484,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
             done
         }
         "key" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             let text = arg_str(request, "text")?;
             if text.chars().count() > 1000 {
                 return Err("text: at most 1000 characters at a time".into());
@@ -542,7 +551,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
             done
         }
         "drag" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             let point = |key: &str| -> Result<LogicalPosition, String> {
                 let p = request.get(key).ok_or_else(|| format!("needs {key}: {{x, y}}"))?;
                 Ok(LogicalPosition::new(arg_f64(p, "x")? as f32, arg_f64(p, "y")? as f32))
@@ -563,7 +572,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
             done
         }
         "release" => {
-            let target = window(app, &main, window_name)?;
+            let target = window(app, &main, skin.as_ref(), window_name)?;
             let position = LogicalPosition::new(arg_f64(request, "x")? as f32, arg_f64(request, "y")? as f32);
             target.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
             done
@@ -616,6 +625,21 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
                 main.set_queue_open(open);
             }
             Ok(json!({"focus": main.get_focus_open(), "tab": main.get_focus_tab().as_str(), "queue": main.get_queue_open()}))
+        }
+        "skin" => {
+            if let Some(id) = request.get("choose").and_then(Value::as_str) {
+                if !id.is_empty() && !app.skins.available().iter().any(|s| s.id() == id) {
+                    return Err(format!("no skin {id:?} (see the skin command)"));
+                }
+                app.skins.choose(id);
+            }
+            let skins: Vec<Value> = app.skins.available().iter().map(|s| json!({"id": s.id(), "title": s.title()})).collect();
+            Ok(json!({
+                "skins": skins,
+                "chosen": app.skins.chosen(),
+                "showing": app.skins.showing().map(|s| s.id()),
+                "error": app.skins.error(),
+            }))
         }
         "layout" => {
             if let Some(choice) = request.get("choose").and_then(Value::as_str) {

@@ -1,0 +1,585 @@
+// Shelf: an example skin. Your playlists on a shelf at the side, the songs
+// in the middle, what's playing on the right, and the controls along the
+// bottom -- a whole different window over the same player.
+//
+// Everything it shows comes from `Player` (see the skin API, `@openbar`),
+// and everything it does goes through `Player`'s callbacks. It follows the
+// user's theme through `Colors`. Edit it while it's showing: it's compiled
+// again when you save.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Player, Colors, Row, Track, Playlist } from "@openbar";
+
+// -- Small parts -----------------------------------------------------------
+
+/// A drawn icon (24x24 view box), so it looks the same with every font.
+component Icon inherits Path {
+    in property <color> tint: Colors.text;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.tint;
+    stroke-width: 0;
+}
+
+component IconButton inherits Rectangle {
+    in property <string> shape;
+    in property <length> size: 20px;
+    in property <bool> active;
+    in property <string> label;
+    callback clicked();
+    width: 36px;
+    height: 36px;
+    border-radius: self.height / 2;
+    background: touch.has-hover ? Colors.text.transparentize(0.9) : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        width: root.size;
+        height: root.size;
+        commands: root.shape;
+        tint: root.active ? Colors.accent : touch.has-hover ? Colors.text : Colors.text-muted;
+    }
+    // The dot under a switched-on button.
+    if root.active: Rectangle {
+        y: parent.height - 6px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Colors.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Icon shapes.
+global Shapes {
+    out property <string> play: "M8 5 L19 12 L8 19 Z";
+    out property <string> pause: "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z";
+    out property <string> next: "M6 6 L14 12 L6 18 Z M15 6 H18 V18 H15 Z";
+    out property <string> previous: "M18 6 L10 12 L18 18 Z M6 6 H9 V18 H6 Z";
+    out property <string> shuffle: "M3 7 H7 L15 17 H19 V15 L22 18 L19 21 V19 H14 L6 9 H3 Z M3 17 H7 L9.5 14 L10.8 15.6 L8 19 H3 Z M14 5 H19 V3 L22 6 L19 9 V7 H15 L12.6 10 L11.3 8.4 Z";
+    out property <string> repeat: "M5 9 C5 7 6.5 6 8 6 H17 V3 L21 7 L17 11 V8 H8 C7.3 8 7 8.4 7 9 V12 H5 Z M19 15 C19 17 17.5 18 16 18 H7 V21 L3 17 L7 13 V16 H16 C16.7 16 17 15.6 17 15 V12 H19 Z";
+    out property <string> speaker: "M4 9 H8 L13 5 V19 L8 15 H4 Z M15.5 8.5 C17 10 17 14 15.5 15.5 L14.4 14.4 C15.3 13.4 15.3 10.6 14.4 9.6 Z";
+    out property <string> muted: "M4 9 H8 L13 5 V19 L8 15 H4 Z M15 9.4 L16.4 8 L18.5 10.1 L20.6 8 L22 9.4 L19.9 11.5 L22 13.6 L20.6 15 L18.5 12.9 L16.4 15 L15 13.6 L17.1 11.5 Z";
+    out property <string> disc: "M12 3 A9 9 0 1 1 11.99 3 Z M12 10 A2 2 0 1 0 12.01 10 Z";
+    out property <string> list: "M4 6 H20 V8 H4 Z M4 11 H20 V13 H4 Z M4 16 H14 V18 H4 Z";
+    out property <string> add: "M11 4 H13 V11 H20 V13 H13 V20 H11 V13 H4 V11 H11 Z";
+}
+
+/// A cover, or a disc when there's none.
+component Cover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-cover;
+    border-radius: 4px;
+    clip: true;
+    background: Colors.sunken;
+    if root.has-cover: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: cover;
+    }
+    if !root.has-cover: Icon {
+        width: parent.width * 0.5;
+        height: parent.height * 0.5;
+        commands: Shapes.disc;
+        tint: Colors.text-muted.transparentize(0.4);
+    }
+}
+
+/// The progress bar: thin until hovered, then thicker with a knob; click or
+/// drag anywhere along it to go there.
+component ProgressBar inherits Rectangle {
+    in property <float> position;
+    in property <float> duration;
+    callback seek(float);
+    height: 16px;
+    property <float> shown: touch.pressed ? Math.clamp(touch.mouse-x / self.width, 0, 1)
+        : root.duration > 0 ? Math.clamp(root.position / root.duration, 0, 1) : 0;
+    property <bool> hot: touch.has-hover || touch.pressed;
+    accessible-role: slider;
+    accessible-label: "Position";
+    accessible-value: Math.round(root.position) + " s";
+    track := Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.hot ? 6px : 4px;
+        border-radius: self.height / 2;
+        background: Colors.text.transparentize(0.75);
+        animate height { duration: 120ms; }
+        Rectangle {
+            x: 0;
+            width: parent.width * root.shown;
+            border-radius: parent.border-radius;
+            background: root.hot ? Colors.accent : Colors.text;
+        }
+    }
+    if root.hot: Rectangle {
+        x: parent.width * root.shown - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Colors.text;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000080;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && root.duration > 0 {
+                root.seek(Math.clamp(self.mouse-x / root.width, 0, 1) * root.duration);
+            }
+        }
+    }
+}
+
+/// A thin slider for the volume.
+component VolumeBar inherits Rectangle {
+    in property <float> value;
+    callback changed(float);
+    height: 16px;
+    property <float> shown: touch.pressed ? Math.clamp(touch.mouse-x / self.width, 0, 1) : root.value;
+    accessible-role: slider;
+    accessible-label: "Volume";
+    accessible-value: Math.round(root.value * 100) + "%";
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Colors.text.transparentize(0.75);
+        Rectangle {
+            x: 0;
+            width: parent.width * root.shown;
+            border-radius: 2px;
+            background: touch.has-hover ? Colors.accent : Colors.text;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        moved => { if self.pressed { root.changed(Math.clamp(self.mouse-x / root.width, 0, 1)); } }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up { root.changed(Math.clamp(self.mouse-x / root.width, 0, 1)); }
+        }
+    }
+}
+
+/// A rounded card the panels sit on.
+component Card inherits Rectangle {
+    border-radius: 8px;
+    background: Colors.surface;
+    clip: true;
+}
+
+// -- The shelf: the user's playlists ---------------------------------------
+
+component Shelf inherits Card {
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            Text {
+                text: "Your Playlists";
+                font-size: 15px;
+                font-weight: 700;
+                color: Colors.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                shape: Shapes.add;
+                label: "Add songs";
+                clicked => { Player.open-files(); }
+            }
+        }
+        ScrollView {
+            VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                for playlist[i] in Player.playlists: Rectangle {
+                    height: 56px;
+                    border-radius: 6px;
+                    background: playlist.current ? Colors.text.transparentize(0.9)
+                        : row-touch.has-hover ? Colors.text.transparentize(0.95) : transparent;
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: 12px;
+                        // A tile for the playlist.
+                        Rectangle {
+                            width: 44px;
+                            border-radius: 4px;
+                            background: @linear-gradient(135deg, Colors.accent 0%, Colors.accent.darker(0.6) 100%);
+                            Icon {
+                                width: 22px;
+                                height: 22px;
+                                commands: Shapes.list;
+                                tint: Colors.accent-text;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: playlist.title;
+                                color: playlist.current ? Colors.accent : Colors.text;
+                                font-size: 14px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: "Playlist";
+                                color: Colors.text-muted;
+                                font-size: 12px;
+                            }
+                        }
+                    }
+                    row-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Player.choose-playlist(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -- The middle: the playlist's songs --------------------------------------
+
+component SongList inherits Card {
+    background: @linear-gradient(180deg, Colors.accent.transparentize(0.7) 0%, Colors.surface 45%);
+    VerticalLayout {
+        // The heading: the playlist, and a big play button.
+        VerticalLayout {
+            padding: 20px;
+            padding-bottom: 0px;
+            spacing: 2px;
+            vertical-stretch: 0;
+            Text {
+                text: "Playlist";
+                color: Colors.text-muted;
+                font-size: 12px;
+            }
+            Text {
+                text: Player.playlist-name;
+                color: Colors.text;
+                font-size: 40px;
+                font-weight: 800;
+                overflow: elide;
+            }
+            Text {
+                text: Player.playlist-summary;
+                color: Colors.text-muted;
+                font-size: 13px;
+            }
+            HorizontalLayout {
+                padding-top: 16px;
+                padding-bottom: 12px;
+                alignment: start;
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    border-radius: 26px;
+                    background: big-play.has-hover ? Colors.accent.brighter(0.15) : Colors.accent;
+                    accessible-role: button;
+                    accessible-label: Player.playing ? "Pause" : "Play";
+                    Icon {
+                        width: 24px;
+                        height: 24px;
+                        commands: Player.playing ? Shapes.pause : Shapes.play;
+                        tint: Colors.accent-text;
+                    }
+                    big-play := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Player.play-pause(); }
+                    }
+                }
+            }
+        }
+        // A ListView makes only the rows on screen, so a playlist of
+        // thousands of songs scrolls as smoothly as one of ten.
+        ListView {
+            vertical-stretch: 1;
+            for row in Player.playlist: Rectangle {
+                height: row.is-header ? 64px : 44px;
+                // Inside the list's margins.
+                Rectangle {
+                    x: 20px;
+                    width: parent.width - 40px;
+                    border-radius: 4px;
+                    background: !row.is-header && song-touch.has-hover ? Colors.text.transparentize(0.92) : transparent;
+                    // An album: its cover and name.
+                    if row.is-header: HorizontalLayout {
+                        padding-top: 14px;
+                        padding-bottom: 4px;
+                        spacing: 12px;
+                        Cover {
+                            width: 46px;
+                            source: row.cover;
+                            has-cover: row.has-cover;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: row.group-subtitle; color: Colors.text; font-size: 15px; font-weight: 700; overflow: elide; }
+                            Text { text: row.group-title + (row.group-date != "" ? " \u{2022} " + row.group-date : ""); color: Colors.text-muted; font-size: 12px; overflow: elide; }
+                        }
+                    }
+                    // A song.
+                    if !row.is-header: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 16px;
+                        Text {
+                            width: 24px;
+                            text: row.track-number;
+                            color: row.is-current ? Colors.accent : Colors.text-muted;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: row.title; color: row.is-current ? Colors.accent : Colors.text; font-size: 14px; overflow: elide; }
+                            Text { text: row.artist; color: Colors.text-muted; font-size: 12px; overflow: elide; }
+                        }
+                        Text {
+                            text: row.duration;
+                            color: Colors.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                    song-touch := TouchArea {
+                        enabled: !row.is-header;
+                        mouse-cursor: pointer;
+                        double-clicked => { Player.play-row(row.track-index); }
+                        pointer-event(event) => {
+                            // Middle click: to the queue.
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.middle {
+                                Player.add-to-queue(row.track-index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -- The right: what's playing, and what's next ----------------------------
+
+component NextSong inherits Rectangle {
+    in property <Track> song;
+    in property <bool> queued;
+    callback clicked();
+    height: 48px;
+    border-radius: 4px;
+    background: touch.has-hover ? Colors.text.transparentize(0.92) : transparent;
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 10px;
+        Cover {
+            width: 40px;
+            source: root.song.cover;
+            has-cover: root.song.has-cover;
+        }
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.song.title; color: root.queued ? Colors.accent : Colors.text; font-size: 13px; overflow: elide; }
+            Text { text: root.song.artist; color: Colors.text-muted; font-size: 12px; overflow: elide; }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component NowPlaying inherits Card {
+    ScrollView {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            alignment: start;
+            Text {
+                text: Player.has-now ? Player.album : "Nothing playing";
+                color: Colors.text;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Cover {
+                height: self.width;
+                border-radius: 8px;
+                source: Player.cover;
+                has-cover: Player.has-cover;
+            }
+            Text {
+                text: Player.title;
+                color: Colors.text;
+                font-size: 22px;
+                font-weight: 800;
+                wrap: word-wrap;
+            }
+            Text {
+                text: Player.artist;
+                color: Colors.text-muted;
+                font-size: 14px;
+            }
+            // The line being sung, if the song has lyrics.
+            if Player.lyrics-synced && Player.lyric-line >= 0: Rectangle {
+                border-radius: 8px;
+                background: Colors.accent.transparentize(0.8);
+                height: lyric.preferred-height + 24px;
+                lyric := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: Player.lyrics[Player.lyric-line].text;
+                    color: Colors.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+            }
+            if Player.queued.length > 0 || Player.upcoming.length > 0: Text {
+                text: "Next up";
+                color: Colors.text;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            for song[i] in Player.queued: NextSong {
+                song: song;
+                queued: true;
+                clicked => { Player.play-queued(i); }
+            }
+            for song[i] in Player.upcoming: NextSong {
+                song: song;
+                visible: i < 5;
+                height: i < 5 ? 48px : 0;
+                clicked => { Player.play-upcoming(i); }
+            }
+        }
+    }
+}
+
+// -- The bottom: the controls ----------------------------------------------
+
+component Controls inherits Rectangle {
+    height: 84px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        spacing: 16px;
+        // What's playing.
+        HorizontalLayout {
+            width: 30%;
+            spacing: 12px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Cover {
+                    width: 56px;
+                    height: 56px;
+                    source: Player.cover;
+                    has-cover: Player.has-cover;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Text { text: Player.title; color: Colors.text; font-size: 14px; overflow: elide; }
+                Text { text: Player.artist; color: Colors.text-muted; font-size: 12px; overflow: elide; }
+            }
+        }
+        // The buttons, and the progress bar under them.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+                IconButton { shape: Shapes.shuffle; label: "Shuffle"; active: Player.shuffle; clicked => { Player.toggle-shuffle(); } }
+                IconButton { shape: Shapes.previous; label: "Previous"; clicked => { Player.previous(); } }
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: play-touch.has-hover ? Colors.text.darker(0.1) : Colors.text;
+                    accessible-role: button;
+                    accessible-label: Player.playing ? "Pause" : "Play";
+                    Icon {
+                        width: 20px;
+                        height: 20px;
+                        commands: Player.playing ? Shapes.pause : Shapes.play;
+                        tint: Colors.background;
+                    }
+                    play-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Player.play-pause(); }
+                    }
+                }
+                IconButton { shape: Shapes.next; label: "Next"; clicked => { Player.next(); } }
+                IconButton {
+                    shape: Shapes.repeat;
+                    label: "Repeat: " + Player.repeat;
+                    active: Player.repeat != "off";
+                    clicked => { Player.cycle-repeat(); }
+                    // "1" on it when it repeats this song.
+                    if Player.repeat == "one": Text {
+                        x: parent.width - 12px;
+                        y: 2px;
+                        text: "1";
+                        font-size: 9px;
+                        font-weight: 800;
+                        color: Colors.accent;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: Player.position-text; color: Colors.text-muted; font-size: 11px; vertical-alignment: center; width: 36px; horizontal-alignment: right; }
+                ProgressBar {
+                    horizontal-stretch: 1;
+                    position: Player.position;
+                    duration: Player.duration;
+                    seek(at) => { Player.seek(at); }
+                }
+                Text { text: Player.duration-text; color: Colors.text-muted; font-size: 11px; vertical-alignment: center; width: 36px; }
+            }
+        }
+        // The volume.
+        HorizontalLayout {
+            width: 30%;
+            alignment: end;
+            spacing: 6px;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                shape: Player.muted ? Shapes.muted : Shapes.speaker;
+                label: Player.muted ? "Unmute" : "Mute";
+                clicked => { Player.toggle-mute(); }
+            }
+            VolumeBar {
+                y: (parent.height - self.height) / 2;
+                width: 110px;
+                value: Player.muted ? 0 : Player.volume;
+                changed(v) => { Player.set-volume(v); }
+            }
+        }
+    }
+}
+
+// -- The window ------------------------------------------------------------
+
+export component Skin inherits Rectangle {
+    background: Colors.background;
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 8px;
+            padding-bottom: 0;
+            spacing: 8px;
+            Shelf { width: Math.clamp(root.width * 0.24, 200px, 320px); }
+            SongList { horizontal-stretch: 1; }
+            // Wide enough: what's playing at the side.
+            if root.width > 900px: NowPlaying { width: Math.clamp(root.width * 0.24, 240px, 340px); }
+        }
+        Controls {}
+    }
+}

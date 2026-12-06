@@ -24,7 +24,10 @@ export global LyricsLooks {
         if style == "segment" {
             return @image-url("assets/icons/segment.svg");
         }
-        return @image-url("assets/icons/scroll.svg");
+        if style == "scroll" {
+            return @image-url("assets/icons/scroll.svg");
+        }
+        return @image-url("assets/icons/plain.svg");
     }
     pure public function name(style: string) -> string {
         if style == "prompter" {

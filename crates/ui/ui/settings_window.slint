@@ -567,6 +567,13 @@ export component SettingsWindow inherits Window {
     callback performance-preset-chosen(int);
     /// 0: album view, 1: list view.
     in-out property <int> playlist-view-index: 0;
+    /// "Classic", then the plugins' skins (Preferences > Appearance >
+    /// Skin; see `app::skins`).
+    in property <[string]> skin-choices: ["Classic"];
+    in-out property <int> skin-index: 0;
+    /// Why the chosen skin isn't showing, if it isn't.
+    in property <string> skin-error;
+    callback skin-chosen(int);
     in property <bool> playlist-smart-grouping: false;
     // Holiday logos (see `app::holiday`).
     in property <bool> holiday-logos: true;
@@ -676,9 +683,9 @@ export component SettingsWindow inherits Window {
     // whether it's on, the prompter's size and the LCD's backlight.
     in property <bool> lyrics-themed;
     in property <int> lyrics-theme-index;
-    in property <int> lyrics-prompter-size: 1;
-    in property <int> lyrics-lcd-index;
-    in property <int> lyrics-segment-index;
+    in-out property <int> lyrics-prompter-size: 1;
+    in-out property <int> lyrics-lcd-index;
+    in-out property <int> lyrics-segment-index;
     callback lyrics-segment-chosen(int);
     callback lyrics-themed-toggled(bool);
     callback lyrics-theme-chosen(int);
@@ -725,7 +732,7 @@ export component SettingsWindow inherits Window {
     callback eq-vfd-pick-clicked();
     callback eq-vintage-toggled(bool);
     in property <[string]> eq-preset-names;
-    in property <int> eq-preset-index;
+    in-out property <int> eq-preset-index;
     in property <string> eq-status;
     // Output tab, driven by `app::audio_output`. Index 0 is the system
     // default; bound by index (see `visualization-fps-index`).
@@ -779,6 +786,31 @@ export component SettingsWindow inherits Window {
                         padding: 16px;
                         spacing: 8px;
 
+                        SectionHeading { text: "Skin"; }
+                        GridLayout {
+                            spacing: 8px;
+                            Row {
+                                FieldLabel { text: "Window:"; }
+                                ComboBox {
+                                    model: root.skin-choices;
+                                    current-index <=> root.skin-index;
+                                    selected => { root.skin-chosen(self.current-index); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        HintText {
+                            text: root.skin-choices.length > 1 ? "Classic, or a whole new window from a plugin. Ctrl+Shift+K always brings the classic one back." : "Plugins can bring skins: whole new windows. Ctrl+Shift+K always brings the classic one back.";
+                            more: "A skin replaces the window with one its plugin draws, showing the same player: what's playing, the playlist, the queue. Press Ctrl+Shift+K (Cmd+Shift+K on a Mac) in any skin to come back to the classic window.";
+                        }
+                        if root.skin-error != "": Text {
+                            text: root.skin-error;
+                            color: #e06c5a;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle { height: 8px; }
                         SectionHeading { text: "Playlist"; }
                         GridLayout {
                             spacing: 8px;
@@ -1034,76 +1066,76 @@ export component SettingsWindow inherits Window {
                         alignment: start;
 
                         SectionHeading { text: "Look"; }
-                        HintText { text: "How the lyrics panel shows the words."; more: "Pick a look here. The first button on the lyrics panel switches it on and off; the one beside it opens this page."; }
+                        HintText { text: "How the lyrics panel shows the words."; more: "Pick a look here. The first button on the lyrics panel switches between Plain and the look you picked last; the one beside it opens this page."; }
                         HorizontalLayout {
                             spacing: 8px;
                             LookCard {
                                 horizontal-stretch: 1;
+                                style: "plain";
+                                description: "Clean lines in the app's own colours.";
+                                selected: !root.lyrics-themed;
+                                clicked => { root.lyrics-themed-toggled(false); }
+                            }
+                            LookCard {
+                                horizontal-stretch: 1;
                                 style: "scroll";
                                 description: "Ink on parchment, between wooden rods.";
-                                selected: root.lyrics-theme-index == 0;
+                                selected: root.lyrics-themed && root.lyrics-theme-index == 0;
                                 clicked => { root.lyrics-theme-chosen(0); }
                             }
                             LookCard {
                                 horizontal-stretch: 1;
                                 style: "prompter";
                                 description: "Big text on black, read at an arrow.";
-                                selected: root.lyrics-theme-index == 1;
+                                selected: root.lyrics-themed && root.lyrics-theme-index == 1;
                                 clicked => { root.lyrics-theme-chosen(1); }
                             }
                             LookCard {
                                 horizontal-stretch: 1;
                                 style: "lcd";
                                 description: "A backlit display: this line and the next.";
-                                selected: root.lyrics-theme-index == 2;
+                                selected: root.lyrics-themed && root.lyrics-theme-index == 2;
                                 clicked => { root.lyrics-theme-chosen(2); }
                             }
                             LookCard {
                                 horizontal-stretch: 1;
                                 style: "segment";
                                 description: "Lit segments, like a car stereo's display.";
-                                selected: root.lyrics-theme-index == 3;
+                                selected: root.lyrics-themed && root.lyrics-theme-index == 3;
                                 clicked => { root.lyrics-theme-chosen(3); }
                             }
                         }
-                        CheckBox {
-                            text: "Use this look";
-                            checked: root.lyrics-themed;
-                            toggled => { root.lyrics-themed-toggled(self.checked); }
-                        }
-                        HintText { text: "Off: the plain look, in the app's own colours."; }
-
-                        if root.lyrics-theme-index == 1: GridLayout {
+                        if root.lyrics-themed && root.lyrics-theme-index == 1: GridLayout {
                             spacing: 8px;
                             Row {
                                 FieldLabel { text: "Text size:"; }
                                 ComboBox {
                                     model: ["Small", "Medium", "Large"];
-                                    current-index: root.lyrics-prompter-size;
+                                    current-index <=> root.lyrics-prompter-size;
                                     selected => { root.lyrics-prompter-size-chosen(self.current-index); }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                         }
-                        if root.lyrics-theme-index == 2: GridLayout {
+                        if root.lyrics-themed && root.lyrics-theme-index == 2: GridLayout {
                             spacing: 8px;
                             Row {
                                 FieldLabel { text: "Backlight:"; }
                                 ComboBox {
                                     model: ["Green", "Amber", "Blue"];
-                                    current-index: root.lyrics-lcd-index;
+                                    current-index <=> root.lyrics-lcd-index;
                                     selected => { root.lyrics-lcd-chosen(self.current-index); }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                         }
-                        if root.lyrics-theme-index == 3: GridLayout {
+                        if root.lyrics-themed && root.lyrics-theme-index == 3: GridLayout {
                             spacing: 8px;
                             Row {
                                 FieldLabel { text: "Colour:"; }
                                 ComboBox {
                                     model: ["Cyan (VFD)", "Red (LED)", "Green (LED)"];
-                                    current-index: root.lyrics-segment-index;
+                                    current-index <=> root.lyrics-segment-index;
                                     selected => { root.lyrics-segment-chosen(self.current-index); }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
@@ -1287,7 +1319,7 @@ export component SettingsWindow inherits Window {
                         vfd-pick-clicked => { root.eq-vfd-pick-clicked(); }
                         vintage-toggled(on) => { root.eq-vintage-toggled(on); }
                         preset-names: root.eq-preset-names;
-                        preset-index: root.eq-preset-index;
+                        preset-index <=> root.eq-preset-index;
                         status: root.eq-status;
                         band-changed(band, gain) => { root.eq-band-changed(band, gain); }
                         enabled-toggled(on) => { root.eq-enabled-toggled(on); }

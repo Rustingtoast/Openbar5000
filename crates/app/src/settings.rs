@@ -23,6 +23,9 @@ pub struct Settings {
     /// file opened), changed since or not: not the user's own, so choosing
     /// another doesn't put it in `own_layout`'s place.
     pub layout_chosen: bool,
+    /// The skin shown instead of the classic window (`crate::skins`): its
+    /// id, "" for none.
+    pub skin: String,
     pub theme_id: String,
     pub spectrum: SpectrumConfig,
     pub playback_mode: PlaybackMode,
@@ -119,6 +122,7 @@ impl Default for Settings {
             layout: Layout::default_with(true, true),
             own_layout: None,
             layout_chosen: false,
+            skin: String::new(),
             theme_id: "dark".to_string(),
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
@@ -544,6 +548,7 @@ impl Settings {
             .unwrap_or_else(|| Layout::default_with(settings.show_waveform, settings.show_spectrum));
         settings.own_layout = get("layout_own").and_then(|json| Layout::from_json(&json));
         settings.layout_chosen = get("layout_chosen").is_some_and(|v| v == "true");
+        settings.skin = get("skin").unwrap_or_default();
         settings
     }
 
@@ -637,6 +642,7 @@ impl Settings {
             ("layout", self.layout.to_json()),
             ("layout_own", self.own_layout.as_ref().map_or(String::new(), Layout::to_json)),
             ("layout_chosen", self.layout_chosen.to_string()),
+            ("skin", self.skin.clone()),
         ];
         pairs.extend(lyrics.iter().map(|(key, value)| (*key, value.clone())));
         store.set_settings(&pairs);

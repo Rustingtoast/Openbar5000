@@ -21,6 +21,7 @@ mod editing;
 mod flows;
 mod plugins_and_more;
 mod queue_and_focus;
+mod skins;
 mod windows;
 
 thread_local! {
@@ -105,7 +106,8 @@ impl App {
         window.window().set_size(slint::LogicalSize::new(1200.0, 760.0));
         let engine = Rc::new(PlaybackEngine::spawn());
         let handles = Rc::new(wire(&window, engine, store.clone()));
-        window.show().unwrap();
+        // As `main` does: the chosen skin's window, or this one.
+        handles.skins.show_at_start();
         let app = Self { window, handles, store, dir };
         app.tick(50);
         app

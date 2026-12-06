@@ -22,7 +22,7 @@ export struct LibraryRow {
 export component LibraryView inherits Rectangle {
     in property <[LibraryRow]> rows;
     in property <[string]> groupings;
-    in property <int> grouping-index;
+    in-out property <int> grouping-index;
     in property <string> status;
     in property <bool> has-folders;
     in property <int> selected: -1;
@@ -74,7 +74,7 @@ export component LibraryView inherits Rectangle {
             ComboBox {
                 width: 130px;
                 model: root.groupings;
-                current-index: root.grouping-index;
+                current-index <=> root.grouping-index;
                 selected => { root.grouping-changed(self.current-index); }
             }
             LineEdit {

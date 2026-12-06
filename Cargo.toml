@@ -47,6 +47,16 @@ slint = { version = "1.18", default-features = false, features = [
     "system-tray",
 ] }
 slint-build = "1.18"
+# Skins (`app::skins`): a skin's .slint, compiled when it's chosen. The same
+# feature set as `slint` above, so it shares the app's backend and renderer.
+slint-interpreter = { version = "=1.18.1", default-features = false, features = [
+    "std",
+    "backend-default",
+    "renderer-skia",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+] }
 rustfft = "6.4"
 # Resamples to a rate the output device takes, when it can't play a
 # track's own (see `engine::output::convert`).

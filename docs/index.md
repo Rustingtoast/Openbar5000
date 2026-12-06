@@ -14,7 +14,7 @@ This guide is also built into the app: **Help › Documentation**.
 
 - [Getting started](getting-started.md): install, add your music, play.
 - [Playlists and the library](playlists-and-library.md): playlists, grouping, sorting, the media library.
-- [Layout and panels](layout-and-panels.md): move, split and swap the panels.
+- [Layout and panels](layout-and-panels.md): move, split and swap the panels, or change the whole window with a skin.
 - [Vinyl, lyrics and the equalizer](vinyl-lyrics-equalizer.md): the turning record, synced lyrics, the equalizer.
 - [Themes](themes.md): built-in themes, your own, and theme CSS files.
 - [Statistics and your year in review](statistics.md): what you listened to, and your year in music each December.
@@ -25,6 +25,7 @@ This guide is also built into the app: **Help › Documentation**.
 ## For developers
 
 - [Writing plugins](plugins.md) `DEV`: Lua scripts, theme packs and audio effects, with a full reference of the script API.
+- [Making skins](skins.md) `DEV`: replace the whole window with one you design, with the skin API.
 - [Testing and the MCP server](testing.md) `DEV`: the tests, the remote control, and letting an AI agent drive the app.
 
 ## Get it

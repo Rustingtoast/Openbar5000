@@ -59,6 +59,20 @@ The **focus view** is a big, quiet view of the song playing: the cover with Albu
 
 ![The focus view: the cover large with Album, Vinyl and Lyrics tabs, big controls, and the queue at the side](images/focus-view.jpg)
 
+## Skins: a whole new window
+
+A layout moves the panels around. A **skin** goes further: it replaces the whole window with a different design, drawn by a plugin. Same music, same playlists, same player; only the look changes.
+
+![The Shelf skin, an example that comes with Openbar5000: playlists on the left, the songs by album in the middle, what's playing on the right](images/skin-shelf.jpg)
+
+Choose one in **Preferences › Appearance › Skin**, or in **View › Skin**. Skins come with plugins, so a plugin with a skin must be switched on in Preferences › Plugins first.
+
+Every skin keeps the menu bar at the top, so Preferences and everything else are always one click away. To go back to the classic window, press **Ctrl+Shift+K** (**Cmd+Shift+K** on a Mac) in any skin, or choose View › Skin › Classic.
+
+![View › Skin: Classic, with its shortcut, and the skin showing, ticked](images/skin-menu.jpg)
+
+Want to make one? See [Making skins](skins.md).
+
 ## Next
 
 - [Vinyl, lyrics and the equalizer](vinyl-lyrics-equalizer.md)

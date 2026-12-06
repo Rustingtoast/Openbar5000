@@ -37,6 +37,7 @@ mod resources;
 mod settings;
 mod spectrum_bars;
 mod stats;
+mod skins;
 mod ui_extensions;
 mod stats_view;
 mod store;
@@ -99,7 +100,20 @@ fn main() {
         window.window().set_size(slint::LogicalSize::new(width, height));
     }
 
-    window.run().expect("UI event loop failed");
+    // A skin's window is placed, and its place kept, as this one's is.
+    {
+        let (placement, skins) = (placement.clone(), Rc::downgrade(&ui_handles.skins));
+        let follow = move || {
+            if let Some(skins) = skins.upgrade() {
+                placement.follow_skin(skins.window());
+            }
+        };
+        ui_handles.skins.on_change(follow);
+    }
+    // The chosen skin's window, or this one (see `skins`).
+    ui_handles.skins.show_at_start();
+    slint::run_event_loop().expect("UI event loop failed");
+    let _ = window.hide();
     control::stop();
     ui_handles.quit();
     placement.save();

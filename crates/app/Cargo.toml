@@ -19,6 +19,9 @@ plugin-host.workspace = true
 # to Slint's minor version. Window handles: to attach file dialogs to the
 # window they're opened from (`platform::file_dialog_over`).
 slint = { workspace = true, features = ["unstable-winit-030", "unstable-wgpu-30", "raw-window-handle-06"] }
+slint-interpreter.workspace = true
+# Runs the skin compiler's future (it never waits on anything).
+spin_on = "0.1"
 crossbeam-channel.workspace = true
 discord-rich-presence.workspace = true
 rfd.workspace = true

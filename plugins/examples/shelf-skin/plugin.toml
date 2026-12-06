@@ -1,0 +1,10 @@
+id = "shelf-skin"
+name = "Shelf"
+version = "1.0.0"
+author = "Openbar5000"
+description = "A whole new window: your playlists on a shelf at the side, the songs in the middle, what's playing on the right and the controls along the bottom. An example skin."
+api = 1
+
+[[skins]]
+name = "Shelf"
+file = "shelf.slint"

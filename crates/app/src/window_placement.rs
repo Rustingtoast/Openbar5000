@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use slint::winit_030::winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::WindowId};
 use slint::winit_030::{CustomApplicationHandler, EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use ui::MainWindow;
 
@@ -181,10 +181,13 @@ fn screens(event_loop: &ActiveEventLoop) -> Vec<Screen> {
 }
 
 /// The main window's placement: restored as the event loop starts, followed
-/// while it runs, saved as it ends.
+/// while it runs, saved as it ends. With a skin showing (`crate::skins`),
+/// its window is the one placed and followed: it's the main window then.
 pub struct WindowPlacement {
     store: Rc<Store>,
     window: OnceCell<slint::Weak<MainWindow>>,
+    /// The skin's window, while one is showing in the classic one's place.
+    skin: RefCell<Option<slint::Weak<slint_interpreter::ComponentInstance>>>,
     /// As saved last time, until restored (or found not to fit).
     saved: Cell<Option<Placement>>,
     /// Where the window is now, or was when last not minimized.
@@ -202,6 +205,7 @@ impl WindowPlacement {
         Rc::new(Self {
             store: store.clone(),
             window: OnceCell::new(),
+            skin: RefCell::new(None),
             saved: Cell::new(saved),
             current: Cell::new(None),
             moved: Cell::new(false),
@@ -219,6 +223,11 @@ impl WindowPlacement {
         let _ = self.window.set(window.as_weak());
     }
 
+    /// The skin's window showing in the classic one's place, or none.
+    pub fn follow_skin(&self, skin: Option<slint::Weak<slint_interpreter::ComponentInstance>>) {
+        *self.skin.borrow_mut() = skin;
+    }
+
     pub fn save(&self) {
         if let Some(json) = self.current.get().and_then(|current| serde_json::to_string(&current).ok()) {
             self.store.set_settings(&[(SETTING, json)]);
@@ -229,24 +238,35 @@ impl WindowPlacement {
         self.window.get().and_then(|window| window.upgrade())
     }
 
+    /// `f` of the window showing: the skin's, or the classic one.
+    fn with_shown<R>(&self, f: impl FnOnce(&slint::Window) -> R) -> Option<R> {
+        if let Some(skin) = self.skin.borrow().as_ref().and_then(|skin| skin.upgrade()) {
+            return Some(f(skin.window()));
+        }
+        self.window().map(|window| f(window.window()))
+    }
+
     /// Before the window is made: where it was, if that still fits.
     fn restore(&self, event_loop: &ActiveEventLoop) {
-        let (Some(saved), Some(window)) = (self.saved.take(), self.window()) else {
+        let Some(saved) = self.saved.take() else {
             return;
         };
         if !saved.fits(&screens(event_loop)) {
             tracing::info!("the screens changed since the window was closed: opening it in its default place");
             return;
         }
-        let window = window.window();
-        if let Some(frame) = saved.frame {
-            window.set_position(desktop_position(frame.x, frame.y));
+        let placed = self.with_shown(|window| {
+            if let Some(frame) = saved.frame {
+                window.set_position(desktop_position(frame.x, frame.y));
+            }
+            window.set_size(slint::LogicalSize::new(saved.width, saved.height));
+            if saved.maximized {
+                window.set_maximized(true);
+            }
+        });
+        if placed.is_some() {
+            self.current.set(Some(saved));
         }
-        window.set_size(slint::LogicalSize::new(saved.width, saved.height));
-        if saved.maximized {
-            window.set_maximized(true);
-        }
-        self.current.set(Some(saved));
     }
 
     /// Notes where the window is -- once winit has handled the whole move
@@ -254,11 +274,8 @@ impl WindowPlacement {
     /// it's minimized or full screen, nothing is noted; while maximized, only
     /// that, keeping the place it goes back to.
     fn note(&self) {
-        let Some(window) = self.window() else {
-            return;
-        };
         let current = self.current.get();
-        let noted = window.window().with_winit_window(|winit| {
+        let noted = self.with_shown(|window| window.with_winit_window(|winit| {
             if winit.is_minimized() == Some(true) || winit.fullscreen().is_some() {
                 return current;
             }
@@ -283,10 +300,10 @@ impl WindowPlacement {
             });
             // In Slint's own logical pixels, which a scale factor set with
             // SLINT_SCALE_FACTOR changes, as `set_size` takes them.
-            let size = window.window().size().to_logical(window.window().scale_factor());
+            let size = window.size().to_logical(window.scale_factor());
             Some(Placement { frame, scale, width: size.width, height: size.height, maximized: false })
-        });
-        if let Some(noted) = noted.flatten() {
+        }));
+        if let Some(noted) = noted.flatten().flatten() {
             self.current.set(Some(noted));
         }
     }
@@ -310,7 +327,7 @@ impl CustomApplicationHandler for Handler {
     ) -> EventResult {
         if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
             && slint_window.is_some_and(|slint_window| {
-                self.0.window().is_some_and(|window| std::ptr::eq(window.window(), slint_window))
+                self.0.with_shown(|shown| std::ptr::eq(shown, slint_window)).unwrap_or(false)
             })
         {
             self.0.moved.set(true);

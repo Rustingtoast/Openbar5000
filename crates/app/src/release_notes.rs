@@ -37,8 +37,13 @@ pub const NOTES: &[Note] = &[
         picture: "layouts",
     },
     Note {
+        title: "Skins: a whole new window",
+        text: "Plugins can now replace the whole window with a design of their own, like Shelf, the example skin. Choose one in Preferences \u{203a} Appearance or View \u{203a} Skin. The menu bar stays, and Ctrl+Shift+K always brings the classic window back. Help \u{203a} Documentation \u{203a} Making skins shows how to make one.",
+        picture: "skins",
+    },
+    Note {
         title: "Plugins",
-        text: "Scripts, themes, layouts and audio effects from anyone: the Plugins menu, managed in Preferences \u{203a} Plugins. Audio effects start switched off: switch each on once there. Help \u{203a} Documentation \u{203a} Writing plugins shows how to make one.",
+        text: "Scripts, themes, layouts, skins and audio effects from anyone: the Plugins menu, managed in Preferences \u{203a} Plugins. Audio effects start switched off: switch each on once there. Help \u{203a} Documentation \u{203a} Writing plugins shows how to make one.",
         picture: "plugins",
     },
     Note {
@@ -53,7 +58,7 @@ pub const NOTES: &[Note] = &[
     },
     Note {
         title: "Little things",
-        text: "The last song of a playlist now plays to its very end.\n\nPreferences \u{203a} Visualizations: turn off dynamic performance adjustment to keep your frame rates, or hide the waveform and spectrum altogether.\n\nDownload Example CSS saves a theme file with every colour explained, ready to edit and import.\n\nNotices like \u{201c}Queued\u{201d} leave the status bar after a moment, and the welcome tour no longer closes on a stray click beside it.",
+        text: "The last song of a playlist now plays to its very end.\n\nPreferences \u{203a} Visualizations: turn off dynamic performance adjustment to keep your frame rates, or hide the waveform and spectrum altogether.\n\nDownload Example CSS saves a theme file with every colour explained, ready to edit and import.\n\nNotices like \u{201c}Queued\u{201d} leave the status bar after a moment, and the welcome tour no longer closes on a stray click beside it.\n\nDrop-down choices in Preferences follow changes made elsewhere: the equalizer's preset shows Custom as soon as you move a band.",
         picture: "",
     },
 ];

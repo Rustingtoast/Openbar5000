@@ -25,6 +25,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("integrations.md", include_str!("../../../docs/integrations.md")),
     ("troubleshooting.md", include_str!("../../../docs/troubleshooting.md")),
     ("plugins.md", include_str!("../../../docs/plugins.md")),
+    ("skins.md", include_str!("../../../docs/skins.md")),
     ("testing.md", include_str!("../../../docs/testing.md")),
 ];
 
@@ -46,6 +47,9 @@ const IMAGES: &[(&str, &[u8])] = &[
     ("images/lyrics-looks.jpg", include_bytes!("../../../docs/images/lyrics-looks.jpg")),
     ("images/lyrics-settings.jpg", include_bytes!("../../../docs/images/lyrics-settings.jpg")),
     ("images/plugin-panel.jpg", include_bytes!("../../../docs/images/plugin-panel.jpg")),
+    ("images/skin-shelf.jpg", include_bytes!("../../../docs/images/skin-shelf.jpg")),
+    ("images/skin-menu.jpg", include_bytes!("../../../docs/images/skin-menu.jpg")),
+    ("images/skin-error.jpg", include_bytes!("../../../docs/images/skin-error.jpg")),
 ];
 
 /// A picture, decoded: (the image, its width in pixels, height / width).
@@ -484,7 +488,7 @@ mod tests {
         let pages = pages();
         let plugins = pages.iter().find(|p| p.file == "plugins.md").unwrap();
         assert_eq!(plugins.tag, "DEV");
-        let for_developers = ["plugins.md", "testing.md"];
+        let for_developers = ["plugins.md", "skins.md", "testing.md"];
         assert!(pages.iter().filter(|p| !for_developers.contains(&p.file)).all(|p| p.tag.is_empty()));
         assert!(pages.iter().filter(|p| for_developers.contains(&p.file)).all(|p| p.tag == "DEV"));
         assert_eq!(front_matter("no front matter"), Vec::new());

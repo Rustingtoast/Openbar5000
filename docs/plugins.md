@@ -12,6 +12,7 @@ tag: dev
 - **Scripts** (Lua 5.4) react to what happens: a new song, play and pause, every second of listening. They can control playback, show messages, add items to the Plugins menu, run timers and keep their own data between runs.
 - **Panels**: a script can add panels of its own, which people place in the window like the built-in ones.
 - **Layouts**: whole window layouts, offered in View › Layouts.
+- **Skins**: a whole new window, drawn as you like, in place of the classic one. They have [a page of their own](skins.md).
 - **Themes**: any number of CSS themes, which appear in Preferences › Appearance like built-in ones.
 - **Audio effects**: native libraries that process the sound before the equalizer, in the order you choose.
 
@@ -44,7 +45,7 @@ end)
 
 5. Press Reload Plugins and play a song.
 
-The Openbar5000 source has six more complete examples in `plugins/examples`: a sleep timer, an intro skipper, a listening counter, a song announcer, a theme pack, and a session panel with a layout that places it.
+The Openbar5000 source has seven more complete examples in `plugins/examples`: a sleep timer, an intro skipper, a listening counter, a song announcer, a theme pack, a session panel with a layout that places it, and Shelf, a skin.
 
 ## The plugin folder
 
@@ -73,6 +74,10 @@ library = "my_effect"       # optional: a native audio effect
 [[layouts]]                 # optional: window layouts, any number
 name = "Night Desk"
 file = "night-desk.json"
+
+[[skins]]                   # optional: skins, any number (see Making skins)
+name = "Night"
+file = "night.slint"
 ```
 
 Only `id`, `name` and `api` are needed. Files are relative to the plugin's folder and can't be outside it. For `library`, give the name without `lib` or an extension: Openbar5000 looks for `my_effect.dll`, `libmy_effect.so` or `libmy_effect.dylib` as the system names it, so one plugin folder can carry all three.

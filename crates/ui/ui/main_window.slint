@@ -445,7 +445,7 @@ export component MainWindow inherits Window {
     // Media library (LIB panel, see `app::media_library`).
     in property <[LibraryRow]> library-rows: [];
     in property <[string]> library-groupings: [];
-    in property <int> library-grouping-index: 0;
+    in-out property <int> library-grouping-index: 0;
     in property <string> library-status;
     in property <bool> library-has-folders: false;
     in property <int> library-selected: -1;
@@ -942,7 +942,7 @@ export component MainWindow inherits Window {
                 height: parent.height;
                 rows: root.library-rows;
                 groupings: root.library-groupings;
-                grouping-index: root.library-grouping-index;
+                grouping-index <=> root.library-grouping-index;
                 status: root.library-status;
                 has-folders: root.library-has-folders;
                 selected: root.library-selected;

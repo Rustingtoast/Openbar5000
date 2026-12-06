@@ -33,7 +33,7 @@ const DEFAULT_PORT: u16 = 47_500;
 
 /// The tools: name, description, and their input's JSON schema.
 fn tools() -> Value {
-    let window = json!({"type": "string", "enum": ["main", "settings", "statistics", "docs", "about"], "description": "Which window (default: main)."});
+    let window = json!({"type": "string", "enum": ["main", "skin", "settings", "statistics", "docs", "about"], "description": "Which window (default: main)."});
     let none = json!({"type": "object", "properties": {}});
     json!([
         {"name": "launch", "description": "Starts Openbar5000 with the remote control on, and waits until it answers. Closes one already started by this server first. By default it gets its own empty settings, library and statistics in a temporary folder; isolated: false uses your real ones.",
@@ -42,7 +42,7 @@ fn tools() -> Value {
             "fresh": {"type": "boolean", "description": "With isolated: start from empty settings rather than the last launch's (default false)."},
             "plugins": {"type": "string", "description": "A folder of plugins to load, besides the usual plugin folders (put next to the app)."}}}},
         {"name": "status", "description": "What's playing, playing or not, position and duration (seconds), volume, the overlay showing, the toast message, the Plugins menu, the window size and whether Preferences is open.", "inputSchema": none},
-        {"name": "screenshot", "description": "A picture of one of the app's windows, as it is now. The window must be open (see show). For small details (cut-off text, alignment, a pixel off), take a region and zoom in.", "inputSchema": {"type": "object", "properties": {
+        {"name": "screenshot", "description": "A picture of one of the app's windows (main, skin, settings, statistics, docs, about), as it is now. The window must be open (see show). For small details (cut-off text, alignment, a pixel off), take a region and zoom in.", "inputSchema": {"type": "object", "properties": {
             "window": window,
             "region": {"type": "object", "description": "Only this part, in logical pixels (as for click).", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}}},
             "zoom": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Each pixel shown this many times bigger, unblurred (default 1)."}}}},
@@ -79,6 +79,8 @@ fn tools() -> Value {
             "from": {"type": "integer", "minimum": 0}, "to": {"type": "integer", "minimum": 0}}}},
         {"name": "view", "description": "Opens or closes the focus view (Now Playing) and picks its tab, or opens/closes the queue sheet. Answers what's open.", "inputSchema": {"type": "object", "properties": {
             "focus": {"type": "boolean"}, "tab": {"type": "string", "enum": ["album", "vinyl", "lyrics", "queue"]}, "queue": {"type": "boolean"}}}},
+        {"name": "skin", "description": "The skins plugins bring (id, title), the one chosen and the one showing, and why it isn't if it isn't (compile errors, with file:line). choose: a skin's id, or \"\" for the classic window. A showing skin's window is screenshot and clicked as window \"skin\".", "inputSchema": {"type": "object", "properties": {
+            "choose": {"type": "string"}}}},
         {"name": "layout", "description": "The layouts View > Layouts offers (built-in and plugins') and the panels placed now, with where they are; choose one by its title, or \"mine\" for the user's own.", "inputSchema": {"type": "object", "properties": {
             "choose": {"type": "string"}}}},
         {"name": "log", "description": "The last lines of the launched app's log: warnings, errors, panics.", "inputSchema": {"type": "object", "properties": {"lines": {"type": "integer", "minimum": 1, "description": "Default 60."}}}},
@@ -206,6 +208,7 @@ impl Server {
             },
             "view" => self.pass(with("view", &["focus", "tab", "queue"])),
             "layout" => self.pass(with("layout", &["choose"])),
+            "skin" => self.pass(with("skin", &["choose"])),
             "log" => self.log(args["lines"].as_u64().unwrap_or(60) as usize),
             "command" => {
                 let mut request = args.get("args").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));

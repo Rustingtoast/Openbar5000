@@ -382,7 +382,7 @@ fn every_example_plugin_loads_and_runs() {
     let manager = examples();
     let rows = manager.rows();
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "session-panel", "skip-intros", "sleep-timer"]);
+    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "session-panel", "shelf-skin", "skip-intros", "sleep-timer"]);
     for row in &rows {
         assert_eq!(row.status, "Running", "{}: {}", row.id, row.status);
         assert!(!row.description.is_empty() && row.version == "1.0.0", "{}", row.id);
@@ -572,4 +572,7 @@ fn layouts_come_from_running_plugins_and_bad_ones_say_so() {
     assert!(row("absent").failed && row("absent").status.contains("couldn't read"), "{}", row("absent").status);
     assert!(parse_manifest("id = \"x\"\nname = \"X\"\napi = 1\n[[layouts]]\nname = \"\"\nfile = \"a.json\"").unwrap_err().contains("no name"));
     assert!(parse_manifest("id = \"x\"\nname = \"X\"\napi = 1\n[[layouts]]\nname = \"A\"\nfile = \"../a.json\"").is_err());
+    let twice = |table: &str| format!("id = \"x\"\nname = \"X\"\napi = 1\n[[{table}]]\nname = \"Night\"\nfile = \"a\"\n[[{table}]]\nname = \" Night \"\nfile = \"b\"");
+    assert_eq!(parse_manifest(&twice("skins")).unwrap_err(), "two skins are called \"Night\"");
+    assert_eq!(parse_manifest(&twice("layouts")).unwrap_err(), "two layouts are called \"Night\"");
 }
