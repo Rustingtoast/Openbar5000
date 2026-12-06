@@ -69,7 +69,7 @@ fn a_full_manifest_reads() {
     .unwrap();
     assert_eq!(manifest.id, "toast");
     assert_eq!(manifest.name, "Toast");
-    assert_eq!(manifest.permissions, Permissions { playback: false, tracks: true, menu: true });
+    assert_eq!(manifest.permissions, Permissions { playback: false, tracks: true, menu: true, panels: false });
     assert_eq!(manifest.themes, ["a.css", "themes/b.css"]);
     assert_eq!(manifest.library.as_deref(), Some("effect"));
 }
@@ -382,7 +382,7 @@ fn every_example_plugin_loads_and_runs() {
     let manager = examples();
     let rows = manager.rows();
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "skip-intros", "sleep-timer"]);
+    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "session-panel", "skip-intros", "sleep-timer"]);
     for row in &rows {
         assert_eq!(row.status, "Running", "{}: {}", row.id, row.status);
         assert!(!row.description.is_empty() && row.version == "1.0.0", "{}", row.id);
@@ -478,4 +478,98 @@ fn listening_streak_counts_and_cheers_each_hour() {
     assert!(actions(&manager).contains(&script::Action::Notify("\u{1f389} 1 hours of music!".into())));
     manager.activate(&entry);
     assert_eq!(actions(&manager), [script::Action::Notify("1 h 00 min of music so far".into())]);
+}
+
+#[test]
+fn panels_show_their_parts_and_run_their_buttons() {
+    let folder = Folder::new("panels");
+    folder.plugin(
+        "panelled",
+        "permissions = [\"panels\"]\nscript = \"main.lua\"",
+        &[(
+            "main.lua",
+            r#"
+            local clicks = 0
+            local p = openbar.panel.add("counter", "Counter", { tab = "count" })
+            local function show()
+              p.set({
+                { type = "heading", text = "Clicks" },
+                { type = "text", text = tostring(clicks), style = "big" },
+                { type = "progress", value = clicks / 4 },
+                { type = "button", text = "More", on_click = function() clicks = clicks + 1; show() end },
+                { type = "separator" },
+              })
+            end
+            show()
+            "#,
+        )],
+    );
+    let mut manager = folder.manager();
+    manager.load();
+    let panels = manager.panels();
+    assert_eq!(panels.len(), 1);
+    let panel = &panels[0];
+    assert_eq!(panel.kind.id(), "plugin:panelled/counter");
+    assert_eq!(panel.kind.label(), "Counter");
+    assert_eq!(panel.kind.tab_label(), "COU");
+    let kinds: Vec<_> = panel.content.parts.iter().map(|p| p.kind.name()).collect();
+    assert_eq!(kinds, ["heading", "text", "progress", "button", "separator"]);
+    assert_eq!(panel.content.parts[1].style, "big");
+    assert_eq!(panel.content.parts[3].action, Some(0));
+
+    // Its button runs the script, which sets new parts: a change.
+    let before = manager.panels_changed();
+    manager.activate_panel(panel, 0);
+    assert_ne!(manager.panels_changed(), before);
+    let after = &manager.panels()[0].content.parts;
+    assert_eq!(after[1].text, "1");
+    assert_eq!(after[2].value, 0.25);
+    // A button that isn't there does nothing.
+    manager.activate_panel(panel, 9);
+    assert!(manager.rows()[0].provides.contains("a panel"), "{}", manager.rows()[0].provides);
+}
+
+#[test]
+fn panel_mistakes_are_errors_that_say_what_to_fix() {
+    let shared = Rc::new(script::Shared::default());
+    let allowed = Permissions { panels: true, ..Permissions::default() };
+    let error = |source: &str, permissions: Permissions| {
+        Script::load("t", "=t", source, permissions, shared.clone(), None).err().unwrap_or_default()
+    };
+    assert!(error("openbar.panel.add('a', 'A')", Permissions::default()).contains("panels"));
+    assert!(error("openbar.panel.add('no spaces', 'A')", allowed).contains("id"));
+    assert!(error("openbar.panel.add('a', '  ')", allowed).contains("title"));
+    assert!(error("openbar.panel.add('a', 'A'); openbar.panel.add('a', 'B')", allowed).contains("already"));
+    assert!(error("for i = 1, 5 do openbar.panel.add('p' .. i, 'P') end", allowed).contains("at most 4"));
+    let set = |parts: &str| error(&format!("openbar.panel.add('a', 'A').set({parts})"), allowed);
+    assert!(set("{ { type = 'video' } }").contains("no type"));
+    assert!(set("{ 'text' }").contains("a table"));
+    assert!(set("{ { type = 'text', style = 'huge' } }").contains("no style"));
+    assert!(set("{ { type = 'button', text = 'Go' } }").contains("on_click"));
+    // Fine: odd values are kept in range.
+    let script = Script::load("t", "=t", "openbar.panel.add('a', 'A').set({ { type = 'progress', value = 7 }, { type = 'progress', value = 0/0 } })", allowed, shared.clone(), None).unwrap();
+    let parts = &script.panels()[0].parts;
+    assert_eq!((parts[0].value, parts[1].value), (1.0, 0.0));
+}
+
+#[test]
+fn layouts_come_from_running_plugins_and_bad_ones_say_so() {
+    let folder = Folder::new("layouts");
+    let layout = crate::layout::Layout::built_in()[1].1.to_pretty_json();
+    folder.plugin("shaped", "[[layouts]]\nname = \" Slim \"\nfile = \"slim.json\"", &[("slim.json", &layout)]);
+    folder.plugin("broken", "[[layouts]]\nname = \"Bad\"\nfile = \"bad.json\"", &[("bad.json", "{ \"root\": 5 }")]);
+    folder.plugin("absent", "[[layouts]]\nname = \"Gone\"\nfile = \"gone.json\"", &[]);
+    let mut manager = folder.manager();
+    manager.load();
+    let layouts = manager.layouts();
+    assert_eq!(layouts.len(), 1);
+    assert_eq!((layouts[0].0.as_str(), layouts[0].1.as_str()), ("Plugin shaped", "Slim"));
+    assert_eq!(layouts[0].2, crate::layout::Layout::built_in()[1].1);
+    let rows = manager.rows();
+    let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap().clone();
+    assert!(row("shaped").provides.contains("a layout"));
+    assert!(row("broken").failed && row("broken").status.contains("isn't a layout"), "{}", row("broken").status);
+    assert!(row("absent").failed && row("absent").status.contains("couldn't read"), "{}", row("absent").status);
+    assert!(parse_manifest("id = \"x\"\nname = \"X\"\napi = 1\n[[layouts]]\nname = \"\"\nfile = \"a.json\"").unwrap_err().contains("no name"));
+    assert!(parse_manifest("id = \"x\"\nname = \"X\"\napi = 1\n[[layouts]]\nname = \"A\"\nfile = \"../a.json\"").is_err());
 }

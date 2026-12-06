@@ -15,6 +15,10 @@
 //! script = "main.lua"          # a Lua script (see `script`)
 //! themes = ["neon.css"]        # themes, like Preferences' CSS themes
 //! library = "my_effect"        # a native library: an audio effect
+//!
+//! [[layouts]]                  # window layouts, in View > Layouts
+//! name = "Big cover"
+//! file = "big-cover.json"
 //! ```
 //!
 //! Every part is optional, so a plugin can be just a theme pack, just a
@@ -31,14 +35,13 @@
 pub mod app;
 pub mod script;
 
-use script::{EventValue, MenuItem, Permissions, Script, Shared};
+use crate::layout::{Layout, PanelKind, PluginPanel};
+use script::{EventValue, MenuItem, PanelContent, Permissions, Script, Shared};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// The plugin API's version: `api` in `plugin.toml`, `openbar.api_version`
-/// in scripts. Raised when something a plugin relies on changes.
 /// The folders plugins are looked for in (see `plugin_host`); in tests,
 /// just the test's own `plugins` folder.
 pub fn search_dirs() -> Vec<PathBuf> {
@@ -48,6 +51,8 @@ pub fn search_dirs() -> Vec<PathBuf> {
     plugin_host::plugin_search_dirs()
 }
 
+/// The plugin API's version: `api` in `plugin.toml`, `openbar.api_version`
+/// in scripts. Raised when something a plugin relies on changes.
 pub const API_VERSION: u32 = 1;
 
 /// The manifest's file name.
@@ -65,6 +70,16 @@ pub struct Manifest {
     pub script: Option<String>,
     pub themes: Vec<String>,
     pub library: Option<String>,
+    pub layouts: Vec<LayoutFile>,
+}
+
+/// A layout a plugin brings: its name in View > Layouts, and its file (a
+/// layout as the app saves it: View > Layouts > Save Layout to File).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutFile {
+    pub name: String,
+    pub file: String,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +100,8 @@ struct RawManifest {
     #[serde(default)]
     themes: Vec<String>,
     library: Option<String>,
+    #[serde(default)]
+    layouts: Vec<LayoutFile>,
 }
 
 /// A path inside the plugin's folder: relative, and not climbing out.
@@ -108,8 +125,11 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     if raw.api != API_VERSION {
         return Err(format!("made for plugin API {}, this player has API {API_VERSION}", raw.api));
     }
-    for file in raw.script.iter().chain(&raw.themes).chain(&raw.library) {
+    for file in raw.script.iter().chain(&raw.themes).chain(&raw.library).chain(raw.layouts.iter().map(|l| &l.file)) {
         inside(file)?;
+    }
+    if raw.layouts.iter().any(|layout| layout.name.trim().is_empty()) {
+        return Err("a layout has no name".into());
     }
     Ok(Manifest {
         id,
@@ -121,6 +141,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         script: raw.script,
         themes: raw.themes,
         library: raw.library,
+        layouts: raw.layouts,
     })
 }
 
@@ -233,6 +254,8 @@ pub struct Plugin {
     /// Its effect's name, kept for the plugin manager.
     effect_name: Option<String>,
     pub themes: Vec<PathBuf>,
+    /// Its layouts, read and checked: (name, layout).
+    pub layouts: Vec<(String, Layout)>,
 }
 
 impl Plugin {
@@ -254,6 +277,15 @@ impl Plugin {
             (status, _) => status.clone(),
         }
     }
+}
+
+/// A panel a plugin's script added (see [`Manager::panels`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedPanel {
+    pub kind: PanelKind,
+    pub plugin: usize,
+    pub panel: usize,
+    pub content: PanelContent,
 }
 
 /// A Plugins menu entry: the plugin, its item, and the item's title.
@@ -284,6 +316,14 @@ pub struct Row {
     pub log: String,
 }
 
+/// See [`Manager::panels_changed`]: the load, and each plugin's script's
+/// panel counter and whether it has stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelsVersion {
+    load: u64,
+    scripts: Vec<Option<(u64, bool)>>,
+}
+
 /// Finds, loads and runs the plugins (see the module's comment).
 pub struct Manager {
     store: Rc<crate::store::Store>,
@@ -291,6 +331,8 @@ pub struct Manager {
     data_dir: Option<PathBuf>,
     shared: Rc<Shared>,
     pub plugins: Vec<Plugin>,
+    /// How many times the plugins have been loaded (see `panels_changed`).
+    loads: u64,
 }
 
 /// The setting keys: switched-off ids, the order, and the plugins with
@@ -308,7 +350,7 @@ impl Manager {
     /// Plugins from `dirs`, storage in `data_dir` (none: kept in memory).
     /// Nothing is loaded until [`Manager::load`].
     pub fn new(store: Rc<crate::store::Store>, dirs: Vec<PathBuf>, data_dir: Option<PathBuf>) -> Self {
-        Self { store, dirs, data_dir, shared: Rc::new(Shared::default()), plugins: Vec::new() }
+        Self { store, dirs, data_dir, shared: Rc::new(Shared::default()), plugins: Vec::new(), loads: 0 }
     }
 
     /// The player's state and the actions scripts ask for.
@@ -330,6 +372,7 @@ impl Manager {
     /// plugin folder by something else never runs by itself.
     pub fn load(&mut self) {
         self.unload();
+        self.loads += 1;
         let disabled: HashSet<String> = id_list(self.store.get_setting(DISABLED_KEY)).into_iter().collect();
         let allowed: HashSet<String> = id_list(self.store.get_setting(NATIVE_ALLOWED_KEY)).into_iter().collect();
         let order = id_list(self.store.get_setting(ORDER_KEY));
@@ -354,6 +397,7 @@ impl Manager {
             effect: None,
             effect_name: None,
             themes: Vec::new(),
+            layouts: Vec::new(),
         };
         let manifest = match &plugin.found.manifest {
             Ok(manifest) => manifest.clone(),
@@ -375,6 +419,7 @@ impl Manager {
                 plugin.effect = None;
                 plugin.native = None;
                 plugin.themes.clear();
+                plugin.layouts.clear();
             }
         }
         plugin
@@ -387,6 +432,11 @@ impl Manager {
                 return Err(format!("theme {theme} isn't there"));
             }
             plugin.themes.push(path);
+        }
+        for LayoutFile { name, file } in &manifest.layouts {
+            let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("couldn't read layout {file}: {e}"))?;
+            let layout = Layout::from_file_json(&text).ok_or_else(|| format!("layout {file} isn't a layout this player can read"))?;
+            plugin.layouts.push((name.trim().to_string(), layout));
         }
         if let Some(name) = &manifest.library {
             let path = library_candidates(dir, name)
@@ -461,6 +511,53 @@ impl Manager {
             }
         }
         entries
+    }
+
+    /// The running scripts' panels, in the plugins' order: each with its
+    /// panel kind (for the layout), the plugin and panel it is, and what it
+    /// shows. Naming each kind as its plugin does, for menus and tabs.
+    pub fn panels(&self) -> Vec<LoadedPanel> {
+        let mut panels = Vec::new();
+        for (plugin_index, plugin) in self.plugins.iter().enumerate() {
+            let Some(script) = plugin.script.as_ref().filter(|s| plugin.status == Status::Running && !s.is_stopped()) else { continue };
+            for (panel_index, content) in script.panels().into_iter().enumerate() {
+                let handle = PluginPanel::new(&plugin.found.id, &content.id);
+                handle.describe(&content.title, &content.tab);
+                panels.push(LoadedPanel { kind: PanelKind::Plugin(handle), plugin: plugin_index, panel: panel_index, content });
+            }
+        }
+        panels
+    }
+
+    /// Where the panels are at: different whenever any script's panels
+    /// change, a script stops (its panels go), or the plugins are loaded
+    /// again. The app redraws the panels when it's no longer what it drew.
+    pub fn panels_changed(&self) -> PanelsVersion {
+        PanelsVersion {
+            load: self.loads,
+            scripts: self
+                .plugins
+                .iter()
+                .map(|p| p.script.as_ref().map(|s| (s.panels_changed(), s.is_stopped())))
+                .collect(),
+        }
+    }
+
+    /// Runs button `action` of a loaded panel.
+    pub fn activate_panel(&self, panel: &LoadedPanel, action: usize) {
+        if let Some(script) = self.plugins.get(panel.plugin).filter(|p| p.status == Status::Running).and_then(|p| p.script.as_ref()) {
+            script.activate_panel(panel.panel, action);
+        }
+    }
+
+    /// The running plugins' layouts: (the plugin's name, the layout's name,
+    /// the layout).
+    pub fn layouts(&self) -> Vec<(String, String, Layout)> {
+        self.plugins
+            .iter()
+            .filter(|p| p.status == Status::Running)
+            .flat_map(|p| p.layouts.iter().map(move |(name, layout)| (p.name().to_string(), name.clone(), layout.clone())))
+            .collect()
     }
 
     /// Runs a menu entry's function.
@@ -547,6 +644,16 @@ impl Manager {
                     0 => {}
                     1 => provides.push("a theme".into()),
                     n => provides.push(format!("{n} themes")),
+                }
+                match manifest.map_or(0, |m| m.layouts.len()) {
+                    0 => {}
+                    1 => provides.push("a layout".into()),
+                    n => provides.push(format!("{n} layouts")),
+                }
+                match plugin.script.as_ref().map_or(0, |s| s.panels().len()) {
+                    0 => {}
+                    1 => provides.push("a panel".into()),
+                    n => provides.push(format!("{n} panels")),
                 }
                 if manifest.is_some_and(|m| m.library.is_some()) {
                     provides.push(match &plugin.effect_name {

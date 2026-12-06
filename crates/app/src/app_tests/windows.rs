@@ -196,4 +196,30 @@ fn the_layout_is_edited_and_reset() {
     assert_eq!(app.panels(), before);
     app.window.invoke_layout_edit_toggled();
     assert!(!app.window.get_layout_editing());
+    assert_eq!(app.window.get_status_notice().as_str(), "Layout saved.");
+    app.tick(4100);
+    assert_eq!(app.window.get_status_notice().as_str(), "");
+}
+
+#[test]
+fn short_notices_pass_over_a_held_one() {
+    let app = App::new();
+    app.past_overlays();
+    let notice = crate::wiring::StatusNotice::new(&app.window);
+    let shown = || app.window.get_status_notice().to_string();
+    notice.hold("Editing");
+    notice.show("Moved Playlist.");
+    assert_eq!(shown(), "Moved Playlist.");
+    app.tick(4100);
+    assert_eq!(shown(), "Editing", "the held one comes back");
+    // Another short one starts the time again.
+    notice.show("One");
+    app.tick(3000);
+    notice.show("Two");
+    app.tick(3000);
+    assert_eq!(shown(), "Two");
+    app.tick(1200);
+    assert_eq!(shown(), "Editing");
+    notice.release();
+    assert_eq!(shown(), "");
 }

@@ -37,6 +37,7 @@ mod resources;
 mod settings;
 mod spectrum_bars;
 mod stats;
+mod ui_extensions;
 mod stats_view;
 mod store;
 mod theme;

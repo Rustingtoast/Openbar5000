@@ -43,6 +43,12 @@ pub const MAX_ERRORS: u32 = 10;
 const MAX_MENU_ITEMS: usize = 20;
 /// Timers one script may have waiting.
 const MAX_TIMERS: usize = 64;
+/// The most panels a script may add.
+const MAX_PANELS: usize = 4;
+/// The most parts a panel may show.
+const MAX_PARTS: usize = 200;
+/// The most characters a part's text keeps.
+const MAX_PART_TEXT: usize = 1000;
 /// The shortest repeating timer, in seconds.
 const MIN_INTERVAL: f64 = 0.1;
 /// Storage one script may keep, in bytes (keys and values).
@@ -60,15 +66,18 @@ pub struct Permissions {
     pub tracks: bool,
     /// Add items to the Plugins menu.
     pub menu: bool,
+    /// Add panels to the window's layout.
+    pub panels: bool,
 }
 
 impl Permissions {
     /// Every permission's name and what it allows, for the manifest and the
     /// plugin manager.
-    pub const ALL: [(&'static str, &'static str); 3] = [
+    pub const ALL: [(&'static str, &'static str); 4] = [
         ("playback", "control playback"),
         ("tracks", "see what's playing and the playlist"),
         ("menu", "add items to the Plugins menu"),
+        ("panels", "add panels to the window"),
     ];
 
     /// From the manifest's list; an error for a name it doesn't know (a
@@ -80,6 +89,7 @@ impl Permissions {
                 "playback" => permissions.playback = true,
                 "tracks" => permissions.tracks = true,
                 "menu" => permissions.menu = true,
+                "panels" => permissions.panels = true,
                 other => return Err(format!("unknown permission \u{201c}{other}\u{201d}")),
             }
         }
@@ -93,7 +103,8 @@ impl Permissions {
             .filter(|(name, _)| match *name {
                 "playback" => self.playback,
                 "tracks" => self.tracks,
-                _ => self.menu,
+                "menu" => self.menu,
+                _ => self.panels,
             })
             .map(|(_, text)| *text)
             .collect();
@@ -182,6 +193,60 @@ pub struct MenuItem {
     pub title: String,
 }
 
+/// What a panel part is (`type` in Lua).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartKind {
+    /// A bold line.
+    Heading,
+    /// A line of text, wrapped (`style`: normal, "big" or "muted").
+    Text,
+    /// A bar filled `value` (0 to 1) of the way.
+    Progress,
+    /// A button that calls its `on_click`.
+    Button,
+    /// A thin line between parts.
+    Separator,
+}
+
+impl PartKind {
+    const ALL: [(&'static str, PartKind); 5] = [
+        ("heading", Self::Heading),
+        ("text", Self::Text),
+        ("progress", Self::Progress),
+        ("button", Self::Button),
+        ("separator", Self::Separator),
+    ];
+
+    /// Its name in Lua, and Slint.
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(_, kind)| *kind == self).map_or("text", |(name, _)| name)
+    }
+}
+
+/// One part of a panel, as the app draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelPart {
+    pub kind: PartKind,
+    pub text: String,
+    /// "", "big" or "muted" (text only).
+    pub style: &'static str,
+    /// How full a progress bar is, 0 to 1.
+    pub value: f32,
+    /// A button's function: its index among the panel's.
+    pub action: Option<usize>,
+}
+
+/// A panel a script added, and what it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelContent {
+    /// Its id, unique within the plugin.
+    pub id: String,
+    pub title: String,
+    /// Up to three letters for a tab strip ("" to make them from the title).
+    pub tab: String,
+    pub parts: Vec<PanelPart>,
+}
+
 struct Timer {
     id: u32,
     /// When it's due, in the manager's seconds (see [`Script::run_timers`]).
@@ -201,6 +266,10 @@ struct Inner {
     permissions: Permissions,
     handlers: RefCell<BTreeMap<&'static str, Vec<RegistryKey>>>,
     menu: RefCell<Vec<(MenuItem, RegistryKey)>>,
+    /// Its panels, each with its buttons' functions.
+    panels: RefCell<Vec<(PanelContent, Vec<RegistryKey>)>>,
+    /// Counts changes to the panels, so the app redraws them only then.
+    panels_changed: Cell<u64>,
     timers: RefCell<Vec<Timer>>,
     next_timer: Cell<u32>,
     /// The manager's clock, as of the last call (see `run_timers`).
@@ -258,6 +327,8 @@ impl Script {
             permissions,
             handlers: RefCell::default(),
             menu: RefCell::default(),
+            panels: RefCell::default(),
+            panels_changed: Cell::new(0),
             timers: RefCell::default(),
             next_timer: Cell::new(1),
             now: Cell::new(0.0),
@@ -292,6 +363,30 @@ impl Script {
     /// The menu items it added.
     pub fn menu(&self) -> Vec<MenuItem> {
         self.inner.menu.borrow().iter().map(|(item, _)| item.clone()).collect()
+    }
+
+    /// The panels it added, with what they show now.
+    pub fn panels(&self) -> Vec<PanelContent> {
+        self.inner.panels.borrow().iter().map(|(panel, _)| panel.clone()).collect()
+    }
+
+    /// Goes up each time its panels change (one is added, or set).
+    pub fn panels_changed(&self) -> u64 {
+        self.inner.panels_changed.get()
+    }
+
+    /// Runs button `action` of its panel `panel`.
+    pub fn activate_panel(&self, panel: usize, action: usize) {
+        let function = {
+            let panels = self.inner.panels.borrow();
+            panels
+                .get(panel)
+                .and_then(|(_, actions)| actions.get(action))
+                .and_then(|key| self.lua.registry_value::<Function>(key).ok())
+        };
+        if let Some(function) = function {
+            self.call(&function, ());
+        }
     }
 
     /// Whether it listens for `event`.
@@ -432,6 +527,101 @@ fn track_table(lua: &Lua, track: &TrackInfo) -> mlua::Result<Table> {
     table.set("track_number", track.track_number)?;
     table.set("duration", track.duration)?;
     Ok(table)
+}
+
+/// `openbar.panel.add`: checks the panel's names, and gives a handle with
+/// `id` and `set(parts)`.
+fn add_panel(lua: &Lua, inner: &Rc<Inner>, id: &str, title: &str, options: Option<Table>) -> mlua::Result<Table> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 40 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(mlua::Error::runtime("a panel's id: up to 40 letters, digits, - and _"));
+    }
+    let title = title.trim().chars().take(40).collect::<String>();
+    if title.is_empty() {
+        return Err(mlua::Error::runtime("a panel needs a title"));
+    }
+    let tab = match &options {
+        Some(options) => options.get::<Option<String>>("tab")?.unwrap_or_default(),
+        None => String::new(),
+    };
+    let index = {
+        let mut panels = inner.panels.borrow_mut();
+        if panels.iter().any(|(panel, _)| panel.id == id) {
+            return Err(mlua::Error::runtime(format!("there's a panel \u{201c}{id}\u{201d} already")));
+        }
+        if panels.len() >= MAX_PANELS {
+            return Err(mlua::Error::runtime(format!("at most {MAX_PANELS} panels")));
+        }
+        let tab = tab.trim().chars().take(3).collect::<String>().to_uppercase();
+        panels.push((PanelContent { id: id.to_string(), title, tab, parts: Vec::new() }, Vec::new()));
+        panels.len() - 1
+    };
+    inner.panels_changed.set(inner.panels_changed.get() + 1);
+
+    let handle = lua.create_table()?;
+    handle.set("id", id)?;
+    let inner = inner.clone();
+    handle.set(
+        "set",
+        lua.create_function(move |lua, parts: Table| {
+            let (parts, actions) = panel_parts(lua, &parts)?;
+            let mut panels = inner.panels.borrow_mut();
+            let Some((panel, keys)) = panels.get_mut(index) else { return Ok(()) };
+            // Unchanged, nothing to redraw: a script can set its panel on
+            // every tick without costing a redraw each time.
+            if panel.parts != parts {
+                panel.parts = parts;
+                inner.panels_changed.set(inner.panels_changed.get() + 1);
+            }
+            // The functions are new values each time, though: kept, the old
+            // ones let go.
+            for key in std::mem::replace(keys, actions) {
+                lua.remove_registry_value(key)?;
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(handle)
+}
+
+/// A panel's parts from Lua: a list of tables, each with a `type` (see
+/// [`PartKind`]).
+fn panel_parts(lua: &Lua, list: &Table) -> mlua::Result<(Vec<PanelPart>, Vec<RegistryKey>)> {
+    let mut parts = Vec::new();
+    let mut actions = Vec::new();
+    for (n, part) in list.sequence_values::<Table>().enumerate() {
+        let part = part.map_err(|_| mlua::Error::runtime(format!("part {}: a table, like {{ type = \"text\", text = \"Hi\" }}", n + 1)))?;
+        if n >= MAX_PARTS {
+            return Err(mlua::Error::runtime(format!("at most {MAX_PARTS} parts in a panel")));
+        }
+        let name: String = part.get::<Option<String>>("type")?.unwrap_or_default();
+        let kind = PartKind::ALL
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, kind)| *kind)
+            .ok_or_else(|| mlua::Error::runtime(format!("part {}: no type \u{201c}{name}\u{201d} (heading, text, progress, button, separator)", n + 1)))?;
+        let text = part.get::<Option<String>>("text")?.unwrap_or_default().chars().take(MAX_PART_TEXT).collect();
+        let style = match part.get::<Option<String>>("style")?.as_deref() {
+            None | Some("") => "",
+            Some("big") => "big",
+            Some("muted") => "muted",
+            Some(other) => return Err(mlua::Error::runtime(format!("part {}: no style \u{201c}{other}\u{201d} (big, muted)", n + 1))),
+        };
+        let value = part.get::<Option<f64>>("value")?.unwrap_or(0.0);
+        let action = match kind {
+            PartKind::Button => {
+                let function: Function = part
+                    .get::<Option<Function>>("on_click")?
+                    .ok_or_else(|| mlua::Error::runtime(format!("part {}: a button needs on_click", n + 1)))?;
+                actions.push(lua.create_registry_value(function)?);
+                Some(actions.len() - 1)
+            }
+            _ => None,
+        };
+        let value = if value.is_finite() { value.clamp(0.0, 1.0) as f32 } else { 0.0 };
+        parts.push(PanelPart { kind, text, style, value, action });
+    }
+    Ok((parts, actions))
 }
 
 /// An error for an API function used without the permission it needs.
@@ -701,6 +891,21 @@ fn install_api(lua: &Lua, inner: &Rc<Inner>) -> mlua::Result<()> {
     }
     api.set("menu", menu)?;
 
+    // openbar.panel.add(id, title, options): needs `panels`. Gives the
+    // panel, whose set(parts) says what it shows.
+    let panel_api = lua.create_table()?;
+    {
+        let inner = inner.clone();
+        panel_api.set(
+            "add",
+            lua.create_function(move |lua, (id, title, options): (String, String, Option<Table>)| {
+                needs(inner.permissions.panels, "panels")?;
+                add_panel(lua, &inner, &id, &title, options)
+            })?,
+        )?;
+    }
+    api.set("panel", panel_api)?;
+
     // openbar.after(seconds, function), openbar.every(seconds, function),
     // openbar.cancel(id)
     for repeating in [false, true] {
@@ -794,7 +999,7 @@ mod tests {
     use super::*;
 
     fn all() -> Permissions {
-        Permissions { playback: true, tracks: true, menu: true }
+        Permissions { playback: true, tracks: true, menu: true, panels: true }
     }
 
     fn load(source: &str, permissions: Permissions) -> (Script, Rc<Shared>) {
@@ -810,7 +1015,7 @@ mod tests {
     #[test]
     fn permissions_parse_and_reject_typos() {
         let parsed = Permissions::parse(&["playback".into(), "menu".into()]).unwrap();
-        assert_eq!(parsed, Permissions { playback: true, tracks: false, menu: true });
+        assert_eq!(parsed, Permissions { playback: true, tracks: false, menu: true, panels: false });
         assert!(Permissions::parse(&["playbak".into()]).unwrap_err().contains("playbak"));
         assert_eq!(Permissions::default().describe(), "none");
         assert_eq!(parsed.describe(), "control playback, add items to the Plugins menu");

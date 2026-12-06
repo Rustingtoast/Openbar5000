@@ -11,6 +11,7 @@ Reload Plugins.
 | `skip-intros` | per-track settings kept in storage, seeking |
 | `listening-streak` | storage across runs, the `second` event |
 | `neon-themes` | a theme pack: no script at all |
+| `session-panel` | a panel of its own, with a button, and a layout that places it |
 
 The guide to writing plugins is in the app under Help › Documentation ›
 Writing plugins, and in `docs/plugins.md`.

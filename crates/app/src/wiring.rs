@@ -425,7 +425,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     window.set_whats_new_items(ModelRc::from(Rc::new(VecModel::from(
         crate::release_notes::NOTES
             .iter()
-            .map(|(title, text)| ui::WhatsNewItem { title: (*title).into(), text: (*text).into() })
+            .map(|note| ui::WhatsNewItem { title: note.title.into(), text: note.text.into(), picture: note.picture.into() })
             .collect::<Vec<_>>(),
     ))));
     let next_overlay = {
@@ -655,6 +655,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     );
 
     // --- Plugins (see `crate::mods`) -------------------------------------
+    // What plugins add to the window: their layouts and panels.
+    let notice = StatusNotice::new(window);
+    let ui_extensions = crate::ui_extensions::UiExtensions::new();
     let plugins = {
         let manager = crate::mods::Manager::new(
             store.clone(),
@@ -703,6 +706,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             engine.clone(),
             playlist,
             on_themes,
+            ui_extensions.clone(),
         )
     };
 
@@ -1011,7 +1015,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             }
         });
     }
-    wire_layout(window, &settings_window, &engine, &settings, &store, &track_panels);
+    wire_layout(window, &settings_window, &engine, &settings, &store, &track_panels, &ui_extensions, &notice);
 
     let initial_playback_mode = settings.borrow().playback_mode;
     sync_playback_mode_window(window, initial_playback_mode);
@@ -1915,6 +1919,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     {
+        let notice = notice.clone();
         let playlist_view_state = playlist_view_state.clone();
         let window_weak = window.as_weak();
         window.on_row_share_album_clicked(move |index| {
@@ -1925,7 +1930,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             };
             if let Some(text) = text {
                 window.invoke_copy_to_clipboard(text.into());
-                window.set_status_text("Album copied to the clipboard.".into());
+                notice.show("Album copied to the clipboard.");
             }
         });
     }
@@ -1979,9 +1984,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     {
+        let notice = notice.clone();
         let playlist_view_state = playlist_view_state.clone();
         let engine = engine.clone();
-        let window_weak = window.as_weak();
         window.on_row_enqueue_clicked(move |index| {
             let Some(title) = playlist_view_state
                 .borrow()
@@ -1992,15 +1997,13 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                 return;
             };
             engine.send(EngineCommand::EnqueueIndex(index as usize));
-            if let Some(window) = window_weak.upgrade() {
-                window.set_status_text(format!("Queued: {title}").into());
-            }
+            notice.show(format!("Queued: {title}"));
         });
     }
     {
+        let notice = notice.clone();
         let playlist_view_state = playlist_view_state.clone();
         let engine = engine.clone();
-        let window_weak = window.as_weak();
         window.on_row_play_next_clicked(move |index| {
             let Some(title) = playlist_view_state
                 .borrow()
@@ -2011,9 +2014,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                 return;
             };
             engine.send(EngineCommand::EnqueueNext(index as usize));
-            if let Some(window) = window_weak.upgrade() {
-                window.set_status_text(format!("Plays next: {title}").into());
-            }
+            notice.show(format!("Plays next: {title}"));
         });
     }
     {
@@ -3883,6 +3884,166 @@ fn drop_label(drop: Drop, target: PanelKind) -> String {
 
 /// Connects the layout menus, panel-area resizes and divider drags. The
 /// layout itself lives in `settings` (it's saved with them).
+/// View > Layouts: the built-in layouts and the plugins', as menu titles.
+fn show_layout_presets(window: &MainWindow, extensions: &crate::ui_extensions::UiExtensions) {
+    let titles: Vec<slint::SharedString> = extensions.presets().into_iter().map(|preset| preset.title.into()).collect();
+    window.set_layout_presets(ModelRc::from(Rc::new(VecModel::from(titles))));
+}
+
+/// Puts `layout` in the window, keeping what's there now first as the
+/// user's own if it's theirs: View > Layouts > My Layout brings it back.
+/// One of the layouts offered never is. One chosen from View > Layouts and
+/// changed since is only while nothing else is kept: trying the layouts
+/// offered, changed or not, never loses the one the user made.
+pub(crate) fn choose_layout(
+    settings: &RefCell<Settings>,
+    store: &Store,
+    extensions: &crate::ui_extensions::UiExtensions,
+    layout: Layout,
+) {
+    let mut settings = settings.borrow_mut();
+    let offered = extensions.presets().iter().any(|preset| preset.layout == settings.layout);
+    if !offered && (!settings.layout_chosen || settings.own_layout.is_none()) {
+        settings.own_layout = Some(settings.layout.clone());
+    }
+    settings.layout = layout;
+    settings.layout_chosen = true;
+    settings.save(store);
+}
+
+/// View > Layouts (see `show_layout_presets` and `choose_layout`), and
+/// saving the layout to a file or opening one: how a plugin's layout is
+/// made, and tried.
+fn wire_layout_presets(
+    window: &MainWindow,
+    settings: &Rc<RefCell<Settings>>,
+    store: &Rc<Store>,
+    extensions: &Rc<crate::ui_extensions::UiExtensions>,
+    relayout: &Rc<dyn Fn()>,
+    notice: &Rc<StatusNotice>,
+) {
+    show_layout_presets(window, extensions);
+    window.set_has_own_layout(settings.borrow().own_layout.is_some());
+    {
+        let (settings, store, extensions, relayout) = (settings.clone(), store.clone(), extensions.clone(), relayout.clone());
+        let window_weak = window.as_weak();
+        window.on_layout_preset_chosen(move |index| {
+            let preset = usize::try_from(index).ok().and_then(|i| extensions.presets().into_iter().nth(i));
+            let Some(preset) = preset else { return };
+            choose_layout(&settings, &store, &extensions, preset.layout);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_has_own_layout(settings.borrow().own_layout.is_some());
+            }
+            relayout();
+        });
+    }
+    {
+        let (settings, store, relayout) = (settings.clone(), store.clone(), relayout.clone());
+        window.on_own_layout_chosen(move || {
+            let own = settings.borrow().own_layout.clone();
+            if let Some(own) = own {
+                let mut chosen = settings.borrow_mut();
+                chosen.layout = own;
+                chosen.layout_chosen = false;
+                drop(chosen);
+                settings.borrow().save(&store);
+                relayout();
+            }
+        });
+    }
+    {
+        let notice = notice.clone();
+        let settings = settings.clone();
+        let window_weak = window.as_weak();
+        window.on_layout_save_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let chosen = platform::file_dialog_over(window.window())
+                .set_title("Save the layout")
+                .set_file_name("layout.json")
+                .add_filter("Layout", &["json"])
+                .save_file();
+            if let Some(path) = chosen {
+                let json = settings.borrow().layout.to_pretty_json();
+                match std::fs::write(&path, json) {
+                    Ok(()) => notice.show(format!("Layout saved to {}", path.display())),
+                    Err(e) => notice.show(format!("Couldn't save the layout: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let notice = notice.clone();
+        let (settings, store, extensions, relayout) = (settings.clone(), store.clone(), extensions.clone(), relayout.clone());
+        let window_weak = window.as_weak();
+        window.on_layout_open_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let chosen = platform::file_dialog_over(window.window())
+                .set_title("Open a layout")
+                .add_filter("Layout", &["json"])
+                .pick_file();
+            let Some(path) = chosen else { return };
+            match open_layout_file(&path) {
+                Ok(layout) => {
+                    choose_layout(&settings, &store, &extensions, layout);
+                    window.set_has_own_layout(settings.borrow().own_layout.is_some());
+                    relayout();
+                }
+                Err(e) => notice.show(e),
+            }
+        });
+    }
+}
+
+/// A short notice in the status bar ("Queued: Night Train"), over the
+/// now-playing line for [`StatusNotice::SHOWN_FOR`], then gone: a new one
+/// takes its place and starts the time again. A held one ("Editing
+/// layout: …") stays until released, short notices passing over it.
+pub struct StatusNotice {
+    window: slint::Weak<MainWindow>,
+    timer: Timer,
+    held: Rc<RefCell<slint::SharedString>>,
+}
+
+impl StatusNotice {
+    pub const SHOWN_FOR: Duration = Duration::from_secs(4);
+
+    pub fn new(window: &MainWindow) -> Rc<Self> {
+        Rc::new(Self { window: window.as_weak(), timer: Timer::default(), held: Rc::default() })
+    }
+
+    /// Shows `text` until [`Self::release`], however long that is.
+    pub fn hold(&self, text: impl Into<slint::SharedString>) {
+        *self.held.borrow_mut() = text.into();
+        self.timer.stop();
+        if let Some(window) = self.window.upgrade() {
+            window.set_status_notice(self.held.borrow().clone());
+        }
+    }
+
+    /// Lets go of a held notice: the now-playing line is back.
+    pub fn release(&self) {
+        self.hold(slint::SharedString::default());
+    }
+
+    pub fn show(&self, text: impl Into<slint::SharedString>) {
+        let Some(window) = self.window.upgrade() else { return };
+        window.set_status_notice(text.into());
+        let (window, held) = (self.window.clone(), self.held.clone());
+        self.timer.start(TimerMode::SingleShot, Self::SHOWN_FOR, move || {
+            if let Some(window) = window.upgrade() {
+                window.set_status_notice(held.borrow().clone());
+            }
+        });
+    }
+}
+
+/// A layout file (View > Layouts > Open Layout File), or what's wrong.
+pub(crate) fn open_layout_file(path: &std::path::Path) -> Result<Layout, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    Layout::from_file_json(&text).ok_or_else(|| format!("{} isn't a layout this player can read", path.display()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn wire_layout(
     window: &MainWindow,
     settings_window: &SettingsWindow,
@@ -3890,20 +4051,21 @@ fn wire_layout(
     settings: &Rc<RefCell<Settings>>,
     store: &Rc<Store>,
     track_panels: &Rc<TrackPanels>,
+    extensions: &Rc<crate::ui_extensions::UiExtensions>,
+    notice: &Rc<StatusNotice>,
 ) {
     let slots = Rc::new(VecModel::<PanelSlot>::default());
     let dividers = Rc::new(VecModel::<LayoutDivider>::default());
     window.set_panel_slots(ModelRc::from(slots.clone()));
     window.set_layout_dividers(ModelRc::from(dividers.clone()));
-    window.set_panel_choices(ModelRc::from(Rc::new(VecModel::from(
-        PanelKind::ALL
-            .iter()
-            .map(|kind| PanelChoice {
-                id: kind.id().into(),
-                label: kind.label().into(),
-            })
-            .collect::<Vec<_>>(),
-    ))));
+    // "Replace with…": the built-in panels, then the plugins' (which come
+    // and go with their plugins: see `show_extensions` below).
+    let panel_choices = |extensions: &crate::ui_extensions::UiExtensions| {
+        let kinds = PanelKind::ALL.into_iter().chain(extensions.panels().into_iter().map(|panel| panel.kind));
+        let choices: Vec<PanelChoice> = kinds.map(|kind| PanelChoice { id: kind.id().into(), label: kind.label().into() }).collect();
+        ModelRc::from(Rc::new(VecModel::from(choices)))
+    };
+    window.set_panel_choices(panel_choices(extensions));
     let state = Rc::new(RefCell::new(LayoutState {
         area: (window.get_panel_area_width(), window.get_panel_area_height()),
         placement: Placement::default(),
@@ -3922,6 +4084,7 @@ fn wire_layout(
         let settings = settings.clone();
         let engine = engine.clone();
         let track_panels = track_panels.clone();
+        let extensions = extensions.clone();
         let window_weak = window.as_weak();
         Rc::new(move || {
             let (layout, show_visualizations) = {
@@ -3956,6 +4119,7 @@ fn wire_layout(
                             move_side_by_side: moves.axis == Some(Axis::Horizontal),
                             can_move_back: moves.can_move_back,
                             can_move_forward: moves.can_move_forward,
+                            plugin_index: extensions.panel_index(slot.kind).map_or(-1, |i| i as i32),
                         }
                     })
                     .collect(),
@@ -4036,6 +4200,23 @@ fn wire_layout(
         })
     };
     relayout();
+    {
+        let relayout: Rc<dyn Fn()> = relayout.clone();
+        wire_layout_presets(window, settings, store, extensions, &relayout, notice);
+    }
+    {
+        // Plugins' panels came or went: the menus offer them, and a slot
+        // with one finds it (or says its plugin isn't running).
+        let window_weak = window.as_weak();
+        let relayout = relayout.clone();
+        let extensions_weak = Rc::downgrade(extensions);
+        extensions.on_change(move || {
+            let (Some(window), Some(extensions)) = (window_weak.upgrade(), extensions_weak.upgrade()) else { return };
+            window.set_panel_choices(panel_choices(&extensions));
+            show_layout_presets(&window, &extensions);
+            relayout();
+        });
+    }
 
     // Preferences > Visualizations > Show the waveform and spectrum: off, the
     // waveform panel is a plain seek slider and the spectrum panel empty,
@@ -4088,6 +4269,7 @@ fn wire_layout(
         });
     }
     {
+        let notice = notice.clone();
         let state = state.clone();
         let window_weak = window.as_weak();
         window.on_layout_edit_toggled(move || {
@@ -4101,14 +4283,12 @@ fn wire_layout(
             if let Some(window) = window_weak.upgrade() {
                 window.set_drop_preview(DropPreview::default());
                 window.set_layout_editing(editing);
-                window.set_status_text(
-                    if editing {
-                        "Editing layout: drag the dividers to resize, right-click a panel to change it."
-                    } else {
-                        "Layout saved."
-                    }
-                    .into(),
-                );
+                if editing {
+                    notice.hold("Editing layout: drag the dividers to resize, right-click a panel to change it.");
+                } else {
+                    notice.release();
+                    notice.show("Layout saved.");
+                }
             }
         });
     }
@@ -4319,6 +4499,7 @@ fn wire_layout(
         });
     }
     {
+        let notice = notice.clone();
         let state = state.clone();
         let settings = settings.clone();
         let store = store.clone();
@@ -4346,9 +4527,7 @@ fn wire_layout(
             settings.borrow_mut().layout.drop_panel(&from, &onto, drop);
             settings.borrow().save(&store);
             relayout();
-            if let Some(window) = window_weak.upgrade() {
-                window.set_status_text(format!("Moved {}.", moved.label()).into());
-            }
+            notice.show(format!("Moved {}.", moved.label()));
         });
     }
     {

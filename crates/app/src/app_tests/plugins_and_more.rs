@@ -260,3 +260,153 @@ fn the_remote_control_does_what_it_says() {
     call(json!({"cmd": "seek", "seconds": 1e300})).unwrap();
 }
 
+
+#[test]
+fn a_plugins_panel_and_layout_come_into_the_window() {
+    let app = App::prepared(|dir, _| {
+        plugin(
+            dir,
+            "counter",
+            r#""panels""#,
+            r#"
+            local n = 0
+            local p = openbar.panel.add("count", "Count", { tab = "CNT" })
+            local function show()
+              p.set({ { type = "text", text = "Pressed " .. n }, { type = "button", text = "Press", on_click = function() n = n + 1; show() end } })
+            end
+            show()
+            "#,
+        );
+        let layout = r#"{"root": {"split": {"axis": "vertical", "children": [
+            {"size": {"weight": 1.0}, "node": {"panel": "plugin:counter/count"}},
+            {"size": {"fixed": 26.0}, "node": {"panel": "seek-bar"}}]}}, "version": 2}"#;
+        let folder = dir.join("plugins").join("counter");
+        std::fs::write(folder.join("count.json"), layout).unwrap();
+        let manifest = std::fs::read_to_string(folder.join("plugin.toml")).unwrap();
+        std::fs::write(folder.join("plugin.toml"), manifest + "[[layouts]]\nname = \"Counting\"\nfile = \"count.json\"\n").unwrap();
+    });
+    app.past_overlays();
+    let presets: Vec<String> = app.window.get_layout_presets().iter().map(|t| t.to_string()).collect();
+    assert_eq!(presets, ["Standard", "Compact", "Big Cover", "Counting (counter)"]);
+    // Offered among the panels too.
+    assert!(app.window.get_panel_choices().iter().any(|c| c.id == "plugin:counter/count" && c.label == "Count"));
+
+    // A layout offered isn't kept as the user's own.
+    app.window.invoke_layout_preset_chosen(1);
+    assert!(!app.window.get_has_own_layout(), "a layout offered isn't kept");
+    // Their own is: made by changing a layout offered, then kept while
+    // they try others, changed or not.
+    app.window.invoke_panel_split_clicked(0, true);
+    app.window.invoke_layout_preset_chosen(2);
+    assert!(app.window.get_has_own_layout());
+    let theirs = app.saved().own_layout.unwrap();
+    app.window.invoke_panel_split_clicked(0, false);
+    app.window.invoke_layout_preset_chosen(3);
+    assert_eq!(app.saved().own_layout.unwrap(), theirs, "a changed layout offered isn't kept either");
+    let slot = || app.window.get_panel_slots().iter().find(|s| s.kind.starts_with("plugin:")).unwrap();
+    assert_eq!(slot().plugin_index, 0);
+    let text = || app.window.get_plugin_panels().row_data(0).unwrap().parts.row_data(0).unwrap().text.to_string();
+    assert_eq!(text(), "Pressed 0");
+    app.window.invoke_plugin_panel_clicked(0, 0);
+    assert_eq!(text(), "Pressed 1");
+    // Out of range: nothing.
+    app.window.invoke_plugin_panel_clicked(5, 0);
+    app.window.invoke_plugin_panel_clicked(0, -1);
+
+    // Its plugin off: the panel stays, saying so; the layout's gone from
+    // the menu.
+    app.handles.plugins.set_enabled("counter", false);
+    assert_eq!(slot().plugin_index, -1);
+    assert_eq!(slot().label.as_str(), "Count");
+    assert_eq!(app.window.get_layout_presets().row_count(), 3);
+
+    // My Layout: back, and kept across a restart.
+    let app = app.restart();
+    assert!(app.window.get_has_own_layout());
+    app.window.invoke_own_layout_chosen();
+    assert!(app.window.get_panel_slots().iter().all(|s| !s.kind.starts_with("plugin:")));
+    assert_eq!(app.saved().layout, theirs);
+}
+
+#[test]
+fn layout_files_open_and_say_whats_wrong() {
+    let dir = std::env::temp_dir().join(format!("openbar5000-layout-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("good.json");
+    std::fs::write(&good, crate::layout::Layout::built_in()[2].1.to_pretty_json()).unwrap();
+    assert_eq!(crate::wiring::open_layout_file(&good).unwrap(), crate::layout::Layout::built_in()[2].1);
+    let bad = dir.join("bad.json");
+    std::fs::write(&bad, "[1, 2]").unwrap();
+    assert!(crate::wiring::open_layout_file(&bad).unwrap_err().contains("isn't a layout"));
+    assert!(crate::wiring::open_layout_file(&dir.join("none.json")).unwrap_err().contains("Couldn't read"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A panel plugin, its counter panel the whole window (but the seek bar).
+fn counter_plugin(dir: &Path, id: &str, press: &str) {
+    plugin(
+        dir,
+        id,
+        r#""panels""#,
+        &format!(
+            r#"
+            local n = 0
+            local p = openbar.panel.add("count", "Count")
+            local function show()
+              p.set({{ {{ type = "text", text = "Pressed " .. n }}, {{ type = "button", text = "Press", on_click = function() {press} n = n + 1; show() end }} }})
+            end
+            show()
+            "#
+        ),
+    );
+}
+
+fn place_panel(store: &Store, id: &str) {
+    let mut settings = crate::settings::Settings::load(store);
+    settings.layout = crate::layout::Layout::from_json(&format!(
+        r#"{{"root": {{"split": {{"axis": "vertical", "children": [
+            {{"size": {{"weight": 1.0}}, "node": {{"panel": "plugin:{id}/count"}}}},
+            {{"size": {{"fixed": 26.0}}, "node": {{"panel": "seek-bar"}}}}]}}}}, "version": 2}}"#
+    ))
+    .unwrap();
+    settings.save(store);
+}
+
+fn pressed(app: &App) -> String {
+    app.window.get_plugin_panels().row_data(0).unwrap().parts.row_data(0).unwrap().text.to_string()
+}
+
+#[test]
+fn a_panel_keeps_working_when_the_plugins_before_it_go() {
+    let app = App::prepared(|dir, store| {
+        plugin(dir, "a-first", "", "");
+        counter_plugin(dir, "b-counter", "");
+        place_panel(store, "b-counter");
+    });
+    app.past_overlays();
+    app.window.invoke_plugin_panel_clicked(0, 0);
+    assert_eq!(pressed(&app), "Pressed 1");
+    // The plugin before it gone, it's the first plugin now: its button
+    // still reaches it (started afresh by the reload).
+    app.handles.plugins.set_enabled("a-first", false);
+    assert_eq!(pressed(&app), "Pressed 0");
+    app.window.invoke_plugin_panel_clicked(0, 0);
+    assert_eq!(pressed(&app), "Pressed 1");
+}
+
+#[test]
+fn a_panel_whose_script_stops_says_so() {
+    let app = App::prepared(|dir, store| {
+        counter_plugin(dir, "faulty", "error('broken')");
+        place_panel(store, "faulty");
+    });
+    app.past_overlays();
+    let slot = || app.window.get_panel_slots().iter().find(|s| s.kind.starts_with("plugin:")).unwrap();
+    assert_eq!(slot().plugin_index, 0);
+    for _ in 0..crate::mods::script::MAX_ERRORS {
+        app.window.invoke_plugin_panel_clicked(0, 0);
+    }
+    app.tick(20);
+    assert_eq!(slot().plugin_index, -1, "switched off for its errors: the panel says it isn't running");
+    assert_eq!(app.window.get_plugin_panels().row_count(), 0);
+}

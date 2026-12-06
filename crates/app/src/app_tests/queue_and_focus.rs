@@ -42,7 +42,10 @@ fn queueing_from_the_playlist_shows_up_next() {
     app.window.invoke_row_enqueue_clicked(2);
     app.window.invoke_row_play_next_clicked(4);
     app.wait_for("three queued", |app| queued(app) == ["e", "d", "c"]);
-    assert_eq!(app.window.get_status_text().as_str(), "Plays next: e");
+    // Said for a moment in the status bar, then the song's line is back.
+    assert_eq!(app.window.get_status_notice().as_str(), "Plays next: e");
+    app.tick(4100);
+    assert_eq!(app.window.get_status_notice().as_str(), "");
     // Queued tracks still show where the playlist goes on afterwards.
     assert_eq!(upcoming(&app), ["b", "c", "d", "e"]);
     // A row out of range is ignored.

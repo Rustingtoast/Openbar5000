@@ -82,6 +82,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("release", "window, x, y: lets go of the button a drag kept down"),
     ("queue", "what plays next: the queued tracks and where the playlist goes on (indices and titles)"),
     ("queue_action", "action: add / play_next (index: playlist row), move (from, to), remove / play_queued (position), play_upcoming (position), clear"),
+    ("layout", "the layouts View > Layouts offers and the panels placed (kind, label, where); choose: a layout's title, or \"mine\" for My Layout"),
     ("view", "focus: open or close the focus view, tab: album / vinyl / lyrics / queue, queue: open or close the queue sheet"),
     ("commands", "this list"),
     ("quit", "close the app"),
@@ -615,6 +616,38 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
                 main.set_queue_open(open);
             }
             Ok(json!({"focus": main.get_focus_open(), "tab": main.get_focus_tab().as_str(), "queue": main.get_queue_open()}))
+        }
+        "layout" => {
+            if let Some(choice) = request.get("choose").and_then(Value::as_str) {
+                if choice == "mine" {
+                    if !main.get_has_own_layout() {
+                        return Err("there's no layout of your own kept".into());
+                    }
+                    main.invoke_own_layout_chosen();
+                } else {
+                    let index = main
+                        .get_layout_presets()
+                        .iter()
+                        .position(|title| title == choice)
+                        .ok_or_else(|| format!("no layout {choice:?} (see presets)"))?;
+                    main.invoke_layout_preset_chosen(index as i32);
+                }
+            }
+            let presets: Vec<String> = main.get_layout_presets().iter().map(|t| t.to_string()).collect();
+            let panels: Vec<Value> = main
+                .get_panel_slots()
+                .iter()
+                .map(|slot| {
+                    let mut panel = json!({"kind": slot.kind.as_str(), "label": slot.label.as_str(), "x": slot.x, "y": slot.y,
+                                           "width": slot.width, "height": slot.height});
+                    // A plugin's: whether its plugin is running to fill it.
+                    if slot.kind.starts_with(crate::layout::PLUGIN_PANEL_PREFIX) {
+                        panel["plugin_running"] = json!(slot.plugin_index >= 0);
+                    }
+                    panel
+                })
+                .collect();
+            Ok(json!({"presets": presets, "mine": main.get_has_own_layout(), "panels": panels}))
         }
         "quit" => {
             let _ = slint::quit_event_loop();

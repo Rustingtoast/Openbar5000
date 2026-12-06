@@ -52,9 +52,11 @@ fn waveform_and_spectrum_events_fire_during_playback() {
 fn spectrum_updates_at_its_configured_rate_and_the_clock_runs_smoothly() {
     let engine = PlaybackEngine::spawn();
     engine.send(EngineCommand::SetSpectrumEnabled(true));
+    // A small FFT: what's measured is how often the spectrum is worked out,
+    // not how fast an unoptimized build on a shared CI machine does it.
     engine.send(EngineCommand::SetSpectrumConfig(SpectrumConfig {
         interval_ms: 10,
-        fft_size: 16384,
+        fft_size: 2048,
         ..SpectrumConfig::default()
     }));
     engine.send(EngineCommand::LoadPlaylist(vec![fixture()]));

@@ -9,6 +9,9 @@
 //! - Preferences > Plugins switches them on and off and orders them, and
 //!   every change reloads the lot: scripts, effects (sent to the playback
 //!   thread afresh), themes and the Plugins menu.
+//! - Their layouts and their scripts' panels go to the window through
+//!   [`UiExtensions`]; a panel is redrawn when its script sets something
+//!   new in it.
 
 use super::script::{Action, EventValue, PlaylistSource, TrackInfo};
 use super::{Manager, MenuEntry, Row};
@@ -18,7 +21,8 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use ui::{DocsWindow, MainWindow, PluginRow, SettingsWindow};
+use crate::ui_extensions::UiExtensions;
+use ui::{DocsWindow, MainWindow, PluginPanelData, PluginPart, PluginRow, SettingsWindow};
 
 /// Told each plugin's themes (its name, the file) after every load.
 pub type ThemesChanged = Box<dyn Fn(Vec<(String, PathBuf)>)>;
@@ -103,6 +107,10 @@ pub struct Plugins {
     /// Plugins ticked on or off in Preferences, not applied yet (by id):
     /// Apply Changes restarts the plugins with them, Reset forgets them.
     staged: RefCell<std::collections::BTreeMap<String, bool>>,
+    /// Where their layouts and panels go.
+    extensions: Rc<UiExtensions>,
+    /// `Manager::panels_changed` as of the panels last shown.
+    panels_shown: RefCell<Option<crate::mods::PanelsVersion>>,
 }
 
 impl Plugins {
@@ -118,6 +126,7 @@ impl Plugins {
         engine: Rc<PlaybackEngine>,
         playlist: PlaylistSource,
         on_themes: ThemesChanged,
+        extensions: Rc<UiExtensions>,
     ) -> Rc<Self> {
         *manager.shared().playlist.borrow_mut() = Some(playlist);
         let folder = manager.folder().map(|f| f.display().to_string()).unwrap_or_default();
@@ -135,6 +144,8 @@ impl Plugins {
             toast: Timer::default(),
             rows: RefCell::default(),
             staged: RefCell::default(),
+            extensions,
+            panels_shown: RefCell::new(None),
         });
         plugins.reload();
 
@@ -145,6 +156,17 @@ impl Plugins {
                 let entry = plugins.menu.borrow().get(index as usize).cloned();
                 if let Some(entry) = entry {
                     plugins.manager.borrow().activate(&entry);
+                    plugins.after_scripts();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&plugins);
+            window.on_plugin_panel_clicked(move |panel, action| {
+                let Some(plugins) = weak.upgrade() else { return };
+                let (Ok(panel), Ok(action)) = (usize::try_from(panel), usize::try_from(action)) else { return };
+                if let Some(panel) = plugins.extensions.panel(panel) {
+                    plugins.manager.borrow().activate_panel(&panel, action);
                     plugins.after_scripts();
                 }
             });
@@ -229,11 +251,12 @@ impl Plugins {
 
     /// Reloads every plugin and everything they bring.
     pub fn reload(&self) {
-        let (effects, themes, menu, rows) = {
+        let (effects, themes, menu, rows, layouts) = {
             let mut manager = self.manager.borrow_mut();
             manager.load();
-            (manager.take_effects(), manager.themes(), manager.menu(), manager.rows())
+            (manager.take_effects(), manager.themes(), manager.menu(), manager.rows(), manager.layouts())
         };
+        self.extensions.set_plugin_layouts(layouts);
         self.engine.send(EngineCommand::SetPluginEffects(PluginEffects::new(effects)));
         (self.on_themes)(themes);
         if let Some(window) = self.window.upgrade() {
@@ -356,7 +379,48 @@ impl Plugins {
 
     /// Does what the scripts asked for, and shows how they're doing (one
     /// may have been switched off for its errors).
+    /// Shows the scripts' panels again if any has changed since last time.
+    fn show_panels(&self) {
+        let (changed, panels) = {
+            let manager = self.manager.borrow();
+            let changed = manager.panels_changed();
+            if self.panels_shown.borrow().as_ref() == Some(&changed) {
+                return;
+            }
+            (changed, manager.panels())
+        };
+        *self.panels_shown.borrow_mut() = Some(changed);
+        if let Some(window) = self.window.upgrade() {
+            let data: Vec<PluginPanelData> = panels
+                .iter()
+                .map(|panel| PluginPanelData {
+                    id: panel.kind.id().into(),
+                    title: panel.content.title.as_str().into(),
+                    parts: ModelRc::from(Rc::new(VecModel::from(
+                        panel
+                            .content
+                            .parts
+                            .iter()
+                            .map(|part| PluginPart {
+                                kind: part.kind.name().into(),
+                                text: part.text.as_str().into(),
+                                style: part.style.into(),
+                                value: part.value,
+                                action: part.action.map_or(-1, |a| a as i32),
+                            })
+                            .collect::<Vec<_>>(),
+                    ))),
+                })
+                .collect();
+            window.set_plugin_panels(ModelRc::from(Rc::new(VecModel::from(data))));
+        }
+        // After the window has them: a listener redrawing the layout finds
+        // each panel's content there.
+        self.extensions.set_panels(panels);
+    }
+
     fn after_scripts(&self) {
+        self.show_panels();
         let shared = self.manager.borrow().shared().clone();
         let actions = shared.take_actions();
         if actions.is_empty() {

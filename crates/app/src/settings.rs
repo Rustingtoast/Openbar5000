@@ -16,6 +16,13 @@ pub struct Settings {
     pub show_spectrum: bool,
     /// The main window's panel arrangement (issue #22).
     pub layout: Layout,
+    /// The user's own arrangement, kept when they chose one of View >
+    /// Layouts to go back to ("My Layout").
+    pub own_layout: Option<Layout>,
+    /// Whether `layout` came from View > Layouts (a layout offered, or a
+    /// file opened), changed since or not: not the user's own, so choosing
+    /// another doesn't put it in `own_layout`'s place.
+    pub layout_chosen: bool,
     pub theme_id: String,
     pub spectrum: SpectrumConfig,
     pub playback_mode: PlaybackMode,
@@ -110,6 +117,8 @@ impl Default for Settings {
             show_waveform: true,
             show_spectrum: true,
             layout: Layout::default_with(true, true),
+            own_layout: None,
+            layout_chosen: false,
             theme_id: "dark".to_string(),
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
@@ -533,6 +542,8 @@ impl Settings {
         settings.layout = get("layout")
             .and_then(|json| Layout::from_json(&json))
             .unwrap_or_else(|| Layout::default_with(settings.show_waveform, settings.show_spectrum));
+        settings.own_layout = get("layout_own").and_then(|json| Layout::from_json(&json));
+        settings.layout_chosen = get("layout_chosen").is_some_and(|v| v == "true");
         settings
     }
 
@@ -624,6 +635,8 @@ impl Settings {
                 self.equalizer.gains_db.map(|gain| gain.to_string()).join(","),
             ),
             ("layout", self.layout.to_json()),
+            ("layout_own", self.own_layout.as_ref().map_or(String::new(), Layout::to_json)),
+            ("layout_chosen", self.layout_chosen.to_string()),
         ];
         pairs.extend(lyrics.iter().map(|(key, value)| (*key, value.clone())));
         store.set_settings(&pairs);

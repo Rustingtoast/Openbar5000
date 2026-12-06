@@ -10,6 +10,8 @@ tag: dev
 ## What a plugin can do
 
 - **Scripts** (Lua 5.4) react to what happens: a new song, play and pause, every second of listening. They can control playback, show messages, add items to the Plugins menu, run timers and keep their own data between runs.
+- **Panels**: a script can add panels of its own, which people place in the window like the built-in ones.
+- **Layouts**: whole window layouts, offered in View › Layouts.
 - **Themes**: any number of CSS themes, which appear in Preferences › Appearance like built-in ones.
 - **Audio effects**: native libraries that process the sound before the equalizer, in the order you choose.
 
@@ -42,7 +44,7 @@ end)
 
 5. Press Reload Plugins and play a song.
 
-The Openbar5000 source has five more complete examples in `plugins/examples`: a sleep timer, an intro skipper, a listening counter, a song announcer and a theme pack.
+The Openbar5000 source has six more complete examples in `plugins/examples`: a sleep timer, an intro skipper, a listening counter, a song announcer, a theme pack, and a session panel with a layout that places it.
 
 ## The plugin folder
 
@@ -67,6 +69,10 @@ permissions = ["playback", "menu"]
 script = "main.lua"         # optional: a Lua script
 themes = ["night.css"]      # optional: CSS themes
 library = "my_effect"       # optional: a native audio effect
+
+[[layouts]]                 # optional: window layouts, any number
+name = "Night Desk"
+file = "night-desk.json"
 ```
 
 Only `id`, `name` and `api` are needed. Files are relative to the plugin's folder and can't be outside it. For `library`, give the name without `lib` or an extension: Openbar5000 looks for `my_effect.dll`, `libmy_effect.so` or `libmy_effect.dylib` as the system names it, so one plugin folder can carry all three.
@@ -80,6 +86,7 @@ A script can only do what its plugin asks for:
 - `playback`: play, pause, skip, seek and change the volume.
 - `tracks`: see what's playing and the playlist.
 - `menu`: add items to the Plugins menu.
+- `panels`: add panels to the window.
 
 Messages, timers, storage and the player's state (playing or not, the position, the volume) need no permission. Using something without its permission is an error that names the missing permission.
 
@@ -127,6 +134,37 @@ These happen just after your function returns, exactly as if the user had presse
 - `openbar.menu.add(title, function)`: adds an item to the Plugins menu (needs `menu`; up to 20 per plugin).
 - `openbar.log(...)` and `print(...)`: write to the plugin's log, shown under the plugin in the plugin manager and in the app's log.
 
+### Panels
+
+A panel is a part of the window your script fills: people place it like any built-in panel, in View › Edit Layout (right-click a panel, then Replace with), or your plugin's layout places it for them. You say what it shows as a list of parts, and Openbar5000 draws them in the user's theme. Panels need `panels`.
+
+![The example session panel: a heading, big text, muted text, a separator, a progress bar and a button](images/plugin-panel.jpg)
+
+- `openbar.panel.add(id, title, options)`: adds a panel and returns it. `id` is letters, digits, `-` and `_`, unique within your plugin; `title` shows in menus. `options` is optional: `{ tab = "CLK" }` sets the up-to-three-letter label it has on a tab strip. Up to 4 panels per plugin.
+- `panel.set(parts)`: what it shows now, replacing what it showed. Call it again whenever something changes; setting the same parts again costs nothing.
+
+Each part is a table with a `type`:
+
+- `{ type = "heading", text = "..." }`: a bold line.
+- `{ type = "text", text = "...", style = "big" }`: text, wrapped to the panel's width. `style` is optional: `"big"` or `"muted"`.
+- `{ type = "progress", value = 0.4 }`: a bar, filled from 0 to 1.
+- `{ type = "button", text = "...", on_click = function() ... end }`: a button that calls your function.
+- `{ type = "separator" }`: a thin line.
+
+A panel shows up to 200 parts and scrolls when they don't fit.
+
+```
+local panel = openbar.panel.add("clock", "Clock", { tab = "CLK" })
+openbar.every(1, function()
+  panel.set({
+    { type = "heading", text = "Time listened" },
+    { type = "text", text = string.format("%d s", math.floor(openbar.position())), style = "big" },
+  })
+end)
+```
+
+If your plugin is switched off or removed, its panel keeps its place and says which plugin it needs, so people's layouts don't fall apart.
+
 ### Timers
 
 - `openbar.after(seconds, function)`: calls the function once, after that long. Returns the timer's id.
@@ -156,6 +194,18 @@ Scripts are also kept from slowing the player down:
 - Each call may run for a quarter of a second (a second for the first run). One that takes longer is stopped with an error, so a mistake like an endless loop can't freeze the app.
 - A script may use up to 32 MB of memory.
 - After 10 errors, a script is switched off until the next reload, and the plugin manager shows its last error.
+
+## Layouts
+
+A layout is the whole window's arrangement of panels. Your plugin can bring any number; they appear in View › Layouts as "name (your plugin)", next to the built-in ones. Choosing one keeps the user's own arrangement as My Layout, so they can always go back.
+
+You don't write a layout by hand:
+
+1. Arrange the window as you want it, in View › Edit Layout. To place your plugin's panels, switch your plugin on first.
+2. Choose View › Layouts › Save Layout to File, and save it in your plugin's folder.
+3. Name it in `plugin.toml` with a `[[layouts]]` table, as above.
+
+To try a layout file without a plugin, use View › Layouts › Open Layout File. A layout file that can't be read stops the plugin from loading, and the plugin manager says which file.
 
 ## Native audio effects
 

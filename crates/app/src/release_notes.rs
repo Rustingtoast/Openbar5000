@@ -5,30 +5,70 @@
 /// The version these notes are for: this build's.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// (feature, a line or two about it).
-pub const NOTES: &[(&str, &str)] = &[
-    (
-        "Plugins",
-        "Scripts, themes and audio effects from anyone: the new Plugins menu, managed in Preferences \u{203a} Plugins. Switch them on and off and order them without restarting. Help \u{203a} Documentation \u{203a} Writing plugins shows how to make one.",
-    ),
-    (
-        "A new year in review",
-        "Your year in music, all new and story-style: minutes counting up, your first song, an artist race, your listening clock and a summary card. From 1 December, and every past year any time in View \u{203a} Year in Review.",
-    ),
-    (
-        "Documentation, built in",
-        "Help \u{203a} Documentation: the whole guide inside the app, searchable. The tour and what's new are in the View menu again too.",
-    ),
-    (
-        "Your choice of performance",
-        "Preferences \u{203a} Visualizations: turn off dynamic performance adjustment to keep your frame rates, or hide the waveform and spectrum altogether.",
-    ),
-    (
-        "Themes made easier",
-        "Download Example CSS saves a theme file with every colour explained, ready to edit and import.",
-    ),
-    (
-        "Little things",
-        "The welcome tour no longer closes on a stray click beside it.",
-    ),
+/// One feature, a tab of its own in What's New.
+pub struct Note {
+    pub title: &'static str,
+    /// A line or two about it.
+    pub text: &'static str,
+    /// Its picture: a name `WhatsNewOverlay` knows (`overlays.slint`,
+    /// `picture`), or "" for none.
+    pub picture: &'static str,
+}
+
+pub const NOTES: &[Note] = &[
+    Note {
+        title: "Up next: the queue",
+        text: "Right-click a song and choose Play Next or Add to Queue: it plays before the playlist goes on. The queue button by the progress bar shows what's coming; drag songs to reorder them.",
+        picture: "queue",
+    },
+    Note {
+        title: "The focus view",
+        text: "A big, quiet view of the song playing: its cover, its record or its lyrics, large controls and the queue beside them. Open it with the button next to the queue's, or View \u{203a} Focus View.",
+        picture: "focus",
+    },
+    Note {
+        title: "Four looks for lyrics",
+        text: "Scroll, Prompter, Big LCD and the new Segment display, lit like a car stereo. Choose one in Preferences \u{203a} Lyrics, or with the settings button on the lyrics panel.",
+        picture: "lyrics",
+    },
+    Note {
+        title: "Layouts, and plugin panels",
+        text: "View \u{203a} Layouts has whole layouts to choose from: Standard, Compact, Big Cover and any your plugins bring. Your own is kept as My Layout. Plugins can now add panels of their own, placed like any other.",
+        picture: "layouts",
+    },
+    Note {
+        title: "Plugins",
+        text: "Scripts, themes, layouts and audio effects from anyone: the Plugins menu, managed in Preferences \u{203a} Plugins. Audio effects start switched off: switch each on once there. Help \u{203a} Documentation \u{203a} Writing plugins shows how to make one.",
+        picture: "plugins",
+    },
+    Note {
+        title: "A new year in review",
+        text: "Your year in music, all new and story-style: minutes counting up, your first song, an artist race, your listening clock and a summary card. From 1 December, and every past year any time in View \u{203a} Year in Review.",
+        picture: "year-review",
+    },
+    Note {
+        title: "Documentation, built in",
+        text: "Help \u{203a} Documentation: the whole guide inside the app, searchable. The tour and what's new are in the View menu again too.",
+        picture: "docs",
+    },
+    Note {
+        title: "Little things",
+        text: "The last song of a playlist now plays to its very end.\n\nPreferences \u{203a} Visualizations: turn off dynamic performance adjustment to keep your frame rates, or hide the waveform and spectrum altogether.\n\nDownload Example CSS saves a theme file with every colour explained, ready to edit and import.\n\nNotices like \u{201c}Queued\u{201d} leave the status bar after a moment, and the welcome tour no longer closes on a stray click beside it.",
+        picture: "",
+    },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every picture named is one the overlay has.
+    #[test]
+    fn every_picture_is_in_the_overlay() {
+        let overlay = include_str!("../../ui/ui/overlays.slint");
+        for note in NOTES.iter().filter(|n| !n.picture.is_empty()) {
+            let line = format!("name == \"{}\" ? @image-url(\"assets/whats-new/{}.jpg\")", note.picture, note.picture);
+            assert!(overlay.contains(&line), "{}: no picture {:?} in overlays.slint", note.title, note.picture);
+        }
+    }
+}

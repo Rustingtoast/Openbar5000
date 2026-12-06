@@ -79,6 +79,8 @@ fn tools() -> Value {
             "from": {"type": "integer", "minimum": 0}, "to": {"type": "integer", "minimum": 0}}}},
         {"name": "view", "description": "Opens or closes the focus view (Now Playing) and picks its tab, or opens/closes the queue sheet. Answers what's open.", "inputSchema": {"type": "object", "properties": {
             "focus": {"type": "boolean"}, "tab": {"type": "string", "enum": ["album", "vinyl", "lyrics", "queue"]}, "queue": {"type": "boolean"}}}},
+        {"name": "layout", "description": "The layouts View > Layouts offers (built-in and plugins') and the panels placed now, with where they are; choose one by its title, or \"mine\" for the user's own.", "inputSchema": {"type": "object", "properties": {
+            "choose": {"type": "string"}}}},
         {"name": "log", "description": "The last lines of the launched app's log: warnings, errors, panics.", "inputSchema": {"type": "object", "properties": {"lines": {"type": "integer", "minimum": 1, "description": "Default 60."}}}},
         {"name": "quit", "description": "Closes the app.", "inputSchema": none},
         {"name": "command", "description": "Sends any remote control command, for those without a tool of their own (cmd \"commands\" lists them).", "inputSchema": {"type": "object", "required": ["cmd"], "properties": {"cmd": {"type": "string"}, "args": {"type": "object"}}}}
@@ -203,6 +205,7 @@ impl Server {
                 Some(_) => self.pass(with("queue_action", &["action", "index", "position", "from", "to"])),
             },
             "view" => self.pass(with("view", &["focus", "tab", "queue"])),
+            "layout" => self.pass(with("layout", &["choose"])),
             "log" => self.log(args["lines"].as_u64().unwrap_or(60) as usize),
             "command" => {
                 let mut request = args.get("args").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));

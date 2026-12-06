@@ -27,10 +27,12 @@ pub const DIVIDER_THICKNESS: f32 = 6.0;
 pub(crate) const LAYOUT_VERSION: u32 = 2;
 
 /// Every panel type the window knows how to draw. This is the panel
-/// registry: a new panel is a new variant here (with its id, label and
-/// default size) plus a matching branch in `main_window.slint`'s slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// registry: a new built-in panel is a new variant here (with its id, label
+/// and default size) plus a matching branch in `main_window.slint`'s slot.
+/// Plugins add panels of their own at runtime: [`PanelKind::Plugin`].
+///
+/// Saved by its id (see [`PanelKind::id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelKind {
     Playlist,
     Waveform,
@@ -68,10 +70,105 @@ pub enum PanelKind {
     Queue,
     /// Placeholder left by Split/Remove until the user picks a panel.
     Empty,
+    /// A panel a plugin's script adds (`openbar.panel.add`): drawn from the
+    /// parts the script sets. Kept in the layout while its plugin is off,
+    /// shown as a note saying so.
+    Plugin(PluginPanel),
+}
+
+/// A plugin's panel, by its id `plugin:<plugin id>/<panel id>`: a small
+/// handle, so [`PanelKind`] stays `Copy`. The ids (and their labels) are
+/// kept for the whole run in a table shared by every thread; there are
+/// only ever a few.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PluginPanel(u32);
+
+/// A plugin panel's id, label and tab label, as `&'static str`s like the
+/// built-in panels' (leaked once each: a handful per run).
+#[derive(Clone, Copy)]
+struct PluginPanelNames {
+    id: &'static str,
+    label: &'static str,
+    tab: &'static str,
+}
+
+static PLUGIN_PANELS: std::sync::Mutex<Vec<PluginPanelNames>> = std::sync::Mutex::new(Vec::new());
+
+fn plugin_panels() -> std::sync::MutexGuard<'static, Vec<PluginPanelNames>> {
+    // Nothing that holds the lock can panic midway, but be safe anyway.
+    PLUGIN_PANELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What a plugin panel's id starts with.
+pub const PLUGIN_PANEL_PREFIX: &str = "plugin:";
+
+impl PluginPanel {
+    /// The panel `panel` of plugin `plugin`.
+    pub fn new(plugin: &str, panel: &str) -> Self {
+        Self::intern(&format!("{PLUGIN_PANEL_PREFIX}{plugin}/{panel}"))
+    }
+
+    /// The panel with this full id (`plugin:…/…`), the same handle every
+    /// time.
+    fn intern(id: &str) -> Self {
+        let mut panels = plugin_panels();
+        if let Some(index) = panels.iter().position(|names| names.id == id) {
+            return Self(index as u32);
+        }
+        // Until its plugin names it: the panel's own id.
+        let short = id.rsplit('/').next().unwrap_or(id);
+        let id: &'static str = Box::leak(id.into());
+        let label: &'static str = Box::leak(short.into());
+        panels.push(PluginPanelNames { id, label, tab: tab_from(label) });
+        Self((panels.len() - 1) as u32)
+    }
+
+    fn names(self) -> PluginPanelNames {
+        plugin_panels()[self.0 as usize]
+    }
+
+    /// Names it as its plugin calls it: `label` in menus, `tab` (up to
+    /// three letters, made from the label if empty) on a tab strip. Called
+    /// whenever a panel shows something new, so a name is leaked only when
+    /// it's a new one.
+    pub fn describe(self, label: &str, tab: &str) {
+        let mut panels = plugin_panels();
+        let names = &mut panels[self.0 as usize];
+        if names.label != label {
+            names.label = Box::leak(label.into());
+        }
+        let tab = tab_text(if tab.trim().is_empty() { label } else { tab });
+        if names.tab != tab {
+            names.tab = Box::leak(tab.into());
+        }
+    }
+}
+
+/// A tab label: up to three characters, in capitals.
+fn tab_text(text: &str) -> String {
+    text.trim().chars().take(3).collect::<String>().to_uppercase()
+}
+
+fn tab_from(label: &str) -> &'static str {
+    Box::leak(tab_text(label).into())
+}
+
+impl Serialize for PanelKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for PanelKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::from_id(&id).ok_or_else(|| serde::de::Error::custom(format!("no panel \"{id}\"")))
+    }
 }
 
 impl PanelKind {
-    /// Panels offered in "Replace with…", in menu order.
+    /// The built-in panels offered in "Replace with…", in menu order (the
+    /// plugins' follow them).
     pub const ALL: [PanelKind; 19] = [
         PanelKind::Playlist,
         PanelKind::Queue,
@@ -116,10 +213,20 @@ impl PanelKind {
             Self::Equalizer => "equalizer",
             Self::Queue => "queue",
             Self::Empty => "empty",
+            Self::Plugin(panel) => panel.names().id,
         }
     }
 
+    /// The panel with this id: a built-in one, or any plugin's (loaded or
+    /// not: `plugin:<plugin>/<panel>`).
     pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(rest) = id.strip_prefix(PLUGIN_PANEL_PREFIX) {
+            let (plugin, panel) = rest.split_once('/')?;
+            let valid = |part: &str| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            };
+            return (valid(plugin) && valid(panel)).then(|| Self::Plugin(PluginPanel::new(plugin, panel)));
+        }
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
@@ -144,6 +251,7 @@ impl PanelKind {
             Self::Equalizer => "Vintage equalizer",
             Self::Queue => "Up next (queue)",
             Self::Empty => "Empty panel",
+            Self::Plugin(panel) => panel.names().label,
         }
     }
 
@@ -170,6 +278,7 @@ impl PanelKind {
             | Self::Transport => "CTL",
             Self::StatusBar => "STS",
             Self::Empty => "---",
+            Self::Plugin(panel) => panel.names().tab,
         }
     }
 
@@ -193,7 +302,8 @@ impl PanelKind {
             | Self::Biography
             | Self::Library
             | Self::Queue
-            | Self::Empty => None,
+            | Self::Empty
+            | Self::Plugin(_) => None,
         }
     }
 
@@ -428,6 +538,50 @@ impl Layout {
         }
     }
 
+    /// The layouts View > Layouts offers, besides the plugins': (name,
+    /// layout). The first is the default.
+    pub fn built_in() -> Vec<(&'static str, Layout)> {
+        let fixed = |kind: PanelKind, height: f32| Child { size: Size::Fixed(height), node: Node::Panel(kind) };
+        let weighted = |node: Node| Child { size: Size::Weight(1.0), node };
+        let vertical = |children: Vec<Child>| Node::Split { axis: Axis::Vertical, children };
+        let compact = vertical(vec![
+            fixed(PanelKind::NowPlaying, 28.0),
+            weighted(Node::Panel(PanelKind::Playlist)),
+            fixed(PanelKind::SeekBar, 26.0),
+            fixed(PanelKind::StatusBar, 22.0),
+        ]);
+        let big_cover = vertical(vec![
+            weighted(Node::Split {
+                axis: Axis::Horizontal,
+                children: vec![
+                    weighted(Node::Panel(PanelKind::AlbumArt)),
+                    weighted(Node::Tabs {
+                        tabs: vec![
+                            Node::Panel(PanelKind::Queue),
+                            Node::Panel(PanelKind::Lyrics),
+                            Node::Panel(PanelKind::Playlist),
+                        ],
+                        active: 0,
+                    }),
+                ],
+            }),
+            fixed(PanelKind::NowPlaying, 28.0),
+            fixed(PanelKind::SeekBar, 26.0),
+            fixed(PanelKind::StatusBar, 22.0),
+        ]);
+        vec![
+            ("Standard", Self::default_with(true, true)),
+            ("Compact", Self { root: compact, version: LAYOUT_VERSION }),
+            ("Big Cover", Self { root: big_cover, version: LAYOUT_VERSION }),
+        ]
+    }
+
+    /// Pretty-printed, as View > Layouts > Save Layout to File writes it (to
+    /// read, and to ship in a plugin).
+    pub fn to_pretty_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("layout always serializes")
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("layout always serializes")
     }
@@ -437,6 +591,20 @@ impl Layout {
     /// build is brought up to date.
     pub fn from_json(json: &str) -> Option<Self> {
         let mut layout: Self = serde_json::from_str(json).ok()?;
+        layout.upgrade();
+        Some(layout)
+    }
+
+    /// A layout file someone made (a plugin's, or View > Layouts > Open
+    /// Layout File): as [`Self::from_json`], but one that doesn't say its
+    /// version is taken as made for this build, not upgraded as an old
+    /// build's would be -- it's arranged as its author meant.
+    pub fn from_file_json(json: &str) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+        if let Some(object) = value.as_object_mut() {
+            object.entry("version").or_insert(LAYOUT_VERSION.into());
+        }
+        let mut layout: Self = serde_json::from_value(value).ok()?;
         layout.upgrade();
         Some(layout)
     }
@@ -1451,6 +1619,35 @@ mod hiding_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_panels_names_are_leaked_only_when_new() {
+        let kind = PanelKind::Plugin(PluginPanel::new("leak-test", "clock"));
+        let PanelKind::Plugin(panel) = kind else { unreachable!() };
+        panel.describe("Clock", "");
+        let (label, tab) = (kind.label(), kind.tab_label());
+        assert_eq!((label, tab), ("Clock", "CLO"));
+        for _ in 0..3 {
+            panel.describe("Clock", "");
+        }
+        // The very same strings: nothing new leaked.
+        assert!(std::ptr::eq(label, kind.label()) && std::ptr::eq(tab, kind.tab_label()));
+        panel.describe("Clock", "tik");
+        assert_eq!(kind.tab_label(), "TIK");
+    }
+
+    #[test]
+    fn a_layout_file_without_a_version_is_taken_as_made() {
+        for (name, layout) in Layout::built_in() {
+            let mut value: serde_json::Value = serde_json::from_str(&layout.to_json()).unwrap();
+            value.as_object_mut().unwrap().remove("version");
+            let json = value.to_string();
+            assert_eq!(Layout::from_file_json(&json).as_ref(), Some(&layout), "{name}");
+        }
+        // Saved by an old build (it says so): upgraded as ever.
+        let old = Layout::from_file_json(r#"{"version": 1, "root": {"tabs": {"tabs": [{"panel": "info"}, {"panel": "album-art"}], "active": 0}}}"#).unwrap();
+        assert!(old.contains(PanelKind::Vinyl));
+    }
 
     fn slot_kinds(placement: &Placement) -> Vec<PanelKind> {
         placement.slots.iter().map(|s| s.kind).collect()

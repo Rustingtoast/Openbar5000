@@ -26,6 +26,7 @@ import { YearReviewOverlay, YearReview } from "year_review.slint";
 import { DocsWindow, DocBlock } from "docs_window.slint";
 import { QueueView, QueueRow } from "queue_view.slint";
 import { SegmentText } from "segment_display.slint";
+import { PluginPanelView, PluginPanelData, PluginPart } from "plugin_panel.slint";
 import { FocusView } from "focus_view.slint";
 
 /// One placed panel (see `app::layout`): which panel to draw and where,
@@ -42,6 +43,9 @@ export struct PanelSlot {
     move-side-by-side: bool,
     can-move-back: bool,
     can-move-forward: bool,
+    // A plugin's panel ("plugin:…"): where it is in `plugin-panels`, or -1
+    // when its plugin isn't running.
+    plugin-index: int,
 }
 
 /// Where a dragged panel will land, highlighted while dragging.
@@ -101,7 +105,7 @@ export struct PanelChoice {
     label: string,
 }
 
-export { SegmentText, QueueRow, Vfd, PropertyField, DetailRow, ArtworkRow, LibraryRow, PlaylistManagerWindow, PlaylistManagerRow, PlaylistRow, PropertiesWindow, AboutWindow, SettingsWindow, ThemeListEntry, PluginRow, ThemeEditorWindow, LyricsEditorWindow, CrashReportWindow, ColorPickerWindow, LogoPreviewWindow, LogoVersion, LogoOption, StatsWindow, StatRow, StatBar, YearReview, WhatsNewItem, DocsWindow, DocBlock, Theme }
+export { SegmentText, PluginPanelData, PluginPart, QueueRow, Vfd, PropertyField, DetailRow, ArtworkRow, LibraryRow, PlaylistManagerWindow, PlaylistManagerRow, PlaylistRow, PropertiesWindow, AboutWindow, SettingsWindow, ThemeListEntry, PluginRow, ThemeEditorWindow, LyricsEditorWindow, CrashReportWindow, ColorPickerWindow, LogoPreviewWindow, LogoVersion, LogoOption, StatsWindow, StatRow, StatBar, YearReview, WhatsNewItem, DocsWindow, DocBlock, Theme }
 
 export component MainWindow inherits Window {
     // Set from Cargo.toml's version at startup (see `app::wiring`).
@@ -150,6 +154,9 @@ export component MainWindow inherits Window {
     in property <bool> loop-active: false;
     in property <bool> repeat-one-active: false;
     in property <string> status-text: "Openbar5000 — an open-source music player";
+    /// A short notice ("Queued: …"), shown over `status-text` while it's
+    /// set (`app::wiring::StatusNotice` clears it after a few seconds).
+    in property <string> status-notice;
 
     in property <[PanelSlot]> panel-slots: [];
     in property <[LayoutDivider]> layout-dividers: [];
@@ -394,6 +401,19 @@ export component MainWindow inherits Window {
     out property <length> panel-area-height: panel-area.height;
     callback layout-edit-toggled();
     callback layout-reset-clicked();
+    // View > Layouts (see `app::ui_extensions`): the built-in and plugins'
+    // layouts, the user's own one kept from before choosing one, and the
+    // layout to and from a file (to make a plugin's).
+    in property <[string]> layout-presets;
+    in property <bool> has-own-layout;
+    callback layout-preset-chosen(int);
+    callback own-layout-chosen();
+    callback layout-save-clicked();
+    callback layout-open-clicked();
+    // The plugins' panels, and a button in one pressed (its index here and
+    // the button's action).
+    in property <[PluginPanelData]> plugin-panels;
+    callback plugin-panel-clicked(int, int);
     // Panel actions take the slot's index in `panel-slots`.
     callback panel-replace-clicked(int, string);
     callback panel-split-clicked(int, bool);
@@ -561,6 +581,20 @@ export component MainWindow inherits Window {
                 activated => { root.layout-edit-toggled(); }
             }
             MenuItem { title: "Reset Layout"; activated => { root.layout-reset-clicked(); } }
+            Menu {
+                title: "Layouts";
+                for preset[index] in root.layout-presets: MenuItem {
+                    title: preset;
+                    activated => { root.layout-preset-chosen(index); }
+                }
+                if root.has-own-layout: MenuItem {
+                    title: "My Layout";
+                    activated => { root.own-layout-chosen(); }
+                }
+                MenuSeparator {}
+                MenuItem { title: "Save Layout to File..."; activated => { root.layout-save-clicked(); } }
+                MenuItem { title: "Open Layout File..."; activated => { root.layout-open-clicked(); } }
+            }
             MenuSeparator {}
             MenuItem {
                 title: "Focus View";
@@ -944,7 +978,7 @@ export component MainWindow inherits Window {
             if slot.kind == "status-bar": StatusBar {
                 width: parent.width;
                 height: parent.height;
-                text: root.status-text;
+                text: root.status-notice != "" ? root.status-notice : root.status-text;
             }
             if slot.kind == "queue": QueueView {
                 width: parent.width;
@@ -1030,6 +1064,15 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            if slot.kind.starts-with("plugin:"): PluginPanelView {
+                width: parent.width;
+                height: parent.height;
+                available: slot.plugin-index >= 0;
+                missing-name: slot.label;
+                panel: slot.plugin-index >= 0 ? root.plugin-panels[slot.plugin-index] : { id: "", title: "", parts: [] };
+                action(action) => { root.plugin-panel-clicked(slot.plugin-index, action); }
+            }
+
             if !root.layout-editing && slot.kind == "empty": Text {
                 text: "Empty panel -- View > Edit Layout to choose one";
                 color: Theme.text-muted;
