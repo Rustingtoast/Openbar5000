@@ -51,8 +51,13 @@ if (-not (Test-Path $VsWhere)) {
     exit 1
 }
 $DumpBin = & $VsWhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+# The newest redistributable files only: they must be at least as new as
+# the build tools that made the program (an older MSVCP140.dll can lack
+# what it calls). Visual Studio keeps older versions' folders around too.
 $CrtDirs = & $VsWhere -latest -products * -find "VC\Redist\MSVC\**\x64\Microsoft.VC*.CRT" |
-    Where-Object { $_ -notmatch '\\onecore\\|\\debug_nonredist\\' }
+    Where-Object { $_ -notmatch '\\onecore\\|\\debug_nonredist\\' -and $_ -match '\\MSVC\\(\d+(\.\d+)+)\\' } |
+    Sort-Object { [version]([regex]::Match($_, '\\MSVC\\(\d+(\.\d+)+)\\').Groups[1].Value) } -Descending |
+    Select-Object -First 1
 if (-not $DumpBin -or -not $CrtDirs) {
     Write-Error "dumpbin or the Visual C++ redistributable files weren't found in the Visual Studio build tools."
     exit 1
