@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// MusicBrainz requires an identifying User-Agent and at most ~1 request per
-/// second: https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting
+/// second: <https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting>
 const USER_AGENT: &str = concat!(
     "Openbar5000/",
     env!("CARGO_PKG_VERSION"),

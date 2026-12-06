@@ -437,7 +437,7 @@ impl PropertiesEditor {
         self.window.set_status(status.into());
         self.window.set_dirty(false);
         self.window.set_busy(false);
-        let _ = self.window.show();
+        crate::platform::show_in_front(self.window.window());
     }
 
     fn show_details(&self, path: &std::path::Path, count: usize) {

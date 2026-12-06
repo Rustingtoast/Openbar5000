@@ -3,7 +3,7 @@ use crate::spectrum::{SpectrumAnalyzer, SpectrumConfig};
 use plugin_api::{AudioInfo, DecodeError, Decoder, Dsp, OutputError, OutputSink};
 use std::fmt;
 
-const CHUNK_SAMPLES: usize = 4096;
+pub(crate) const CHUNK_SAMPLES: usize = 4096;
 
 /// Largest FFT the spectrum settings offer, in frames -- sizes the sample
 /// history so any configured window fits.
@@ -226,6 +226,12 @@ impl Pipeline {
         Ok(())
     }
 
+    /// How long until what the sink holds has all been heard.
+    pub fn time_until_empty(&self) -> std::time::Duration {
+        let samples_per_sec = self.sample_rate.max(1) as f64 * self.channels.max(1) as f64;
+        std::time::Duration::from_secs_f64(self.sink.queued_samples() as f64 / samples_per_sec)
+    }
+
     /// Samples written to the sink that haven't been heard yet.
     pub fn queued_samples(&self) -> usize {
         self.sink.queued_samples()
@@ -241,17 +247,14 @@ impl Pipeline {
         self.sink.underruns()
     }
 
-    /// Inserts a plugin-provided effect ahead of the fixed volume stage.
-    ///
-    /// Not called yet: wiring loaded plugins (see `plugin-host::PluginRegistry`)
-    /// into a live pipeline safely means keeping each plugin's backing
-    /// `Library` alive for exactly as long as its proxy is in use, which
-    /// isn't settled yet -- see the milestone plan's open risks. The FFI
-    /// round-trip itself is instead verified standalone via
-    /// `cargo run -p plugin-host --example load_plugin`.
-    #[allow(dead_code)]
-    pub fn push_dsp(&mut self, dsp: Box<dyn Dsp>) {
-        self.plugin_dsp_chain.push(dsp);
+    /// Replaces the plugin effects (see `EngineCommand::SetPluginEffects`),
+    /// each starting afresh. A plugin proxy keeps its library loaded itself,
+    /// so the old ones can simply be dropped here.
+    pub fn set_plugin_effects(&mut self, mut effects: Vec<Box<dyn Dsp>>) {
+        for effect in effects.iter_mut() {
+            effect.reset();
+        }
+        self.plugin_dsp_chain = effects;
     }
 
     /// Switches to a new track's decoder, (re)configuring the output sink if
@@ -375,6 +378,59 @@ mod tests {
         assert!(pipeline.queued_samples() > 0);
         pipeline.flush();
         assert_eq!(pipeline.queued_samples(), 0);
+    }
+
+    /// An effect that does `op` to every sample, and counts its resets.
+    struct Effect {
+        op: fn(f32) -> f32,
+        resets: Arc<Mutex<u32>>,
+    }
+
+    impl Dsp for Effect {
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn process(&mut self, samples: &mut [f32], _: u16) {
+            for s in samples {
+                *s = (self.op)(*s);
+            }
+        }
+        fn reset(&mut self) {
+            *self.resets.lock().unwrap() += 1;
+        }
+    }
+
+    #[test]
+    fn plugin_effects_run_in_order_are_reset_and_can_be_replaced() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav");
+        let chunk = |effects: Vec<Box<dyn Dsp>>| {
+            let sink = RecordingSink::default();
+            let queued = sink.queued.clone();
+            let mut pipeline = Pipeline::new(Box::new(sink));
+            pipeline.set_plugin_effects(effects);
+            pipeline.open_track(Box::new(crate::decoders::SymphoniaDecoder::new()), &fixture).unwrap();
+            pipeline.process_chunk().unwrap();
+            let samples = queued.lock().unwrap().clone();
+            (pipeline, samples)
+        };
+        let (_, plain) = chunk(Vec::new());
+        let resets = Arc::new(Mutex::new(0));
+        let effect = |op: fn(f32) -> f32| -> Box<dyn Dsp> { Box::new(Effect { op, resets: resets.clone() }) };
+        // Halved, then 0.25 added: order matters, and is kept.
+        let (mut pipeline, processed) = chunk(vec![effect(|s| s * 0.5), effect(|s| s + 0.25)]);
+        assert_eq!(processed.len(), plain.len());
+        for (p, s) in processed.iter().zip(&plain) {
+            assert!((p - (s * 0.5 + 0.25)).abs() < 1e-6);
+        }
+        // Reset when put in the chain and when a track opens.
+        assert_eq!(*resets.lock().unwrap(), 4);
+        // Taken out again: the sound is as it was.
+        pipeline.set_plugin_effects(Vec::new());
+        pipeline.flush();
+        pipeline.open_track(Box::new(crate::decoders::SymphoniaDecoder::new()), &fixture).unwrap();
+        pipeline.process_chunk().unwrap();
+        let (_, again) = chunk(Vec::new());
+        assert_eq!(again, plain);
     }
 
     fn window(history: &SampleHistory, skip: usize, len: usize) -> Vec<f32> {

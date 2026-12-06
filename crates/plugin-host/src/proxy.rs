@@ -1,6 +1,13 @@
 use plugin_api::abi::{AbiStatus, DecoderVtable, DspVtable, OutputVtable, ServiceHandle};
 use plugin_api::{AudioInfo, DecodeError, Decoder, Dsp, OutputError, OutputSink};
+use std::sync::Arc;
 use std::time::Duration;
+
+/// The plugin library a proxy calls into, kept loaded for as long as the
+/// proxy exists -- wherever it goes (the playback thread, for an effect).
+/// After the handle in each proxy: a proxy's `Drop` (`destroy`) runs before
+/// its fields drop, so the library is still there for it.
+pub type SharedLibrary = Arc<libloading::Library>;
 
 fn status_to_decode_error(status: AbiStatus) -> DecodeError {
     match status {
@@ -36,13 +43,14 @@ fn status_to_output_error(status: AbiStatus) -> OutputError {
 /// proxy (held by [`crate::LoadedPlugin`]).
 pub struct DecoderProxy {
     handle: ServiceHandle<DecoderVtable>,
+    _library: Option<SharedLibrary>,
 }
 
 impl DecoderProxy {
     /// # Safety
     /// See struct-level docs.
-    pub unsafe fn new(handle: ServiceHandle<DecoderVtable>) -> Self {
-        Self { handle }
+    pub unsafe fn new(handle: ServiceHandle<DecoderVtable>, library: Option<SharedLibrary>) -> Self {
+        Self { handle, _library: library }
     }
 }
 
@@ -77,7 +85,8 @@ impl Decoder for DecoderProxy {
             )
         };
         match status {
-            AbiStatus::Ok => Ok(written),
+            // Never more than there's room for, whatever the plugin says.
+            AbiStatus::Ok => Ok(written.min(out.len())),
             AbiStatus::EndOfStream => Ok(0),
             other => Err(status_to_decode_error(other)),
         }
@@ -118,32 +127,27 @@ unsafe impl Send for DecoderProxy {}
 /// safety contract.
 pub struct DspProxy {
     handle: ServiceHandle<DspVtable>,
-    name_buf: [u8; 64],
+    /// Asked for once, when made: `name` takes `&self`, which can't be
+    /// written through.
+    name: String,
+    _library: Option<SharedLibrary>,
 }
 
 impl DspProxy {
     /// # Safety
     /// See [`DecoderProxy`].
-    pub unsafe fn new(handle: ServiceHandle<DspVtable>) -> Self {
-        Self {
-            handle,
-            name_buf: [0; 64],
-        }
+    pub unsafe fn new(handle: ServiceHandle<DspVtable>, library: Option<SharedLibrary>) -> Self {
+        let mut buf = [0u8; 64];
+        let vtable = unsafe { &*handle.vtable };
+        let len = unsafe { (vtable.name)(handle.instance, buf.as_mut_ptr(), buf.len()) };
+        let name = String::from_utf8_lossy(&buf[..len.min(buf.len())]).into_owned();
+        Self { handle, name, _library: library }
     }
 }
 
 impl Dsp for DspProxy {
     fn name(&self) -> &str {
-        let vtable = unsafe { &*self.handle.vtable };
-        let len = unsafe {
-            (vtable.name)(
-                self.handle.instance,
-                self.name_buf.as_ptr() as *mut u8,
-                self.name_buf.len(),
-            )
-        };
-        std::str::from_utf8(&self.name_buf[..len.min(self.name_buf.len())])
-            .unwrap_or("<invalid plugin name>")
+        &self.name
     }
 
     fn process(&mut self, samples: &mut [f32], channels: u16) {
@@ -177,13 +181,14 @@ unsafe impl Send for DspProxy {}
 /// safety contract.
 pub struct OutputProxy {
     handle: ServiceHandle<OutputVtable>,
+    _library: Option<SharedLibrary>,
 }
 
 impl OutputProxy {
     /// # Safety
     /// See [`DecoderProxy`].
-    pub unsafe fn new(handle: ServiceHandle<OutputVtable>) -> Self {
-        Self { handle }
+    pub unsafe fn new(handle: ServiceHandle<OutputVtable>, library: Option<SharedLibrary>) -> Self {
+        Self { handle, _library: library }
     }
 }
 

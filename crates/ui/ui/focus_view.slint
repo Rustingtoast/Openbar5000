@@ -1,0 +1,407 @@
+import { Theme } from "theme.slint";
+import { ThinSlider, IconButton } from "transport_bar.slint";
+import { QueueView, QueueRow } from "queue_view.slint";
+
+/// One of the centred pill tabs over the stage.
+component PillTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+
+    width: label.preferred-width + 28px;
+    height: 30px;
+    border-radius: 15px;
+    background: root.selected ? Theme.text-primary
+        : touch.has-hover ? Theme.text-primary.transparentize(0.88)
+        : transparent;
+    animate background { duration: 140ms; }
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        color: root.selected ? Theme.bg-base : Theme.text-primary;
+        font-weight: 600;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A round button: the big play/pause, or a plain round icon.
+component RoundButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> filled;
+    in property <length> size: 40px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.filled
+        ? (touch.has-hover ? Theme.text-primary : Theme.text-primary.transparentize(0.06))
+        : (touch.has-hover ? Theme.text-primary.transparentize(0.9) : transparent);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Image {
+        width: root.size * (root.filled ? 0.42 : 0.5);
+        height: self.width;
+        source: root.icon;
+        colorize: root.filled ? Theme.bg-base : touch.has-hover ? Theme.text-primary : Theme.text-primary.transparentize(0.15);
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// The big cover on the Album tab, rounded and lifted off the background.
+component BigCover inherits Rectangle {
+    in property <image> art;
+    in property <bool> has-art;
+
+    property <length> side: Math.min(self.width, self.height) - 24px;
+    Rectangle {
+        width: root.side;
+        height: root.side;
+        border-radius: 10px;
+        clip: true;
+        background: Theme.bg-sunken;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #000000a0;
+        if root.has-art: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.art;
+            image-fit: cover;
+        }
+        if !root.has-art: Image {
+            width: parent.width * 0.4;
+            height: self.width;
+            source: @image-url("assets/icons/disc.svg");
+            colorize: Theme.text-muted;
+        }
+    }
+}
+
+/// The focus view ("Now Playing"): the window given over to the song
+/// playing, as streaming players do. Centred pill tabs choose what the
+/// stage shows -- the cover, the turning record or the lyrics -- with the
+/// title, a big seek bar and the controls under it, and the queue beside
+/// it (or, on a narrow window, as one more tab). The record and the lyrics
+/// are the window's own panels, put on the stage as this component's
+/// children; the cover and the queue are drawn here.
+export component FocusView inherits Rectangle {
+    /// "album", "vinyl", "lyrics" or (narrow windows) "queue".
+    in-out property <string> tab: "album";
+    /// The tabs offered: Lyrics only once the song has some.
+    in property <bool> has-lyrics;
+
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> is-playing;
+    in property <float> position-seconds;
+    in property <float> duration-seconds;
+    in property <string> position-text;
+    in property <string> duration-text;
+    in property <bool> shuffle-active;
+    in property <bool> loop-active;
+    in property <bool> repeat-one-active;
+
+    // The queue (see `QueueView`).
+    in property <bool> has-current;
+    in property <QueueRow> current;
+    in property <[QueueRow]> queued;
+    in property <[QueueRow]> upcoming;
+    in property <string> playing-from;
+
+    callback close-clicked();
+    callback play-pause-clicked();
+    callback next-clicked();
+    callback previous-clicked();
+    callback seek-requested(float);
+    callback shuffle-clicked();
+    callback loop-clicked();
+    callback play-current();
+    callback play-queued(int);
+    callback play-upcoming(int);
+    callback remove-queued(int);
+    callback enqueue-upcoming(int);
+    callback move-queued(int, int);
+    callback clear-queue();
+
+    /// Side by side (stage at the left, queue at the right) once there's
+    /// room; stacked, with the queue as a tab, on a narrow window.
+    out property <bool> wide: root.width >= 880px;
+    /// Where the stage's children go (see `@children` below).
+    out property <length> stage-width: stage.width;
+    out property <length> stage-height: stage.height;
+    /// The stage shows a child: the record or the lyrics.
+    out property <bool> stage-has-child: root.tab == "vinyl" || root.tab == "lyrics";
+
+    // Narrow again with the queue tab gone: back to the cover. Lyrics gone
+    // (another song): likewise.
+    changed wide => {
+        if root.wide && root.tab == "queue" {
+            root.tab = "album";
+        }
+    }
+    changed has-lyrics => {
+        if !root.has-lyrics && root.tab == "lyrics" {
+            root.tab = "album";
+        }
+    }
+    // Opened on a tab it doesn't offer now (remembered from a narrow
+    // window, or a song with lyrics): the cover instead.
+    function check-tab() {
+        if (root.wide && root.tab == "queue") || (!root.has-lyrics && root.tab == "lyrics") {
+            root.tab = "album";
+        }
+    }
+
+    background: Theme.bg-base;
+    clip: true;
+
+    // Slides up as it opens, the way a mini player expands.
+    property <float> reveal: 0;
+    init => {
+        root.check-tab();
+        root.reveal = 1;
+    }
+    animate reveal { duration: 240ms; easing: ease-out; }
+    opacity: root.reveal;
+
+    // The cover, blown up and faded: a wash of its colors behind it all.
+    if root.has-art: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.art;
+        image-fit: cover;
+        opacity: 0.22;
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, Theme.bg-base.transparentize(0.55) 0%, Theme.bg-base.transparentize(0.1) 70%, Theme.bg-base 100%);
+    }
+
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close-clicked();
+                return accept;
+            }
+            if event.text == " " {
+                root.play-pause-clicked();
+                return accept;
+            }
+            reject
+        }
+
+        content := VerticalLayout {
+            y: (1 - root.reveal) * 40px;
+            padding: 16px;
+            padding-top: 10px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 20px;
+                // The stage, then the song and its controls.
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    // The tabs, centred over the stage; where the music
+                    // comes from at the left, and (narrow) close at the
+                    // right -- wide, close sits over the queue instead.
+                    Rectangle {
+                        height: 34px;
+                        Text {
+                            x: 0;
+                            width: Math.max(0px, tabs.x - 12px);
+                            text: root.playing-from == "" ? "" : "Playing from\n" + root.playing-from;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        tabs := HorizontalLayout {
+                            x: (parent.width - self.preferred-width) / 2;
+                            width: self.preferred-width;
+                            spacing: 4px;
+                            PillTab { y: 2px; text: "Album"; selected: root.tab == "album"; clicked => { root.tab = "album"; } }
+                            PillTab { y: 2px; text: "Vinyl"; selected: root.tab == "vinyl"; clicked => { root.tab = "vinyl"; } }
+                            if root.has-lyrics: PillTab { y: 2px; text: "Lyrics"; selected: root.tab == "lyrics"; clicked => { root.tab = "lyrics"; } }
+                            if !root.wide: PillTab { y: 2px; text: "Up next"; selected: root.tab == "queue"; clicked => { root.tab = "queue"; } }
+                        }
+                        if !root.wide: RoundButton {
+                            x: parent.width - self.width;
+                            y: (parent.height - self.height) / 2;
+                            size: 32px;
+                            icon: @image-url("assets/icons/chevron-down.svg");
+                            label: "Close the focus view";
+                            clicked => { root.close-clicked(); }
+                        }
+                    }
+                    stage := Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 120px;
+                        if root.tab == "album": BigCover {
+                            width: parent.width;
+                            height: parent.height;
+                            art: root.art;
+                            has-art: root.has-art;
+                        }
+                        if root.tab == "queue": QueueView {
+                            width: parent.width;
+                            height: parent.height;
+                            transparent-background: true;
+                            has-current: root.has-current;
+                            current: root.current;
+                            is-playing: root.is-playing;
+                            queued: root.queued;
+                            upcoming: root.upcoming;
+                            playing-from: root.playing-from;
+                            play-current => { root.play-current(); }
+                            play-queued(i) => { root.play-queued(i); }
+                            play-upcoming(i) => { root.play-upcoming(i); }
+                            remove-queued(i) => { root.remove-queued(i); }
+                            enqueue-upcoming(i) => { root.enqueue-upcoming(i); }
+                            move-queued(from, to) => { root.move-queued(from, to); }
+                            clear-queue => { root.clear-queue(); }
+                        }
+                        @children
+                    }
+
+                    // Title and artist, centred under the stage.
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: root.title == "" ? "Nothing playing" : root.title;
+                            color: Theme.text-primary;
+                            font-size: 20px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.album == "" ? root.artist : root.artist + " \u{2022} " + root.album;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    // The big seek bar, the time on either side.
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            width: 44px;
+                            text: root.position-text;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        ThinSlider {
+                            height: 20px;
+                            horizontal-stretch: 1;
+                            minimum: 0;
+                            maximum: root.duration-seconds > 0 ? root.duration-seconds : 1;
+                            value: root.position-seconds;
+                            changed(v) => { root.seek-requested(v); }
+                        }
+                        Text {
+                            width: 44px;
+                            text: root.duration-text;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("assets/icons/shuffle.svg");
+                            active: root.shuffle-active;
+                            label: "Shuffle";
+                            clicked => { root.shuffle-clicked(); }
+                        }
+                        RoundButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("assets/icons/skip-back.svg");
+                            label: "Previous";
+                            clicked => { root.previous-clicked(); }
+                        }
+                        RoundButton {
+                            size: 56px;
+                            filled: true;
+                            icon: root.is-playing ? @image-url("assets/icons/pause.svg") : @image-url("assets/icons/play.svg");
+                            label: root.is-playing ? "Pause" : "Play";
+                            clicked => { root.play-pause-clicked(); }
+                        }
+                        RoundButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("assets/icons/skip-forward.svg");
+                            label: "Next";
+                            clicked => { root.next-clicked(); }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: root.repeat-one-active ? @image-url("assets/icons/repeat-one.svg") : @image-url("assets/icons/repeat.svg");
+                            active: root.loop-active;
+                            label: "Repeat";
+                            clicked => { root.loop-clicked(); }
+                        }
+                    }
+                }
+
+                // Wide: the queue beside it all, as a column of its own,
+                // with close over it.
+                if root.wide: VerticalLayout {
+                    width: Math.min(400px, root.width * 0.36);
+                    spacing: 8px;
+                    HorizontalLayout {
+                        height: 34px;
+                        alignment: end;
+                        RoundButton {
+                            y: (parent.height - self.height) / 2;
+                            size: 32px;
+                            icon: @image-url("assets/icons/chevron-down.svg");
+                            label: "Close the focus view";
+                            clicked => { root.close-clicked(); }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 10px;
+                        background: Theme.bg-sunken.transparentize(0.4);
+                        QueueView {
+                            transparent-background: true;
+                            has-current: root.has-current;
+                            current: root.current;
+                            is-playing: root.is-playing;
+                            queued: root.queued;
+                            upcoming: root.upcoming;
+                            playing-from: root.playing-from;
+                            play-current => { root.play-current(); }
+                            play-queued(i) => { root.play-queued(i); }
+                            play-upcoming(i) => { root.play-upcoming(i); }
+                            remove-queued(i) => { root.remove-queued(i); }
+                            enqueue-upcoming(i) => { root.enqueue-upcoming(i); }
+                            move-queued(from, to) => { root.move-queued(from, to); }
+                            clear-queue => { root.clear-queue(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

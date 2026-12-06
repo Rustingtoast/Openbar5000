@@ -223,7 +223,7 @@ pub fn grid_dots(columns: usize) -> String {
 const GRID_COLUMNS: usize = 240;
 
 /// The Equalizer tab's index in the Preferences `TabWidget`.
-const EQUALIZER_TAB: i32 = 3;
+const EQUALIZER_TAB: crate::settings::PrefsTab = crate::settings::PrefsTab::Equalizer;
 
 // --- Wiring ----------------------------------------------------------------
 
@@ -453,8 +453,10 @@ impl Equalizer {
     /// Equalizer tab.
     fn open_window(&self) {
         self.window.set_eq_status(SharedString::new());
-        self.window.set_current_tab(EQUALIZER_TAB);
-        let _ = self.window.show();
+        self.window.set_current_tab(EQUALIZER_TAB.index());
+        // Preferences may be open already, on another tab: to the front,
+        // on this one.
+        crate::platform::show_in_front(self.window.window());
     }
 
     fn refresh(&self) {

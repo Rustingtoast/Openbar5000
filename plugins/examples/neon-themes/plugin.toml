@@ -1,0 +1,7 @@
+id = "neon-themes"
+name = "Neon Themes"
+version = "1.0.0"
+author = "Openbar5000"
+description = "Two bright themes for late nights: pick them in Preferences > Appearance."
+api = 1
+themes = ["neon-pink.css", "neon-mint.css"]

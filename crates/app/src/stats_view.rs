@@ -125,21 +125,30 @@ pub fn show(window: &StatsWindow, store: &Store) {
     window.invoke_focus_keys();
 }
 
+/// The years View > Year in Review offers now (see `stats::review_years`).
+pub fn review_years(store: &Store) -> Vec<i32> {
+    stats::review_years(now(), &store.play_years(), &Local)
+}
+
 /// The year in review's figures for `year`.
 pub fn year_review(store: &Store, year: i32) -> YearReview {
+    use chrono::Datelike;
     let (from, to) = stats::year_range(year, &Local);
     let plays = store.plays_between(from, to);
     let summary = stats::summarize(&plays, &Local);
     let minutes = (summary.seconds / 60).max(if summary.seconds > 0 { 1 } else { 0 });
     let top_song = summary.top_songs.first();
     let top_artist = summary.top_artists.first();
-    let busiest_month = summary
+    let top_album = summary.top_albums.first();
+    let peak_month = summary
         .by_month
         .iter()
         .enumerate()
         .max_by_key(|(i, &plays)| (plays, std::cmp::Reverse(*i)))
         .filter(|(_, &plays)| plays > 0)
-        .map(|(month, &plays)| format!("{} was your month: {}.", MONTH_NAMES[month], plays_text(plays)))
+        .map(|(month, &plays)| (month, plays));
+    let busiest_month = peak_month
+        .map(|(month, plays)| format!("{} was your month: {}.", MONTH_NAMES[month], plays_text(plays)))
         .unwrap_or_default();
     let busiest_day = summary
         .busiest_day
@@ -147,12 +156,21 @@ pub fn year_review(store: &Store, year: i32) -> YearReview {
         .unwrap_or_default();
     // Genres for the review: the tagged ones only, top five.
     let genres: Vec<Ranked> = summary.top_genres.iter().filter(|g| g.name != "Untagged").cloned().collect();
+    let first = plays.first();
+    let first_date = first
+        .and_then(|play| Local.timestamp_opt(play.played_at, 0).single())
+        .map(|when| format!("{} {}", when.day(), MONTH_NAMES[when.month0() as usize]))
+        .unwrap_or_default();
+    let new_artists = stats::new_artists(&plays, &store.artists_before(from));
     YearReview {
         year,
         minutes: group_thousands(minutes).into(),
+        minutes_count: minutes as f32,
+        days: days_text(minutes).into(),
         plays: group_thousands(i64::from(summary.plays)).into(),
         songs: summary.songs.to_string().into(),
         artists: summary.artists.to_string().into(),
+        new_artists: new_artists.to_string().into(),
         top_song: top_song.map(|s| s.name.clone()).unwrap_or_else(|| "Nothing yet".to_string()).into(),
         top_song_by: top_song.map(|s| s.by.clone()).unwrap_or_default().into(),
         top_song_plays: top_song
@@ -160,15 +178,60 @@ pub fn year_review(store: &Store, year: i32) -> YearReview {
             .unwrap_or_default()
             .into(),
         top_artist: top_artist.map(|a| a.name.clone()).unwrap_or_else(|| "Nobody yet".to_string()).into(),
+        top_artist_initial: top_artist
+            .and_then(|a| a.name.chars().find(|c| c.is_alphanumeric()))
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default()
+            .into(),
         top_artist_plays: top_artist
             .map(|a| format!("{}, {}.", plays_text(a.plays), stats::format_listening(a.seconds)))
             .unwrap_or_default()
             .into(),
+        top_album: top_album.map(|a| a.name.clone()).unwrap_or_default().into(),
+        top_album_by: top_album.map(|a| a.by.clone()).unwrap_or_default().into(),
+        first_song: first.map(|p| if p.title.trim().is_empty() { file_stem(&p.path) } else { p.title.clone() }).unwrap_or_default().into(),
+        first_song_by: first.map(|p| p.artist.clone()).unwrap_or_default().into(),
+        first_song_date: first_date.into(),
         genres: model(rows(&genres, 5)),
+        top_genre: genres.first().map(|g| g.name.clone()).unwrap_or_default().into(),
         top_songs: model(rows(&summary.top_songs, 5)),
+        top_artists: model(rows(&summary.top_artists, 5)),
+        by_hour: model(bars(&summary.by_hour, |hour| format!("{hour}h"))),
+        by_month: model(bars(&summary.by_month, |month| MONTHS[month][..1].to_string())),
+        peak_month: peak_month.map_or(-1, |(month, _)| month as i32),
         mood: stats::listening_mood(&summary.by_hour).into(),
+        mood_text: mood_text(stats::listening_mood(&summary.by_hour)).into(),
         busiest_day: busiest_day.into(),
         busiest_month: busiest_month.into(),
+    }
+}
+
+fn file_stem(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map_or_else(|| "Untitled".to_string(), |s| s.to_string_lossy().into_owned())
+}
+
+/// What `minutes` come to, said for the minutes slide.
+fn days_text(minutes: i64) -> String {
+    let hours = minutes / 60;
+    let days = minutes / (60 * 24);
+    match (days, hours) {
+        (0, 0) => "Every minute counts.".to_string(),
+        (0, 1) => "That's a whole hour of music.".to_string(),
+        (0, h) => format!("That's {h} hours of music."),
+        (1, _) => "That's a whole day of music, nonstop.".to_string(),
+        (d, _) => format!("That's {d} whole days of music, nonstop."),
+    }
+}
+
+/// A line under the listening mood.
+fn mood_text(mood: &str) -> &'static str {
+    match mood {
+        "Night owl" => "When the world sleeps, you press play.",
+        "Early bird" => "Up before the sun, with a soundtrack.",
+        "Morning listener" => "Your mornings come with music.",
+        "Afternoon groover" => "Your afternoons had a beat.",
+        "Evening unwinder" => "Music is how your days wind down.",
+        _ => "The later it got, the louder it got.",
     }
 }
 
@@ -188,6 +251,16 @@ fn group_thousands(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
+
+    #[test]
+    fn minutes_are_told_in_hours_or_days() {
+        assert_eq!(days_text(0), "Every minute counts.");
+        assert_eq!(days_text(90), "That's a whole hour of music.");
+        assert_eq!(days_text(300), "That's 5 hours of music.");
+        assert_eq!(days_text(1500), "That's a whole day of music, nonstop.");
+        assert_eq!(days_text(10_000), "That's 6 whole days of music, nonstop.");
+    }
 
     #[test]
     fn thousands_are_grouped() {
@@ -224,7 +297,16 @@ mod tests {
         assert_eq!(review.top_song, "A");
         assert_eq!(review.minutes, "8");
         assert_eq!(review.top_artist, "Ana");
+        assert_eq!(review.top_artist_initial, "A");
         assert_eq!(review.busiest_month, "May was your month: 3 plays.");
+        assert_eq!(review.peak_month, 4);
+        assert_eq!(review.first_song, "A");
+        assert_eq!(review.first_song_date, "4 May");
+        assert_eq!(review.new_artists, "1");
+        assert_eq!(review.top_genre, "Rock");
+        assert_eq!(review.top_album, "First");
+        assert_eq!(review.top_artists.row_count(), 1);
+        assert_eq!(review.by_month.row_count(), 12);
         // Another year: nothing.
         assert_eq!(year_review(&store, 2025).top_song, "Nothing yet");
     }

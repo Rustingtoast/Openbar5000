@@ -1,0 +1,440 @@
+import { Theme } from "theme.slint";
+
+/// One track in the "Up next" list (see `app::queue`).
+export struct QueueRow {
+    title: string,
+    artist: string,
+    duration: string,
+    cover: image,
+    /// False when the track has no embedded art: a disc is shown instead.
+    has-cover: bool,
+}
+
+/// A row's size: the cover square plus its padding.
+export global QueueMetrics {
+    out property <length> row-height: 52px;
+}
+
+/// A track in the list: cover, title over artist, length. Clicking plays
+/// it; hovering shows its action button (`action-icon`, e.g. remove from
+/// the queue or add to it).
+component QueueItem inherits Rectangle {
+    in property <QueueRow> track;
+    in property <bool> current;
+    in property <bool> playing;
+    /// Shown on hover at the right, in place of the length ("": none).
+    in property <image> action-icon;
+    in property <bool> has-action;
+    in property <string> action-label;
+    /// A grip at the left on hover: the row can be dragged.
+    in property <bool> draggable;
+    /// Lifted while being dragged.
+    in property <bool> lifted;
+    callback clicked();
+    callback action-clicked();
+    /// Drag gestures, with the pointer's y in the window (the row itself
+    /// moves while dragged, so its own coordinates won't do).
+    callback drag-pressed(length);
+    callback drag-moved(length);
+    callback drag-released();
+
+    out property <bool> hovered: touch.has-hover || action-touch.has-hover;
+
+    height: QueueMetrics.row-height;
+    border-radius: 6px;
+    background: root.lifted ? Theme.bg-raised
+        : root.current ? Theme.accent.transparentize(0.86)
+        : root.hovered ? Theme.text-primary.transparentize(0.94)
+        : transparent;
+    drop-shadow-blur: root.lifted ? 12px : 0;
+    drop-shadow-color: #00000080;
+    accessible-role: list-item;
+    accessible-label: root.track.title + ", " + root.track.artist;
+    accessible-action-default => { root.clicked(); }
+
+    // A press that moves is a drag; one that doesn't is a click.
+    property <bool> pressed-here;
+    property <length> press-y;
+    property <bool> dragging;
+    touch := TouchArea {
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.pressed-here = true;
+                root.dragging = false;
+                root.press-y = self.mouse-y;
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                if root.dragging {
+                    root.drag-released();
+                } else if root.pressed-here {
+                    root.clicked();
+                }
+                root.pressed-here = false;
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.pressed-here && root.draggable {
+                if !root.dragging && abs(self.mouse-y - root.press-y) > 4px {
+                    root.dragging = true;
+                    root.drag-pressed(self.absolute-position.y + root.press-y);
+                }
+                if root.dragging {
+                    root.drag-moved(self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 10px;
+        Rectangle {
+            width: QueueMetrics.row-height - 12px;
+            height: self.width;
+            border-radius: 4px;
+            clip: true;
+            background: Theme.bg-sunken;
+            if root.track.has-cover: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.track.cover;
+                image-fit: cover;
+            }
+            if !root.track.has-cover: Image {
+                width: parent.width * 0.5;
+                height: self.width;
+                source: @image-url("assets/icons/disc.svg");
+                colorize: Theme.text-muted;
+            }
+            // Draggable: a grip over the cover on hover, so every row's
+            // cover stays in line.
+            if root.draggable && (root.hovered || root.lifted): Rectangle {
+                background: #00000099;
+                Image {
+                    width: parent.width * 0.45;
+                    height: self.width;
+                    source: @image-url("assets/icons/grip.svg");
+                    colorize: #ffffff;
+                }
+            }
+            // The track playing: a speaker over its cover, or on hover what
+            // a click does -- pause or play.
+            if root.current: Rectangle {
+                background: #00000080;
+                Image {
+                    width: parent.width * 0.42;
+                    height: self.width;
+                    source: !root.hovered ? @image-url("assets/icons/volume.svg")
+                        : root.playing ? @image-url("assets/icons/pause.svg")
+                        : @image-url("assets/icons/play.svg");
+                    colorize: #ffffff;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.track.title;
+                color: root.current ? Theme.accent : Theme.text-primary;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.track.artist;
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 40px;
+            if !(root.has-action && root.hovered): Text {
+                width: parent.width;
+                text: root.track.duration;
+                color: Theme.text-muted;
+                font-size: 11px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            // Always there (shown on hover), so the row knows when the
+            // pointer is over it rather than over the row.
+            Rectangle {
+                x: parent.width - self.width;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                visible: root.has-action && root.hovered;
+                background: action-touch.has-hover ? Theme.text-primary.transparentize(0.88) : transparent;
+                accessible-role: button;
+                accessible-label: root.action-label;
+                accessible-action-default => { root.action-clicked(); }
+                Image {
+                    width: 14px;
+                    height: 14px;
+                    source: root.action-icon;
+                    colorize: action-touch.has-hover ? Theme.text-primary : Theme.text-muted;
+                }
+                action-touch := TouchArea {
+                    enabled: root.has-action;
+                    mouse-cursor: pointer;
+                    clicked => { root.action-clicked(); }
+                }
+            }
+        }
+    }
+}
+
+/// A section's caption, with an optional button at its right.
+component SectionHeading inherits Rectangle {
+    in property <string> caption;
+    in property <string> detail;
+    /// The button's caption ("": no button).
+    in property <string> action;
+    callback action-clicked();
+
+    height: root.detail == "" ? 30px : 44px;
+    VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        alignment: end;
+        padding-bottom: 4px;
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Theme.text-muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            Text {
+                text: root.caption;
+                color: Theme.text-primary;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.action != "": Rectangle {
+                width: button-text.preferred-width + 20px;
+                height: 22px;
+                border-radius: 11px;
+                border-width: 1px;
+                border-color: button-touch.has-hover ? Theme.text-primary : Theme.text-muted.transparentize(0.5);
+                accessible-role: button;
+                accessible-label: root.action;
+                accessible-action-default => { root.action-clicked(); }
+                button-text := Text {
+                    text: root.action;
+                    color: Theme.text-primary;
+                    font-size: 11px;
+                }
+                button-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action-clicked(); }
+                }
+            }
+        }
+    }
+}
+
+/// "Up next", as in streaming players: the track playing, what the user
+/// queued (dragged to reorder, a line showing where a dragged track will
+/// land), then where the playlist goes on. Used as a panel, a side sheet
+/// and in the focus view.
+export component QueueView inherits Rectangle {
+    in property <bool> has-current;
+    in property <QueueRow> current;
+    in property <bool> is-playing;
+    in property <[QueueRow]> queued;
+    in property <[QueueRow]> upcoming;
+    /// The playlist the music comes from, for "Next from: ...".
+    in property <string> playing-from;
+    /// A title bar with a close button (the side sheet).
+    in property <bool> closable;
+    /// No background of its own (over the focus view's).
+    in property <bool> transparent-background;
+
+    callback play-current();
+    callback play-queued(int);
+    callback play-upcoming(int);
+    callback remove-queued(int);
+    callback enqueue-upcoming(int);
+    callback move-queued(int, int);
+    callback clear-queue();
+    callback close-clicked();
+
+    background: root.transparent-background ? transparent : Theme.bg-base;
+
+    // The queued track being dragged (-1: none), where the pointer is in
+    // the queued section, and where it would land: before the track at
+    // `drop-index` (the count: after the last).
+    property <int> drag-index: -1;
+    property <length> drag-grab;
+    property <length> drag-y;
+    // Goes by the dragged row's middle, wherever it was grabbed: past the
+    // middle of the next row, it lands after that row.
+    property <int> drop-index: Math.clamp(
+        Math.round((root.drag-y - root.drag-grab + QueueMetrics.row-height / 2) / QueueMetrics.row-height),
+        0, root.queued.length);
+    /// Where the dragged track would end up in the queue.
+    property <int> landing: root.drop-index > root.drag-index ? root.drop-index - 1 : root.drop-index;
+
+    /// Where queued row `index` is shown: its own place, or while another
+    /// is dragged, its place with that one taken out and room made at
+    /// `landing`.
+    function slot-of(index: int) -> int {
+        if root.drag-index < 0 {
+            return index;
+        }
+        let without = index > root.drag-index ? index - 1 : index;
+        return without >= root.landing ? without + 1 : without;
+    }
+
+    VerticalLayout {
+        if root.closable: Rectangle {
+            height: 40px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                Text {
+                    text: "Queue";
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 30px;
+                    accessible-role: button;
+                    accessible-label: "Close the queue";
+                    accessible-action-default => { root.close-clicked(); }
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("assets/icons/close.svg");
+                        colorize: close-touch.has-hover ? Theme.text-primary : Theme.text-muted;
+                    }
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-clicked(); }
+                    }
+                }
+            }
+        }
+
+        Flickable {
+            // The wheel scrolls; a mouse drag is for moving queued tracks.
+            interactive: false;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 6px;
+                padding-top: 0;
+                alignment: start;
+
+                if root.has-current: SectionHeading { caption: "Now playing"; }
+                if root.has-current: QueueItem {
+                    track: root.current;
+                    current: true;
+                    playing: root.is-playing;
+                    clicked => { root.play-current(); }
+                }
+
+                if root.queued.length > 0: SectionHeading {
+                    caption: "Next in queue";
+                    action: "Clear queue";
+                    action-clicked => { root.clear-queue(); }
+                }
+                if root.queued.length > 0: queued-section := Rectangle {
+                    height: root.queued.length * QueueMetrics.row-height;
+                    for row[index] in root.queued: QueueItem {
+                        // The others make room where it will land.
+                        y: root.drag-index == index
+                            ? Math.clamp(root.drag-y - root.drag-grab, -QueueMetrics.row-height / 2, parent.height - self.height / 2)
+                            : root.slot-of(index) * QueueMetrics.row-height;
+                        animate y { duration: root.drag-index >= 0 && root.drag-index != index ? 120ms : 0ms; easing: ease-out; }
+                        z: root.drag-index == index ? 3 : 0;
+                        width: parent.width;
+                        track: row;
+                        draggable: true;
+                        lifted: root.drag-index == index;
+                        has-action: true;
+                        action-icon: @image-url("assets/icons/close.svg");
+                        action-label: "Remove from queue";
+                        clicked => { root.play-queued(index); }
+                        action-clicked => { root.remove-queued(index); }
+                        drag-pressed(y) => {
+                            root.drag-index = index;
+                            root.drag-y = y - queued-section.absolute-position.y;
+                            root.drag-grab = root.drag-y - index * QueueMetrics.row-height;
+                        }
+                        drag-moved(y) => {
+                            root.drag-y = y - queued-section.absolute-position.y;
+                        }
+                        drag-released => {
+                            if root.landing != index {
+                                root.move-queued(index, root.landing);
+                            }
+                            root.drag-index = -1;
+                        }
+                    }
+                    // The room made for it.
+                    if root.drag-index >= 0: Rectangle {
+                        y: root.landing * QueueMetrics.row-height + 2px;
+                        x: 2px;
+                        width: parent.width - 4px;
+                        height: QueueMetrics.row-height - 4px;
+                        z: 1;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.text-muted.transparentize(0.7);
+                    }
+                    // And a line with a dot at its start over that room's
+                    // top edge, once it's somewhere new -- inside the list,
+                    // so nothing of it is clipped.
+                    if root.drag-index >= 0 && root.landing != root.drag-index: Rectangle {
+                        x: 2px;
+                        y: Math.max(root.landing * QueueMetrics.row-height, 4px) - self.height / 2;
+                        width: parent.width - 4px;
+                        height: 8px;
+                        z: 2;
+                        Rectangle {
+                            x: 0;
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
+                        Rectangle {
+                            x: 4px;
+                            y: 3px;
+                            width: parent.width - 4px;
+                            height: 2px;
+                            background: Theme.accent;
+                        }
+                    }
+                }
+
+                if root.upcoming.length > 0: SectionHeading {
+                    caption: root.playing-from == "" ? "Next up" : "Next from: " + root.playing-from;
+                }
+                for row[index] in root.upcoming: QueueItem {
+                    track: row;
+                    has-action: true;
+                    action-icon: @image-url("assets/icons/plus.svg");
+                    action-label: "Add to queue";
+                    clicked => { root.play-upcoming(index); }
+                    action-clicked => { root.enqueue-upcoming(index); }
+                }
+
+                if !root.has-current && root.queued.length == 0 && root.upcoming.length == 0: Text {
+                    height: 80px;
+                    text: "Nothing to play yet \u{2014} add music to the playlist";
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

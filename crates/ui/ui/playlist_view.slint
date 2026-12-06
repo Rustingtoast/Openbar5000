@@ -1,4 +1,4 @@
-import { ListView, LineEdit } from "std-widgets.slint";
+import { Button, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export struct PlaylistRow {
@@ -68,6 +68,7 @@ export component PlaylistView inherits Rectangle {
     callback row-cut-clicked(int);
     callback row-copy-clicked(int);
     callback row-enqueue-clicked(int);
+    callback row-play-next-clicked(int);
     callback group-toggle-clicked(string);
     callback collapse-all-clicked();
     callback expand-all-clicked();
@@ -76,6 +77,12 @@ export component PlaylistView inherits Rectangle {
     callback show-now-playing-clicked();
     callback refresh-playlist-clicked();
     callback search-edited(string);
+    /// Whether the media library has folders yet (the empty playlist's
+    /// words say where to find the songs then).
+    in property <bool> library-has-folders: true;
+    /// The empty playlist's button: a music folder for the library, whose
+    /// songs come into the playlist too.
+    callback add-library-folder-clicked();
 
     // `scroll-to(scroll-y)` runs whenever `scroll-serial` changes -- how the
     // main window reaches this view inside a panel slot.
@@ -193,7 +200,8 @@ export component PlaylistView inherits Rectangle {
                             MenuItem { title: "Reverse"; activated => { root.sort-clicked("reverse"); } }
                         }
                         MenuSeparator {}
-                        if !row.is-header: MenuItem { title: "Add to playback queue"; activated => { root.row-enqueue-clicked(row.track-index); } }
+                        if !row.is-header: MenuItem { title: "Play Next"; activated => { root.row-play-next-clicked(row.track-index); } }
+                        if !row.is-header: MenuItem { title: "Add to Queue"; activated => { root.row-enqueue-clicked(row.track-index); } }
                         MenuItem { title: "Play"; activated => { root.row-clicked(row.track-index); } }
                         MenuItem { title: "Open containing folder"; activated => { root.row-open-folder-clicked(row.track-index); } }
                         Menu {
@@ -317,11 +325,53 @@ export component PlaylistView inherits Rectangle {
             background: Theme.bg-raised;
             HorizontalLayout {
                 padding: 3px;
-                LineEdit {
+                search := LineEdit {
                     placeholder-text: "Type a search query and press Enter";
                     font-size: 12px;
                     edited(text) => { root.search-edited(text); }
                     accepted(text) => { root.search-edited(text); }
+                }
+            }
+        }
+    }
+
+    // Nothing in the playlist: a few words, and a way to fill it, in the
+    // middle of where the songs would be (the header and the search box
+    // above and below stay usable).
+    if root.rows.length == 0: Rectangle {
+        y: 0;
+        height: parent.height - 38px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            Text {
+                text: "\u{266B}";
+                font-size: 44px;
+                color: Theme.accent.transparentize(0.35);
+                horizontal-alignment: center;
+            }
+            Text {
+                text: search.text != "" ? "No songs match \u{201c}" + search.text + "\u{201d}" : "No songs here yet";
+                font-size: 17px;
+                font-weight: 700;
+                color: Theme.text-primary;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: search.text != "" ? "Try other words, or clear the search below."
+                    : root.library-has-folders ? "Add another music folder, or pick songs from the LIB tab."
+                    : "Add your music folder to get started: it plays here and stays up to date in the LIB tab.";
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if search.text == "": HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                padding-top: 6px;
+                Button {
+                    text: "Add Music Folder\u{2026}";
+                    clicked => { root.add-library-folder-clicked(); }
                 }
             }
         }

@@ -146,7 +146,7 @@ impl OutputSink for CpalSink {
         let supported = self.supported_formats();
         let takes_it = supported.iter().any(|s| s.channels == channels && s.rates.contains(&sample_rate));
         let (stream, producer, converter) = if takes_it || supported.is_empty() {
-            match self.start_stream(track) {
+            match self.start_stream(track, track) {
                 Ok((stream, producer)) => (stream, producer, None),
                 // Refused after all (or the device didn't say what it
                 // takes): the best format it does take. Not for other
@@ -291,7 +291,7 @@ impl CpalSink {
                     continue;
                 }
             };
-            match self.start_stream(output) {
+            match self.start_stream(output, track) {
                 Ok((stream, producer)) => {
                     self.log_converted(track, output);
                     return Ok((stream, producer, Some(converter)));
@@ -315,14 +315,11 @@ impl CpalSink {
         );
     }
 
-    /// Opens a stream on the device in `format`, and the ring it plays from.
-    fn start_stream(&self, format: Format) -> Result<(Stream, ringbuf::HeapProd<f32>), OutputError> {
+    /// Opens a stream on the device in `format`, and the ring it plays from,
+    /// for a track in format `track`.
+    fn start_stream(&self, format: Format, track: Format) -> Result<(Stream, ringbuf::HeapProd<f32>), OutputError> {
         let Format { rate: sample_rate, channels } = format;
-        // ~0.3s of buffering: enough to absorb decode-thread jitter. (Pause,
-        // seek and track changes flush it, and volume is applied on the way
-        // out, so only effects like the EQ wait for it.)
-        let capacity = (sample_rate as usize) * (channels as usize) * 3 / 10;
-        let ring = HeapRb::<f32>::new(capacity.max(1024));
+        let ring = HeapRb::<f32>::new(ring_capacity(format, track));
         let (producer, mut consumer) = ring.split();
 
         let config = StreamConfig {
@@ -385,5 +382,44 @@ impl CpalSink {
             .play()
             .map_err(|e| OutputError::StreamError(e.to_string()))?;
         Ok((stream, producer))
+    }
+}
+
+/// The ring's size, in the output's samples: ~0.3 s, enough to absorb
+/// decode-thread jitter (pause, seek and track changes flush it, and volume
+/// is applied on the way out, so only effects like the EQ wait for it).
+/// And never less than [`super::WRITE_ROOM`] of the track's own samples, as
+/// they come out converted: the decoder waits for that much room, and a
+/// track far smaller than the output (8 kHz mono, upsampled and doubled to
+/// 48 kHz stereo) would otherwise never get it, and never play.
+fn ring_capacity(output: Format, track: Format) -> usize {
+    let usual = output.rate as usize * output.channels as usize * 3 / 10;
+    let track_frames = super::WRITE_ROOM.div_ceil(usize::from(track.channels.max(1)));
+    let output_frames = (track_frames as u64 * u64::from(output.rate)).div_ceil(u64::from(track.rate.max(1))) as usize;
+    usual.max(output_frames * usize::from(output.channels)).max(1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room_for_the_track(output: Format, track: Format) -> usize {
+        let frames = ring_capacity(output, track) / usize::from(output.channels);
+        frames * track.rate as usize / output.rate as usize * usize::from(track.channels)
+    }
+
+    #[test]
+    fn the_ring_always_has_room_for_the_tracks_writes() {
+        let f = |rate, channels| Format { rate, channels };
+        // The usual: 0.3 s of the output.
+        assert_eq!(ring_capacity(f(48_000, 2), f(48_000, 2)), 28_800);
+        for track in [f(8_000, 1), f(8_000, 2), f(11_025, 1), f(22_050, 1), f(44_100, 1), f(96_000, 6)] {
+            for output in [f(48_000, 2), f(44_100, 2), f(8_000, 1), f(192_000, 8)] {
+                assert!(
+                    room_for_the_track(output, track) >= super::super::WRITE_ROOM - usize::from(track.channels),
+                    "{track:?} on {output:?}"
+                );
+            }
+        }
     }
 }

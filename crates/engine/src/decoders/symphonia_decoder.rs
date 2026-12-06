@@ -123,16 +123,20 @@ impl Decoder for SymphoniaDecoder {
             .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
             .map_err(|_| DecodeError::UnsupportedFormat)?;
 
-        let sample_rate = audio_params.sample_rate.unwrap_or(44_100);
+        // A damaged header can say 0 Hz or no channels: everything after
+        // divides by these, so 0 is never passed on.
+        let sample_rate = audio_params.sample_rate.filter(|&rate| rate > 0).unwrap_or(44_100);
         let channels = audio_params
             .channels
             .as_ref()
-            .map(|c| c.count() as u16)
+            .map(|c| (c.count() as u16).max(1))
             .unwrap_or(2);
         let bits_per_sample = audio_params.bits_per_sample.unwrap_or(16) as u16;
+        // (In 128 bits: a frame count that big is damage too, not an
+        // overflow.)
         let duration_ms = track
             .num_frames
-            .map(|frames| frames * 1000 / sample_rate as u64)
+            .map(|frames| u64::try_from(u128::from(frames) * 1000 / u128::from(sample_rate)).unwrap_or(u64::MAX))
             .unwrap_or(u64::MAX);
 
         self.info = AudioInfo {

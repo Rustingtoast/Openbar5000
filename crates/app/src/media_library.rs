@@ -379,7 +379,7 @@ enum ScanMessage {
 const WATCH_SETTLE: Duration = Duration::from_secs(2);
 
 /// The Media Library tab's index in the Preferences `TabWidget`.
-const MEDIA_LIBRARY_TAB: i32 = 4;
+const MEDIA_LIBRARY_TAB: crate::settings::PrefsTab = crate::settings::PrefsTab::MediaLibrary;
 
 pub struct MediaLibrary {
     main: slint::Weak<MainWindow>,
@@ -465,9 +465,13 @@ impl MediaLibrary {
             lib.refresh_rows();
         });
         on!(main.on_library_rescan_clicked, |lib| lib.start_scan());
-        on!(main.on_library_add_folder_clicked, |lib| lib.add_folder());
+        on!(main.on_library_add_folder_clicked, |lib| {
+            lib.add_folder();
+        });
         on!(main.on_library_folders_clicked, |lib| lib.open_preferences());
-        on!(preferences.on_library_add_folder_clicked, |lib| lib.add_folder());
+        on!(preferences.on_library_add_folder_clicked, |lib| {
+            lib.add_folder();
+        });
         on!(preferences.on_library_remove_folder_clicked, |lib, index| lib.remove_folder(index));
         on!(preferences.on_library_rescan_clicked, |lib| lib.start_scan());
 
@@ -808,7 +812,11 @@ impl MediaLibrary {
         self.playlists.add_to_active(paths);
     }
 
-    fn add_folder(&self) {
+    /// Asks for a music folder and adds it to the library -- and its songs
+    /// to the playlist, those not in it yet, so there's music to play right
+    /// away. Returns it, if one was picked (even one already in the
+    /// library).
+    fn add_folder(&self) -> Option<PathBuf> {
         // Over whichever window it was asked from: Preferences, kept on
         // top, if it's open, or the player.
         let dialog = match (self.preferences.upgrade(), self.main.upgrade()) {
@@ -818,18 +826,18 @@ impl MediaLibrary {
             (_, Some(main)) => crate::platform::file_dialog_over(main.window()),
             _ => rfd::FileDialog::new(),
         };
-        let Some(folder) = dialog.set_title("Add music folder").pick_folder() else {
-            return;
-        };
+        let folder = dialog.set_title("Add music folder").pick_folder()?;
+        self.playlists.add_folder_to_active(folder.clone());
         {
             let mut settings = self.settings.borrow_mut();
             if settings.library_folders.contains(&folder) {
-                return;
+                return Some(folder);
             }
-            settings.library_folders.push(folder);
+            settings.library_folders.push(folder.clone());
             settings.save(&self.store);
         }
         self.folders_changed();
+        Some(folder)
     }
 
     fn remove_folder(&self, index: i32) {
@@ -851,8 +859,8 @@ impl MediaLibrary {
     /// Opens Preferences on the Media Library tab.
     fn open_preferences(&self) {
         if let Some(preferences) = self.preferences.upgrade() {
-            preferences.set_current_tab(MEDIA_LIBRARY_TAB);
-            let _ = preferences.show();
+            preferences.set_current_tab(MEDIA_LIBRARY_TAB.index());
+            crate::platform::show_in_front(preferences.window());
         }
     }
 }

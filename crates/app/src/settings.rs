@@ -26,6 +26,14 @@ pub struct Settings {
     pub playlist_smart_grouping: bool,
     /// Holiday logos (issue #23); Pride Month shows regardless.
     pub holiday_logos: bool,
+    /// Dynamic performance adjustment (Preferences > Visualizations; on by
+    /// default): the frame rates back off while the system is at its limit
+    /// (see `load_guard`).
+    pub dynamic_performance: bool,
+    /// The waveform and spectrum (Preferences > Visualizations; on by
+    /// default): off, neither is computed or drawn, and the bottom row is
+    /// one slim bar, its room given to the panels above.
+    pub show_visualizations: bool,
     /// Pride flags mode: a different pride flag behind the logo each
     /// month.
     pub holiday_special_mode: bool,
@@ -60,8 +68,10 @@ pub struct Settings {
     /// The VNL panel's record on a 1980s deck, like the Vintage Equalizer
     /// (issue #40); toggled on the panel.
     pub vinyl_vintage: bool,
-    /// The lyrics panel's scroll look.
-    pub lyrics_vintage: bool,
+    /// The lyrics' look (Preferences > Lyrics).
+    pub lyrics: crate::lyrics_look::LyricsLook,
+    /// The focus view's tab last chosen (see `crate::queue::FOCUS_TABS`).
+    pub focus_tab: String,
     /// The welcome has been shown (once, on the first start; someone who
     /// used the app before this version has had theirs).
     pub welcome_seen: bool,
@@ -108,6 +118,8 @@ impl Default for Settings {
             playlist_sort: SortMode::Manual,
             active_playlist: crate::store::DEFAULT_PLAYLIST_ID,
             holiday_logos: true,
+            dynamic_performance: true,
+            show_visualizations: true,
             holiday_special_mode: false,
             logo_icon: crate::logo_files::ICONS[0].id.to_string(),
             logo_pinned: String::new(),
@@ -120,7 +132,8 @@ impl Default for Settings {
             artist_wikipedia: true,
             artist_wikipedia_language: "en".to_string(),
             vinyl_vintage: false,
-            lyrics_vintage: false,
+            lyrics: crate::lyrics_look::LyricsLook::default(),
+            focus_tab: "album".to_string(),
             welcome_seen: false,
             last_seen_version: String::new(),
             review_announced: 0,
@@ -184,6 +197,55 @@ pub fn note_name(note: u8) -> String {
 /// The inverse of [`note_name`].
 pub fn note_from_name(name: &str) -> Option<u8> {
     (LOWEST_NOTE..=HIGHEST_NOTE).find(|&note| note_name(note) == name)
+}
+
+/// Preferences' tabs, in order: the one place their positions are known,
+/// for everything that opens Preferences on a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefsTab {
+    Appearance,
+    Visualizations,
+    Lyrics,
+    SpectrumAnalyzer,
+    Equalizer,
+    MediaLibrary,
+    Output,
+    Integrations,
+    Plugins,
+}
+
+impl PrefsTab {
+    pub const ALL: [PrefsTab; 9] = [
+        Self::Appearance,
+        Self::Visualizations,
+        Self::Lyrics,
+        Self::SpectrumAnalyzer,
+        Self::Equalizer,
+        Self::MediaLibrary,
+        Self::Output,
+        Self::Integrations,
+        Self::Plugins,
+    ];
+
+    /// Its position, as the window's `current-tab`.
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|&tab| tab == self).unwrap_or(0) as i32
+    }
+
+    /// Its title, as the window shows it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Visualizations => "Visualizations",
+            Self::Lyrics => "Lyrics",
+            Self::SpectrumAnalyzer => "Spectrum Analyzer",
+            Self::Equalizer => "Equalizer",
+            Self::MediaLibrary => "Media Library",
+            Self::Output => "Output",
+            Self::Integrations => "Integrations",
+            Self::Plugins => "Plugins",
+        }
+    }
 }
 
 /// The visualization frame rates Preferences offers, in its dropdown's
@@ -362,6 +424,12 @@ impl Settings {
         if let Some(v) = get("holiday_logos") {
             settings.holiday_logos = v == "true";
         }
+        if let Some(v) = get("dynamic_performance") {
+            settings.dynamic_performance = v != "false";
+        }
+        if let Some(v) = get("show_visualizations") {
+            settings.show_visualizations = v != "false";
+        }
         if let Some(v) = get("holiday_special_mode") {
             settings.holiday_special_mode = v == "true";
         }
@@ -401,8 +469,9 @@ impl Settings {
         if let Some(v) = get("artist_wikipedia") {
             settings.artist_wikipedia = v == "true";
         }
-        if let Some(v) = get("lyrics_vintage") {
-            settings.lyrics_vintage = v == "true";
+        settings.lyrics = crate::lyrics_look::LyricsLook::load(get);
+        if let Some(v) = get("focus_tab") {
+            settings.focus_tab = crate::queue::focus_tab(&v).to_string();
         }
         if let Some(v) = get("vinyl_vintage") {
             settings.vinyl_vintage = v == "true";
@@ -468,7 +537,8 @@ impl Settings {
     }
 
     pub fn save(&self, store: &Store) {
-        store.set_settings(&[
+        let lyrics = self.lyrics.entries();
+        let mut pairs = vec![
             ("show_waveform", self.show_waveform.to_string()),
             ("show_spectrum", self.show_spectrum.to_string()),
             ("theme_id", self.theme_id.clone()),
@@ -505,6 +575,8 @@ impl Settings {
             ("playlist_sort", self.playlist_sort.as_str().to_string()),
             ("playlist_smart_grouping", self.playlist_smart_grouping.to_string()),
             ("holiday_logos", self.holiday_logos.to_string()),
+            ("dynamic_performance", self.dynamic_performance.to_string()),
+            ("show_visualizations", self.show_visualizations.to_string()),
             ("active_playlist", self.active_playlist.to_string()),
             ("holiday_special_mode", self.holiday_special_mode.to_string()),
             ("logo_icon", self.logo_icon.clone()),
@@ -528,7 +600,7 @@ impl Settings {
             ("artist_wikipedia", self.artist_wikipedia.to_string()),
             ("artist_wikipedia_language", self.artist_wikipedia_language.clone()),
             ("vinyl_vintage", self.vinyl_vintage.to_string()),
-            ("lyrics_vintage", self.lyrics_vintage.to_string()),
+            ("focus_tab", self.focus_tab.clone()),
             ("welcome_seen", self.welcome_seen.to_string()),
             ("last_seen_version", self.last_seen_version.clone()),
             ("review_announced", self.review_announced.to_string()),
@@ -552,7 +624,9 @@ impl Settings {
                 self.equalizer.gains_db.map(|gain| gain.to_string()).join(","),
             ),
             ("layout", self.layout.to_json()),
-        ]);
+        ];
+        pairs.extend(lyrics.iter().map(|(key, value)| (*key, value.clone())));
+        store.set_settings(&pairs);
     }
 }
 
@@ -566,13 +640,40 @@ fn parse_eq_gains(value: &str) -> Option<[i32; engine::EQ_BAND_COUNT]> {
         .ok()
 }
 
-#[cfg(target_os = "macos")]
+/// Where the app keeps its files: [`system_config_dir`]. In tests, a
+/// temporary folder instead (each test thread's own, see
+/// `use_test_config_dir`), so no test ever touches the real one.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        TEST_CONFIG_DIR.with(|dir| dir.borrow().clone()).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("openbar5000-tests-{}", std::process::id()))
+        })
+    }
+    #[cfg(not(test))]
+    system_config_dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: `dir` as this thread's [`config_dir`].
+#[cfg(test)]
+pub fn use_test_config_dir(dir: PathBuf) {
+    TEST_CONFIG_DIR.with(|d| *d.borrow_mut() = Some(dir));
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     home_dir().join("Library/Application Support/Openbar5000")
 }
 
 #[cfg(target_os = "windows")]
-pub fn config_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
@@ -583,7 +684,8 @@ pub fn config_dir() -> PathBuf {
 /// a Flatpak, XDG_CONFIG_HOME is the app's own private config folder, the
 /// only place there it may write.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn config_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -592,6 +694,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
+#[cfg_attr(test, allow(dead_code))]
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -721,5 +824,39 @@ mod spectrum_range_tests {
             (loaded.first_note, loaded.last_note, loaded.a4_hz),
             (defaults.first_note, defaults.last_note, defaults.a4_hz)
         );
+    }
+
+    #[test]
+    fn dynamic_performance_and_visualizations_default_on_and_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        assert!(settings.dynamic_performance);
+        assert!(settings.show_visualizations);
+        settings.dynamic_performance = false;
+        settings.show_visualizations = false;
+        settings.save(&store);
+        let loaded = Settings::load(&store);
+        assert!(!loaded.dynamic_performance);
+        assert!(!loaded.show_visualizations);
+    }
+}
+
+#[cfg(test)]
+mod prefs_tab_tests {
+    use super::PrefsTab;
+
+    /// `PrefsTab` is the window's tabs in order: read from the window's
+    /// source, so a tab added there and not here (or moved) fails.
+    #[test]
+    fn prefs_tabs_match_the_window() {
+        let source = include_str!("../../ui/ui/settings_window.slint");
+        let titles: Vec<&str> = source
+            .split("Tab {")
+            .skip(1)
+            .filter_map(|tab| tab.trim_start().strip_prefix("title: \""))
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        let expected: Vec<&str> = PrefsTab::ALL.iter().map(|tab| tab.title()).collect();
+        assert_eq!(titles, expected);
     }
 }

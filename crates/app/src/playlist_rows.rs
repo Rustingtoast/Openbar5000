@@ -545,7 +545,7 @@ impl CoverCache {
             .clone()
     }
 
-    fn cover(&mut self, track: &Track) -> slint::Image {
+    pub fn cover(&mut self, track: &Track) -> slint::Image {
         let Some(thumb) = track.metadata.cover_thumbnail.as_ref() else {
             return self.placeholder();
         };

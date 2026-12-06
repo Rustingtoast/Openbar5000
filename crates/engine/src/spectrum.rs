@@ -76,8 +76,9 @@ fn note_frequency(note: f32, a4_hz: f32) -> f32 {
 }
 
 /// Live magnitude-spectrum analyzer: windows and FFTs a chunk of audio, then
-/// maps the bins onto one bar per musical note (semitone) from
-/// [`FIRST_NOTE`] to [`LAST_NOTE`], like a piano-roll analyzer. Also tracks a
+/// maps the bins onto one bar per musical note (semitone) in the configured
+/// range ([`DEFAULT_FIRST_NOTE`] to [`DEFAULT_LAST_NOTE`] unless changed),
+/// like a piano-roll analyzer. Also tracks a
 /// falling peak marker per bar with hold-then-gravity physics.
 pub struct SpectrumAnalyzer {
     config: SpectrumConfig,

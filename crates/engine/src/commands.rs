@@ -1,6 +1,31 @@
 use crate::dsp::EqualizerSettings;
 use crate::spectrum::SpectrumConfig;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// Plugin effects for the playback chain (see
+/// [`EngineCommand::SetPluginEffects`]): taken out once, on the playback
+/// thread. Shared only so the command can be `Clone`.
+#[derive(Clone, Default)]
+pub struct PluginEffects(Arc<Mutex<Vec<Box<dyn plugin_api::Dsp>>>>);
+
+impl PluginEffects {
+    pub fn new(effects: Vec<Box<dyn plugin_api::Dsp>>) -> Self {
+        Self(Arc::new(Mutex::new(effects)))
+    }
+
+    /// The effects, leaving none behind.
+    pub fn take(&self) -> Vec<Box<dyn plugin_api::Dsp>> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl std::fmt::Debug for PluginEffects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.0.lock().map_or(0, |effects| effects.len());
+        write!(f, "PluginEffects({count})")
+    }
+}
 
 /// How the playlist advances once a track ends (naturally, or via
 /// Next/Previous) -- toggled by the shuffle/repeat buttons in the
@@ -56,6 +81,11 @@ pub enum EngineCommand {
     /// blocks the UI). Sends `EngineEvent::Error` instead, leaving the
     /// playlist untouched, if nothing playable is found.
     LoadFolder(std::path::PathBuf),
+    /// Recursively scans a folder for audio files and adds those not in the
+    /// playlist yet to its end, keeping what's playing (a music folder
+    /// added to the library). Scanned on the engine thread, like
+    /// `LoadFolder`; a folder with nothing new changes nothing.
+    AppendFolder(std::path::PathBuf),
     /// Jump to a specific index in the current playlist and play it.
     PlayIndex(usize),
     /// Jumps to a random track (the Random button, issue #38), picked from
@@ -90,10 +120,31 @@ pub enum EngineCommand {
     /// Appends a track to the playback queue: queued tracks play next, in
     /// order, ahead of whatever the playback mode would otherwise pick.
     EnqueueIndex(usize),
+    /// Puts a track at the front of the queue ("Play Next"): it plays as
+    /// soon as the current track ends, ahead of what's queued already.
+    EnqueueNext(usize),
+    /// Moves the queue's entry at `from` so it ends up at `to` (both
+    /// positions in the queue, as `QueueUpdated` lists it). Out of range:
+    /// ignored.
+    MoveQueued { from: usize, to: usize },
+    /// Takes the queue's entry at this position out of the queue.
+    RemoveQueued(usize),
+    /// Empties the queue; the playlist carries on in its own order.
+    ClearQueue,
+    /// Plays the queue's entry at this position now, taking it out of the
+    /// queue; the rest of the queue stays.
+    PlayQueued(usize),
+    /// Plays the `n`-th track of `QueueUpdated`'s `upcoming` list now --
+    /// the ones before it are passed over, and in shuffle mode the shuffle
+    /// carries on from it rather than being drawn again.
+    PlayUpcoming(usize),
     /// Gates the (otherwise per-chunk) live FFT work in the pipeline --
     /// disabled by default so playback never pays for it unless the
     /// spectrum view is actually visible.
     SetSpectrumEnabled(bool),
+    /// Replaces the plugin effects run on every chunk, in order, ahead of
+    /// the equalizer (none: an empty list).
+    SetPluginEffects(PluginEffects),
     /// Gates whether loading a track spawns a background waveform-peak
     /// computation.
     SetWaveformEnabled(bool),

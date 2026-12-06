@@ -107,3 +107,32 @@ fn spectrum_updates_at_its_configured_rate_and_the_clock_runs_smoothly() {
         "about a second of playback should be heard in a second, got {advanced:?}"
     );
 }
+
+/// The waveform switched on while a song plays (visualizations turned back
+/// on in Preferences): that song gets its waveform, not just the next.
+#[test]
+fn the_waveform_comes_for_the_song_playing_when_switched_on() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture()]));
+    engine.send(EngineCommand::Play);
+    // Playing, with the waveform off: none comes.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(400) {
+        match engine.try_recv_event() {
+            Some(EngineEvent::WaveformReady { .. }) => panic!("a waveform while switched off"),
+            Some(EngineEvent::Error(e)) => panic!("engine error: {e}"),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    engine.send(EngineCommand::SetWaveformEnabled(true));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut got = false;
+    while Instant::now() < deadline && !got {
+        match engine.try_recv_event() {
+            Some(EngineEvent::WaveformReady { channels, .. }) => got = !channels.is_empty(),
+            Some(EngineEvent::Error(e)) => panic!("engine error: {e}"),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(got, "no waveform for the song playing");
+}
