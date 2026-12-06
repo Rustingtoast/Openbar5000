@@ -141,18 +141,21 @@ pub struct UiHandles {
     /// its time goes: saved at quitting (see `quit`).
     listening: Rc<RefCell<Option<Listening>>>,
     store: Rc<Store>,
-    /// Saved at quitting too: some changes (the volume) are saved a moment
-    /// after they're made, and quitting in that moment mustn't lose them.
+    /// For the volume, saved a moment after it's set (see `quit`).
     settings: Rc<RefCell<Settings>>,
 }
 
 impl UiHandles {
     /// The app is quitting: the time listened to the track playing is
     /// saved, as when it ends -- the event poll only saves it every
-    /// `Listening::SAVE_EVERY` seconds. So are the settings, which some
-    /// changes save only a moment later.
+    /// `Listening::SAVE_EVERY` seconds. So is the volume, saved a moment
+    /// after it's set (the slider sets it many times a second): quitting in
+    /// that moment mustn't lose it. Only the volume -- the rest is saved as
+    /// it's changed, some of it straight to the database, which settings
+    /// saved whole here would undo.
     pub fn quit(&self) {
-        self.settings.borrow().save(&self.store);
+        let volume = self.settings.borrow().volume;
+        self.store.set_settings(&[("volume", volume.to_string())]);
         self.plugins.quit();
         if let Some(listening) = self.listening.borrow_mut().take() {
             listening.finish(&self.store);
