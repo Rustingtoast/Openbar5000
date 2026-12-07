@@ -35,8 +35,10 @@ pub struct Settings {
     /// Even loudness across songs (Preferences > Output; per song by
     /// default).
     pub loudness: LoudnessMode,
-    /// Crossfade length in seconds, 0 for none (Preferences > Output; off
-    /// by default), up to `engine::MAX_CROSSFADE_SECONDS`.
+    /// Crossfading songs (Preferences > Output; off by default).
+    pub crossfade: bool,
+    /// The fade's length in seconds, 1 to `engine::MAX_CROSSFADE_SECONDS`
+    /// (5 by default); kept while crossfading is off.
     pub crossfade_seconds: u32,
     /// Whether songs of the same album crossfade too (off by default).
     pub crossfade_within_albums: bool,
@@ -145,7 +147,8 @@ impl Default for Settings {
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
             loudness: LoudnessMode::default(),
-            crossfade_seconds: 0,
+            crossfade: false,
+            crossfade_seconds: 5,
             crossfade_within_albums: false,
             playlist_grouping: PlaylistGrouping::default(),
             playlist_list_view: false,
@@ -466,8 +469,11 @@ impl Settings {
         if let Some(v) = get("loudness").and_then(|v| LoudnessMode::from_name(&v)) {
             settings.loudness = v;
         }
+        if let Some(v) = get("crossfade") {
+            settings.crossfade = v == "true";
+        }
         if let Some(v) = get("crossfade_seconds").and_then(|v| v.parse::<u32>().ok()) {
-            settings.crossfade_seconds = v.min(engine::MAX_CROSSFADE_SECONDS as u32);
+            settings.crossfade_seconds = v.clamp(1, engine::MAX_CROSSFADE_SECONDS as u32);
         }
         if let Some(v) = get("crossfade_within_albums") {
             settings.crossfade_within_albums = v == "true";
@@ -634,6 +640,7 @@ impl Settings {
             ("holiday_logos", self.holiday_logos.to_string()),
             ("dynamic_performance", self.dynamic_performance.to_string()),
             ("loudness", self.loudness.as_str().to_string()),
+            ("crossfade", self.crossfade.to_string()),
             ("crossfade_seconds", self.crossfade_seconds.to_string()),
             ("crossfade_within_albums", self.crossfade_within_albums.to_string()),
             ("show_visualizations", self.show_visualizations.to_string()),
@@ -957,20 +964,25 @@ mod spectrum_range_tests {
     fn crossfade_defaults_off_round_trips_and_is_kept_in_range() {
         let store = Store::open_in_memory().unwrap();
         let settings = Settings::load(&store);
-        assert_eq!(settings.crossfade_seconds, 0);
+        assert!(!settings.crossfade, "off by default");
+        assert_eq!(settings.crossfade_seconds, 5);
         assert!(!settings.crossfade_within_albums);
         let mut settings = settings;
+        settings.crossfade = true;
         settings.crossfade_seconds = 6;
         settings.crossfade_within_albums = true;
         settings.save(&store);
         let loaded = Settings::load(&store);
+        assert!(loaded.crossfade);
         assert_eq!(loaded.crossfade_seconds, 6);
         assert!(loaded.crossfade_within_albums);
-        // Saved past the most offered: the most.
+        // Saved past the ends of what's offered: kept within them.
         store.set_settings(&[("crossfade_seconds", "600".to_string())]);
         assert_eq!(Settings::load(&store).crossfade_seconds, 12);
+        store.set_settings(&[("crossfade_seconds", "0".to_string())]);
+        assert_eq!(Settings::load(&store).crossfade_seconds, 1);
         store.set_settings(&[("crossfade_seconds", "-1".to_string())]);
-        assert_eq!(Settings::load(&store).crossfade_seconds, 0, "not a value: the default");
+        assert_eq!(Settings::load(&store).crossfade_seconds, 5, "not a value: the default");
     }
 }
 

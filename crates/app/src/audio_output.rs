@@ -103,15 +103,18 @@ fn wire_loudness(preferences: &SettingsWindow, engine: &Rc<PlaybackEngine>, stor
 }
 
 /// The engine's crossfade settings from the saved ones.
-fn crossfade_settings(settings: &Settings) -> CrossfadeSettings {
-    CrossfadeSettings { seconds: settings.crossfade_seconds as f32, within_albums: settings.crossfade_within_albums }
+pub(crate) fn crossfade_settings(settings: &Settings) -> CrossfadeSettings {
+    // Off: no fade (the length is kept for turning it on again).
+    let seconds = if settings.crossfade { settings.crossfade_seconds as f32 } else { 0.0 };
+    CrossfadeSettings { seconds, within_albums: settings.crossfade_within_albums }
 }
 
 /// Crossfading: the engine told the saved settings (before any song plays),
-/// and Preferences' fade length and same-album box.
+/// and Preferences' switch, fade length and same-album box.
 fn wire_crossfade(preferences: &SettingsWindow, engine: &Rc<PlaybackEngine>, store: &Rc<Store>, settings: &Rc<RefCell<Settings>>) {
     engine.send(EngineCommand::SetCrossfade(crossfade_settings(&settings.borrow())));
     preferences.set_crossfade_max_seconds(engine::MAX_CROSSFADE_SECONDS as i32);
+    preferences.set_crossfade(settings.borrow().crossfade);
     preferences.set_crossfade_seconds(settings.borrow().crossfade_seconds as i32);
     preferences.set_crossfade_within_albums(settings.borrow().crossfade_within_albums);
     let apply = {
@@ -124,12 +127,22 @@ fn wire_crossfade(preferences: &SettingsWindow, engine: &Rc<PlaybackEngine>, sto
     {
         let (settings, apply, weak) = (settings.clone(), apply.clone(), preferences.as_weak());
         preferences.on_crossfade_seconds_changed(move |seconds| {
-            let seconds = (seconds.max(0) as u32).min(engine::MAX_CROSSFADE_SECONDS as u32);
+            let seconds = (seconds.max(1) as u32).min(engine::MAX_CROSSFADE_SECONDS as u32);
             settings.borrow_mut().crossfade_seconds = seconds;
             apply();
             // Typed past the ends: shown as kept.
             if let Some(preferences) = weak.upgrade() {
                 preferences.set_crossfade_seconds(seconds as i32);
+            }
+        });
+    }
+    {
+        let (settings, apply, weak) = (settings.clone(), apply.clone(), preferences.as_weak());
+        preferences.on_crossfade_toggled(move |on| {
+            settings.borrow_mut().crossfade = on;
+            apply();
+            if let Some(preferences) = weak.upgrade() {
+                preferences.set_crossfade(on);
             }
         });
     }

@@ -775,9 +775,11 @@ export component SettingsWindow inherits Window {
     // `visualization-fps-index`).
     in-out property <int> loudness-index: 1;
     callback loudness-chosen(int);
-    // Crossfade: its length in seconds (0: none), and whether songs of the
+    // Crossfade: on or off, its length in seconds, and whether songs of the
     // same album crossfade too.
-    in property <int> crossfade-seconds: 0;
+    in property <bool> crossfade: false;
+    callback crossfade-toggled(bool);
+    in property <int> crossfade-seconds: 5;
     in property <int> crossfade-max-seconds: 12;
     in property <bool> crossfade-within-albums: false;
     callback crossfade-seconds-changed(int);
@@ -1529,26 +1531,30 @@ export component SettingsWindow inherits Window {
                         }
                         Section {
                             title: "Crossfade";
-                            HintText { text: "The next song fades in as the one playing fades out."; more: "Set how long the fade lasts; 0 turns it off. It happens when a song plays to its end: skipping to another song changes at once. A song is never more than half fade, and songs too short for the fade follow without one. Songs of the same album often run into each other (live albums, mixes), so they don't crossfade unless you tick the box."; }
+                            CheckBox {
+                                text: "Crossfade songs";
+                                checked: root.crossfade;
+                                toggled => { root.crossfade-toggled(self.checked); }
+                            }
+                            HintText { text: "The next song fades in as the one playing fades out."; more: "Set how long the fade lasts. It happens when a song plays to its end: skipping to another song changes at once. A song is never more than half fade, and songs too short for the fade follow without one. Songs of the same album often run into each other (live albums, mixes), so they don't crossfade unless you tick the box."; }
                             GridLayout {
                                 spacing: 8px;
                                 Row {
                                     FieldLabel { text: "Fade:"; }
                                     SpinBox {
-                                        minimum: 0;
+                                        minimum: 1;
                                         maximum: root.crossfade-max-seconds;
                                         value: root.crossfade-seconds;
+                                        enabled: root.crossfade;
                                         edited(v) => { root.crossfade-seconds-changed(v); }
                                     }
-                                    // The same text whatever the value: a changing width would move
-                                    // the arrows from under the pointer.
-                                    UnitText { text: "seconds (0: off)"; }
+                                    UnitText { text: "seconds"; }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }
                             CheckBox {
                                 text: "Also between songs of the same album";
-                                enabled: root.crossfade-seconds > 0;
+                                enabled: root.crossfade;
                                 checked: root.crossfade-within-albums;
                                 toggled => { root.crossfade-within-albums-toggled(self.checked); }
                             }
