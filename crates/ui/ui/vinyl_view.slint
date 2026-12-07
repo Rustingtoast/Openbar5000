@@ -518,6 +518,17 @@ export component VinylDisc inherits Rectangle {
     }
 }
 
+/// The metal pin in the platter's middle that the record sits on.
+component Spindle inherits Rectangle {
+    in property <length> size;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: #c8c8c8;
+    border-width: 1px;
+    border-color: #00000060;
+}
+
 /// The current track as a record on a turntable (issue #40, the VNL tab):
 /// a 12" record turning at 33⅓ RPM while the track plays, with the cover
 /// art as its centre label, and a tonearm that lowers onto it while playing.
@@ -847,6 +858,14 @@ export component VinylView inherits Rectangle {
         spin: root.spin;
     }
 
+    // The spindle under the record: what shows through a clear one carried
+    // over it in a swap.
+    Spindle {
+        size: root.spindle-size;
+        x: root.cx - self.width / 2;
+        y: root.cy - self.height / 2;
+    }
+
     VinylDisc {
         visible: root.away < 1;
         x: root.cx - root.disc / 2 - root.away * root.away-distance;
@@ -897,16 +916,27 @@ export component VinylView inherits Rectangle {
         border-color: #000000;
     }
 
-    // The spindle, standing on the platter through the record's hole.
-    Rectangle {
-        width: Math.max(5px, root.disc * 0.026);
+    // The spindle, standing on the platter through the record's hole:
+    // drawn over the record while it's on it, or clear of it. Carried in a
+    // swap, the record is lifted over the spindle, which it then hides
+    // (it used to show through the record, as if piercing it).
+    property <length> spindle-size: Math.max(5px, root.disc * 0.026);
+    property <length> record-shift: root.away * root.away-distance;
+    // Off the spindle, the record's hole shows, carried with it.
+    if root.away < 1 && root.record-shift >= root.spindle-size / 2: Rectangle {
+        width: root.spindle-size;
         height: self.width;
-        x: root.cx - self.width / 2;
+        x: root.cx - root.record-shift - self.width / 2;
         y: root.cy - self.height / 2;
         border-radius: self.width / 2;
-        background: #c8c8c8;
+        background: #0c0c0c;
         border-width: 1px;
-        border-color: #00000060;
+        border-color: #ffffff18;
+    }
+    if root.record-shift < root.spindle-size / 2 || root.record-shift > root.disc / 2 + root.spindle-size: Spindle {
+        size: root.spindle-size;
+        x: root.cx - self.width / 2;
+        y: root.cy - self.height / 2;
     }
 
     // The tonearm, pivoting at the top right: clear of the record until
