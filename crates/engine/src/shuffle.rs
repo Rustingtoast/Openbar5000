@@ -6,6 +6,7 @@ use rand::seq::{IndexedRandom, SliceRandom};
 /// every index appears exactly once per cycle before any index repeats,
 /// which is what "shuffle" means to a listener (never an early repeat
 /// partway through the playlist).
+#[derive(Clone)]
 pub struct ShuffleOrder {
     order: Vec<usize>,
     position: usize,

@@ -177,6 +177,14 @@ struct EngineState {
     loudness_unmeasurable: HashSet<std::path::PathBuf>,
     /// Where the measuring thread sends what it measured.
     measured_tx: Sender<Measured>,
+    /// How songs crossfade.
+    crossfade: crate::CrossfadeSettings,
+    /// The song playing's length in frames, if its file says.
+    track_frames: Option<u64>,
+    /// The song playing has reached the point a crossfade would start
+    /// from, and it was started or passed over: not looked at again until
+    /// another song (or a seek).
+    crossfade_decided: bool,
 }
 
 /// A song measured on the measuring thread: what it measured, if it could.
@@ -247,6 +255,9 @@ fn run(
         loudness_measuring: None,
         loudness_unmeasurable: HashSet::new(),
         measured_tx,
+        crossfade: crate::CrossfadeSettings::default(),
+        track_frames: None,
+        crossfade_decided: false,
     };
     let output_checks = OutputChecks::new();
 
@@ -440,6 +451,7 @@ fn refill_output(state: &mut EngineState, command_rx: &Receiver<EngineCommand>, 
         {
             return;
         }
+        maybe_start_crossfade(state, event_tx);
         match state.pipeline.process_chunk() {
             Ok(0) => on_track_finished(state, event_tx),
             Ok(written) => {
@@ -529,6 +541,9 @@ fn handle_command(
             drop_queued_audio(state, false);
             match state.pipeline.seek(pos) {
                 Ok(()) => {
+                    // Back before its point (or past it), a crossfade is
+                    // looked at afresh.
+                    state.crossfade_decided = false;
                     // (A float past u64's range becomes u64::MAX.)
                     state.samples_played = ((pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64)
                         as u64)
@@ -740,6 +755,11 @@ fn handle_command(
             state.loudness_mode = mode;
             update_loudness(state);
             measure_ahead(state);
+        }
+        EngineCommand::SetCrossfade(settings) => {
+            state.crossfade = settings;
+            // Longer now, its point may be still to come.
+            state.crossfade_decided = state.pipeline.crossfading();
         }
         EngineCommand::KnownLoudness(known) => {
             state.loudness_known.extend(known.into_iter().map(|known| (known.path.clone(), known)));
@@ -968,6 +988,17 @@ fn send_playlist_update(state: &EngineState, event_tx: &Sender<EngineEvent>) {
 /// playing or not -- and what went wrong comes back, for the caller to
 /// [`report`].
 fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) -> Result<(), String> {
+    load_track_crossfading(state, index, event_tx, None)
+}
+
+/// Loads the track at `index` as [`load_track`] does -- with `fade`, the
+/// song playing fading out under it over that long.
+fn load_track_crossfading(
+    state: &mut EngineState,
+    index: usize,
+    event_tx: &Sender<EngineEvent>,
+    fade: Option<Duration>,
+) -> Result<(), String> {
     let Some(track) = state.playlist.tracks().get(index).cloned() else {
         // (Counted from 1, in a type usize::MAX + 1 fits.)
         return Err(format!("There's no track {} in the playlist", index as u128 + 1));
@@ -978,7 +1009,7 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
     if state.without_output {
         switch_output(state, event_tx, Failure::Quiet);
     }
-    let mut opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
+    let mut opened = state.pipeline.open_track_crossfading(Box::new(SymphoniaDecoder::new()), &track.path, fade);
     if let Err(PipelineError::Output(e @ (OutputError::StreamError(_) | OutputError::DeviceUnavailable(_)))) = &opened {
         // The chosen device wouldn't play: on the system default instead,
         // and the track tried again there. (Not for a format it won't
@@ -998,6 +1029,9 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
     state.sample_rate = info.sample_rate;
     state.channels = info.channels;
     state.samples_played = 0;
+    state.track_frames = (info.duration_ms != u64::MAX && info.duration_ms > 0)
+        .then(|| info.duration_ms.saturating_mul(u64::from(info.sample_rate)) / 1000);
+    state.crossfade_decided = false;
     // Its level set before any of it is heard.
     state.pipeline.set_loudness(loudness_factor(state, index), false);
     measure_ahead(state);
@@ -1184,6 +1218,97 @@ fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
         }
     }
     advance_to_next_track(state, event_tx);
+}
+
+/// The shortest fade worth starting: with less of the song left, it just
+/// ends, and the next follows.
+const MIN_CROSSFADE: Duration = Duration::from_millis(250);
+
+/// When crossfading is on and the song playing is within a fade of its end,
+/// starts the next one fading in under it (see `crate::crossfade`). The fade
+/// is never more than half the song (a short one isn't all fade), and ends
+/// where the song does.
+fn maybe_start_crossfade(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let Some(seconds) = state.crossfade.fade_seconds() else {
+        return;
+    };
+    if state.crossfade_decided || state.pipeline.crossfading() {
+        return;
+    }
+    let Some(total) = state.track_frames else {
+        return;
+    };
+    let rate = u64::from(state.sample_rate.max(1));
+    let played = state.samples_played / u64::from(state.channels.max(1));
+    let fade = ((f64::from(seconds) * rate as f64) as u64).min(total / 2);
+    if played.saturating_add(fade) < total {
+        return;
+    }
+    state.crossfade_decided = true;
+    let left = Duration::from_secs_f64(total.saturating_sub(played) as f64 / rate as f64);
+    if left >= MIN_CROSSFADE {
+        start_crossfade(state, event_tx, left);
+    }
+}
+
+/// Starts the song that follows fading in over `fade`, as the one playing
+/// fades out -- the same song [`on_track_finished`] would go on to. Not
+/// into a song too short for the fade, nor (unless asked) another of the
+/// same album. Should the song not open, nothing changes: it's tried again
+/// when the one playing ends, and what's wrong said then.
+fn start_crossfade(state: &mut EngineState, event_tx: &Sender<EngineEvent>, fade: Duration) {
+    // Choosing it takes it out of the queue, or moves the shuffle on: put
+    // back unless it's played.
+    let saved = (state.queue.clone(), state.shuffle.clone(), state.context);
+    let started = choose_next(state).is_some_and(|(next, detour_from)| {
+        let tracks = state.playlist.tracks();
+        let Some(following) = tracks.get(next) else {
+            return false;
+        };
+        let long_enough = following.metadata.duration >= fade * 2;
+        let same_album =
+            state.playlist.current().is_some_and(|playing| same_album(&playing.metadata, &following.metadata));
+        if !long_enough || (same_album && !state.crossfade.within_albums) {
+            return false;
+        }
+        let opened = load_track_crossfading(state, next, event_tx, Some(fade)).is_ok();
+        if let (true, Some(context)) = (opened, detour_from) {
+            state.context = context;
+        }
+        opened
+    });
+    if !started {
+        (state.queue, state.shuffle, state.context) = saved;
+    }
+}
+
+/// What follows the song playing when it ends, as [`on_track_finished`]
+/// goes on: the queue's first, the same song again in RepeatOne, else the
+/// playback mode's next -- taken out of the queue (or the shuffle moved on)
+/// as playing it does. With the context to put back once it's loaded, for
+/// a detour from the playlist's order.
+fn choose_next(state: &mut EngineState) -> Option<(usize, Option<Option<usize>>)> {
+    let context = state.context;
+    if state.playback_mode == PlaybackMode::RepeatOne && state.queue.is_empty() {
+        return state.playlist.current_index().map(|index| (index, Some(context)));
+    }
+    if let Some(queued) = state.queue.pop_front() {
+        return Some((queued, Some(context)));
+    }
+    mode_next_index(state, context).map(|index| (index, None))
+}
+
+/// Whether two songs are of the same album: the same album title (tagged),
+/// by the same album artist -- or artist, where there's none.
+fn same_album(a: &crate::TrackMetadata, b: &crate::TrackMetadata) -> bool {
+    !a.album.trim().is_empty()
+        && a.album.trim().eq_ignore_ascii_case(b.album.trim())
+        && album_artist(a).trim().eq_ignore_ascii_case(album_artist(b).trim())
+}
+
+/// The album artist, or the artist where there's none.
+fn album_artist(metadata: &crate::TrackMetadata) -> &str {
+    if metadata.album_artist.is_empty() { &metadata.artist } else { &metadata.album_artist }
 }
 
 /// Goes on to the next track (the queue's, else the playback mode's),

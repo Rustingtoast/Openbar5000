@@ -9,6 +9,7 @@
 pub(crate) const WRITE_ROOM: usize = 2 * crate::pipeline::CHUNK_SAMPLES;
 
 mod convert;
+pub(crate) use convert::{Converter, Format};
 mod cpal_sink;
 #[cfg(windows)]
 mod device_watch;

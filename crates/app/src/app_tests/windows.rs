@@ -308,3 +308,28 @@ fn even_loudness_is_a_preference_and_measurements_are_kept() {
     assert_eq!(app.saved().loudness, engine::LoudnessMode::Off);
     assert!(app.store.known_loudness().iter().any(|k| k.path == song), "still kept");
 }
+
+/// Crossfade: off unless set, its length and the same-album box kept
+/// across restarts, a length typed past the most offered kept at the most.
+#[test]
+fn crossfade_is_a_preference_kept_across_restarts() {
+    let app = App::on_disk();
+    app.past_overlays();
+    let settings = &app.handles.settings_window;
+    assert_eq!(settings.get_crossfade_seconds(), 0, "off by default");
+    assert!(!settings.get_crossfade_within_albums());
+    assert_eq!(settings.get_crossfade_max_seconds(), 12);
+
+    settings.invoke_crossfade_seconds_changed(40);
+    assert_eq!(settings.get_crossfade_seconds(), 12, "the most offered");
+    settings.invoke_crossfade_seconds_changed(-3);
+    assert_eq!(settings.get_crossfade_seconds(), 0);
+    settings.invoke_crossfade_seconds_changed(5);
+    settings.invoke_crossfade_within_albums_toggled(true);
+    app.tick(20);
+    let app = app.restart();
+    let settings = &app.handles.settings_window;
+    assert_eq!(settings.get_crossfade_seconds(), 5);
+    assert!(settings.get_crossfade_within_albums());
+    assert_eq!(app.saved().crossfade_seconds, 5);
+}

@@ -204,6 +204,9 @@ pub enum EngineCommand {
     /// [`crate::EngineEvent::LoudnessMeasured`]), so they aren't measured
     /// again.
     KnownLoudness(Vec<crate::KnownLoudness>),
+    /// How songs crossfade (see [`crate::CrossfadeSettings`]): from the
+    /// next song's start on.
+    SetCrossfade(crate::CrossfadeSettings),
 }
 
 #[cfg(test)]

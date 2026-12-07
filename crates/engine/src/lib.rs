@@ -22,6 +22,7 @@ pub mod output;
 mod background;
 mod clock;
 mod commands;
+mod crossfade;
 mod events;
 mod library;
 mod loudness;
@@ -38,6 +39,7 @@ mod waveform;
 
 pub use background::lower_thread_priority;
 pub use clock::PlaybackClock;
+pub use crossfade::{CrossfadeSettings, MAX_CROSSFADE_SECONDS};
 pub use commands::{EngineCommand, PlaybackMode, PluginEffects, TEMP_PLAYLIST_ID};
 pub use dsp::{EqualizerSettings, EQ_BANDS_HZ, EQ_BAND_COUNT, EQ_MAX_DB};
 pub use output::{default_output_device, output_devices, OutputDeviceInfo};
