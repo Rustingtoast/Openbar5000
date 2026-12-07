@@ -52,6 +52,21 @@ pub const NOTES: &[Note] = &[
         picture: "year-review",
     },
     Note {
+        title: "Even loudness",
+        text: "Songs now play at about the same loudness, so you don't reach for the volume between an old record and a new single. Openbar5000 uses a song's ReplayGain tags, or measures it once in the background. Per song or per album, or off, in Preferences \u{203a} Output.",
+        picture: "",
+    },
+    Note {
+        title: "Crossfade",
+        text: "Let the next song fade in as the one playing fades out, for 1 to 12 seconds. Turn it on in Preferences \u{203a} Output. Songs of the same album run straight on unless you choose otherwise.",
+        picture: "",
+    },
+    Note {
+        title: "CUE sheets",
+        text: "Albums ripped as one big file with a .cue sheet now play as their songs: each with its own title, length, waveform and loudness, one after the other with no gap. Open the .cue file, or add its folder.",
+        picture: "",
+    },
+    Note {
         title: "Documentation, built in",
         text: "Help \u{203a} Documentation: the whole guide inside the app, searchable. The tour and what's new are in the View menu again too.",
         picture: "docs",

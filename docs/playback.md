@@ -1,0 +1,53 @@
+---
+title: Even loudness, crossfade and CUE sheets
+---
+
+# Even loudness, crossfade and CUE sheets
+
+These are in **Preferences › Output**, under the audio device.
+
+## Even loudness
+
+Songs come mastered at very different loudness: an old jazz record can be much quieter than a new pop single. **Even loudness** turns each song up or down so they all play at about the same loudness, and you don't have to reach for the volume between them.
+
+Choose how in **Even out**:
+
+- **Per song** (the default): every song is brought to the same loudness.
+- **Per album**: each album is brought to the same loudness, and its songs keep their loudness relative to each other, as the album was mixed. A quiet intro stays quiet. This needs album loudness tags (see below); songs without them are evened out per song.
+- **Off**: songs play exactly as they are.
+
+Where does the loudness come from?
+
+- **ReplayGain tags**, when a song has them. Tools such as foobar2000, MusicBrainz Picard and beets write them. They're read with the rest of the song's tags, so tagged songs need no work at all.
+- Otherwise Openbar5000 **measures the song itself**, using the same method ReplayGain 2.0 uses (ITU-R BS.1770). This happens in the background, for the song playing and the one coming next, so the next song is usually ready before it starts. Each song is measured once: the result is kept, and measured again only if the file changes.
+
+A song is never turned up so far that it would clip (distort): if its loudest moment would go past full scale, it's turned up only as far as fits.
+
+## Crossfade
+
+With **Crossfade songs** ticked, as a song ends, the next one fades in under it: one fades out while the other fades in, without a gap between them. **Fade** sets how long that takes, from 1 to 12 seconds. It's off by default.
+
+- The fade keeps the loudness steady all the way through, so there's no dip in the middle.
+- It happens when a song plays to its end. Skipping to another song changes at once.
+- A song is never more than half fade, and a song too short for the fade starts without one.
+- Songs of the same album don't crossfade unless you tick **Also between songs of the same album**: albums such as live recordings and DJ mixes are made to run from one song straight into the next.
+- Songs in different formats (another sample rate, or mono and stereo) crossfade too.
+- Pausing or seeking during a fade ends it: the new song plays on alone.
+
+## CUE sheets
+
+Some albums are ripped as **one audio file**, with a small text file next to it, a **CUE sheet** (`.cue`), saying where each song starts and what it's called. Openbar5000 plays such an album as its separate songs.
+
+- **Open the `.cue` file** (File › Open), or add the folder it's in. The album shows up as its songs, each with its own title, number and length. The big audio file itself isn't added a second time.
+- The media library finds CUE albums in your music folders the same way.
+- Each song plays just its own part of the file: its own progress bar, waveform, loudness and play count.
+- Songs follow on without a gap, as on the disc.
+- The tags come from the sheet: the album, artist, date, genre and each song's title and performer. The cover is the audio file's.
+- A sheet that names a `.wav` file whose album was converted to `.flac` since still works: Openbar5000 looks for the same name with another audio extension.
+
+A CUE song's tags can't be changed in **Properties**, and lyrics can't be saved into it: all its songs share one audio file, and their tags are the sheet's. Edit the `.cue` file in a text editor instead. **Properties › Details** shows which audio file and sheet the song comes from.
+
+## Next
+
+- [Vinyl, lyrics and the equalizer](vinyl-lyrics-equalizer.md)
+- [Performance and visualizations](performance.md)

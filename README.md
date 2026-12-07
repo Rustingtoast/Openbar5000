@@ -7,6 +7,9 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - Cross-platform audio playback (FLAC, MP3, WAV, Ogg Vorbis, AAC, ALAC, and more via [Symphonia](https://github.com/pdeljanov/Symphonia))
 - Album-art, grouped playlist view with search
 - Real waveform seekbar (decoded peak data, not a mockup)
+- Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off
+- Crossfade (equal power, 1-12 s, off by default; songs of one album run straight on unless asked)
+- CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet
 - Live spectrum analyzer (real FFT, with channel/amplitude/FFT-size/peak-gravity settings)
 - Dark/Light/One Dark/Dracula themes, plus fully custom user-defined themes
 - Shuffle (fair-cycle: every track plays once before any repeat) and a 3-state Repeat (off → repeat queue → repeat track, with a "1" badge), mutually exclusive, in the transport bar

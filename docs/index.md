@@ -17,6 +17,7 @@ This guide is also built into the app: **Help › Documentation**.
 - [Playlists and the library](playlists-and-library.md): playlists, grouping, sorting, the media library.
 - [Layout and panels](layout-and-panels.md): move, split and swap the panels, or change the whole window with a skin.
 - [Vinyl, lyrics and the equalizer](vinyl-lyrics-equalizer.md): the turning record, synced lyrics, the equalizer.
+- [Even loudness, crossfade and CUE sheets](playback.md): songs at the same loudness, fading from one into the next, and albums ripped as one file.
 - [Themes](themes.md): built-in themes, your own, and theme CSS files.
 - [Statistics and your year in review](statistics.md): what you listened to, and your year in music each December.
 - [Performance and visualizations](performance.md): frame rates, dynamic performance adjustment, hiding the waveform and spectrum.

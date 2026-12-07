@@ -50,4 +50,5 @@ To add or fix lyrics, click **Add lyrics** or **Edit lyrics** in the panel. In t
 
 ## Next
 
+- [Even loudness, crossfade and CUE sheets](playback.md)
 - [Themes](themes.md)

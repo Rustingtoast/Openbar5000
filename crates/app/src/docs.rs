@@ -20,6 +20,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("playlists-and-library.md", include_str!("../../../docs/playlists-and-library.md")),
     ("layout-and-panels.md", include_str!("../../../docs/layout-and-panels.md")),
     ("vinyl-lyrics-equalizer.md", include_str!("../../../docs/vinyl-lyrics-equalizer.md")),
+    ("playback.md", include_str!("../../../docs/playback.md")),
     ("themes.md", include_str!("../../../docs/themes.md")),
     ("statistics.md", include_str!("../../../docs/statistics.md")),
     ("performance.md", include_str!("../../../docs/performance.md")),
@@ -365,7 +366,9 @@ impl Docs {
             let weak = weak.clone();
             window.on_link_clicked(move |file| {
                 let Some(window) = weak.upgrade() else { return };
-                if let Some(page) = docs.pages.iter().position(|p| p.file == file.as_str()) {
+                // To a section ("playback.md#crossfade"): its page.
+                let file = file.split('#').next().unwrap_or_default();
+                if let Some(page) = docs.pages.iter().position(|p| p.file == file) {
                     // The search would hide it: cleared.
                     window.set_search("".into());
                     *docs.found.borrow_mut() = (0..docs.pages.len()).collect();
@@ -645,6 +648,11 @@ mod tests {
         assert_eq!(window.get_search(), "");
         window.invoke_link_clicked("no-such-page.md".into());
         assert_eq!(window.get_page_title(), plugins.title);
+        // A link to a section opens its page.
+        window.invoke_link_clicked("playback.md#crossfade".into());
+        let playback = docs.pages.iter().find(|p| p.file == "playback.md").unwrap();
+        assert_eq!(window.get_page_title(), playback.title);
+        window.invoke_link_clicked("plugins.md".into());
         // Opened on a page by name, then closed.
         docs.show_file(&window, "themes.md");
         assert!(window.window().is_visible());
