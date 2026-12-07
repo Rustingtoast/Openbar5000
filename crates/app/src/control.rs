@@ -416,6 +416,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
                 }
                 "plugins" => main.invoke_plugins_clicked(),
                 "about" => main.invoke_about_clicked(),
+                "sleep-timer" => main.invoke_sleep_timer_clicked(),
                 other => return Err(format!("can't show {other:?}")),
             }
             done

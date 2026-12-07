@@ -36,6 +36,7 @@ mod review_screenshots;
 mod resources;
 mod settings;
 mod share_card;
+mod sleep_timer;
 mod spectrum_bars;
 mod stats;
 mod skins;

@@ -41,6 +41,7 @@ These three words come up everywhere, so here is what each one means.
 - **Shuffle** plays the playlist in a random order, every song once before any plays again.
 - **Repeat** has three settings, changed by clicking it: off (stop at the end of the playlist), repeat the whole playlist, and repeat one song (shown with a small "1").
 - The **seek bar** shows how far into the song you are. Click anywhere on it to jump there.
+- **Playback › Sleep Timer** fades the music out and pauses it after a while: pick 15 minutes to 2 hours, or enter any time up to 12 hours. While it runs, the menu item shows the time left; open it again to set a new time or turn it off. The volume is back where it was for the next time you play.
 
 ## The window
 
@@ -60,7 +61,7 @@ An **equalizer** turns certain pitches up or down: more bass, clearer voices, so
 
 ## Plugins
 
-**Plugins** are add-ons that other people make: new themes, panels, whole new looks for the window, or extras like a sleep timer. **Preferences › Plugins** lists the ones you have, to switch them on and off; to add one, press **Open Plugins Folder** there, put the plugin's folder in it, and press **Reload Plugins**. Most plugins are scripts that can't touch your files, and one that keeps failing is switched off by itself. A plugin that brings its own sound processing starts switched off, because that code isn't fenced in the same way: only switch it on if you trust where it came from.
+**Plugins** are add-ons that other people make: new themes, panels, whole new looks for the window, or extras like an intro skipper. **Preferences › Plugins** lists the ones you have, to switch them on and off; to add one, press **Open Plugins Folder** there, put the plugin's folder in it, and press **Reload Plugins**. Most plugins are scripts that can't touch your files, and one that keeps failing is switched off by itself. A plugin that brings its own sound processing starts switched off, because that code isn't fenced in the same way: only switch it on if you trust where it came from.
 
 ## Where to go next
 

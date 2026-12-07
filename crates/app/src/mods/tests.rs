@@ -382,7 +382,7 @@ fn every_example_plugin_loads_and_runs() {
     let manager = examples();
     let rows = manager.rows();
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "session-panel", "shelf-skin", "skip-intros", "sleep-timer"]);
+    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "session-panel", "shelf-skin", "skip-intros"]);
     for row in &rows {
         assert_eq!(row.status, "Running", "{}: {}", row.id, row.status);
         assert!(!row.description.is_empty() && row.version == "1.0.0", "{}", row.id);
@@ -409,40 +409,6 @@ fn now_playing_toast_says_the_song() {
     manager.emit("track", EventValue::Track(None));
     assert!(actions(&manager).is_empty());
     assert!(manager.rows().iter().all(|r| !r.failed));
-}
-
-#[test]
-fn sleep_timer_fades_out_and_pauses() {
-    let manager = examples();
-    let entry = |title: &str| manager.menu().into_iter().find(|m| m.title == title).unwrap();
-    manager.shared().state.borrow_mut().volume = 0.8;
-    manager.tick(0.0);
-    manager.activate(&entry("Sleep in 15 minutes"));
-    assert_eq!(actions(&manager), [script::Action::Notify("Sleeping in 15 minutes".into())]);
-    manager.tick(899.0);
-    assert!(actions(&manager).is_empty());
-    // Then down a step every half second, for 20 steps.
-    let mut now = 900.0;
-    manager.tick(now);
-    let mut seen = Vec::new();
-    for _ in 0..25 {
-        now += 0.5;
-        manager.tick(now);
-        seen.extend(actions(&manager));
-    }
-    let volumes: Vec<f32> = seen.iter().filter_map(|a| if let script::Action::Volume(v) = a { Some(*v) } else { None }).collect();
-    assert_eq!(volumes.len(), 21, "20 steps down, then back: {seen:?}");
-    assert!(volumes.windows(2).take(19).all(|w| w[1] < w[0]));
-    assert!(volumes[19].abs() < 1e-6 && (volumes[20] - 0.8).abs() < 1e-6);
-    assert!(seen.contains(&script::Action::Pause));
-    assert_eq!(seen.last(), Some(&script::Action::Notify("Good night \u{1f319}".into())));
-    // Cancelled, nothing happens.
-    manager.activate(&entry("Sleep in 30 minutes"));
-    manager.activate(&entry("Cancel sleep timer"));
-    actions(&manager);
-    manager.tick(now + 3600.0);
-    manager.tick(now + 3601.0);
-    assert!(actions(&manager).is_empty());
 }
 
 #[test]

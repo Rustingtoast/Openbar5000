@@ -697,9 +697,12 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         &initial_theme_id,
     );
 
+    let notice = StatusNotice::new(window);
+    let show_overlay_dyn: Rc<dyn Fn(&'static str)> = show_overlay.clone();
+    wire_sleep_timer(window, &engine, &show_overlay_dyn, &notice);
+
     // --- Plugins (see `crate::mods`) -------------------------------------
     // What plugins add to the window: their layouts and panels.
-    let notice = StatusNotice::new(window);
     let ui_extensions = crate::ui_extensions::UiExtensions::new();
     let plugins = {
         let manager = crate::mods::Manager::new(
@@ -1261,23 +1264,40 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let apply_rates = {
         let settings = settings.clone();
         let load_guard = load_guard.clone();
+        let track_panels = track_panels.clone();
         let window_weak = window.as_weak();
         let settings_window_weak = settings_window.as_weak();
         Rc::new(move || {
             let settings = settings.borrow();
             // (The event poll picks its rate from these at its next tick.)
             if let Some(window) = window_weak.upgrade() {
-                window.set_vinyl_fps(load_guard.capped(settings.vinyl_fps) as i32);
+                let vinyl_fps = load_guard.capped(settings.vinyl_fps) as i32;
+                if vinyl_fps != window.get_vinyl_fps() {
+                    // The record turns by the display's clock at 120 fps,
+                    // by `vinyl_clock` below that -- not ticked meanwhile.
+                    // Read now, so the record takes over from where it is,
+                    // not from a stale reading (a jump to another angle).
+                    track_panels.vinyl_clock.tick();
+                }
+                window.set_vinyl_fps(vinyl_fps);
             }
             if let Some(settings_window) = settings_window_weak.upgrade() {
                 show_performance(&settings_window, &settings);
+                // What each rate is held at, for now.
+                let held = format!(
+                    "spectrum & waveform {} fps \u{00b7} vinyl {} fps",
+                    load_guard.capped(settings.visualization_fps),
+                    load_guard.capped(settings.vinyl_fps)
+                );
                 settings_window.set_performance_note(
                     match load_guard.hold() {
-                        Some((fps, crate::load_guard::Cause::Starting)) => format!(
-                            "Drawing at {fps} fps while starting up, until the computer shows it has room to spare."
+                        Some(crate::load_guard::Cause::Starting) => format!(
+                            "Drawing at {} fps at most while starting up, until the computer shows it has room to spare.",
+                            crate::load_guard::START_FPS
                         ),
-                        Some((fps, crate::load_guard::Cause::Busy)) => {
-                            format!("The system is busy, so drawing is held at {fps} fps for now.")
+                        Some(crate::load_guard::Cause::Busy) => format!("The system is busy, so drawing a step slower for now: {held}."),
+                        Some(crate::load_guard::Cause::VeryBusy) => {
+                            format!("The system is very busy, so drawing two steps slower for now: {held}.")
                         }
                         None => String::new(),
                     }
@@ -2542,7 +2562,11 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let Some(window) = window_weak.upgrade() else {
             return;
         };
-        if load_guard.evaluate(std::time::Instant::now()).is_some() {
+        let chosen_rates = {
+            let settings = settings.borrow();
+            [settings.visualization_fps, settings.vinyl_fps]
+        };
+        if load_guard.evaluate(std::time::Instant::now(), &chosen_rates) {
             apply_rates();
         }
         // Spectrum updates can arrive several per tick; only the newest is
@@ -2800,6 +2824,121 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
 
 /// Shows the playback position (and the length, which a refresh of the
 /// track's tags may have changed).
+/// The sleep timer (Playback > Sleep Timer...; see `crate::sleep_timer`):
+/// its dialog, and the timer that fades the music out and pauses it.
+fn wire_sleep_timer(window: &MainWindow, engine: &Rc<PlaybackEngine>, show_overlay: &Rc<dyn Fn(&'static str)>, notice: &Rc<StatusNotice>) {
+    use crate::sleep_timer::{describe, SleepTimer, Tick};
+    /// How often it's ticked while it waits: for the time left shown.
+    const WAITING_TICK: Duration = Duration::from_secs(1);
+    /// How often while it fades: often enough to sound smooth.
+    const FADING_TICK: Duration = Duration::from_millis(50);
+
+    let sleep = Rc::new(RefCell::new(SleepTimer::default()));
+    let ticker = Rc::new(Timer::default());
+    // The minutes last set, for the dialog to start at next time.
+    let last_minutes = Rc::new(Cell::new(30));
+    // The volume to play at: the window's, which the fade never changes
+    // (it scales what the engine plays), so it's there to go back to.
+    let restore_volume = {
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(window) = window_weak.upgrade() {
+                engine.send(EngineCommand::SetVolume(window.get_volume()));
+            }
+        }
+    };
+    let tick: Rc<dyn Fn()> = {
+        let sleep = sleep.clone();
+        let engine = engine.clone();
+        let notice = notice.clone();
+        let window_weak = window.as_weak();
+        let ticker = Rc::downgrade(&ticker);
+        let restore_volume = restore_volume.clone();
+        Rc::new(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let now = std::time::Instant::now();
+            match sleep.borrow_mut().tick(now, window.get_is_playing()) {
+                Tick::Off => {
+                    if let Some(ticker) = ticker.upgrade() {
+                        ticker.stop();
+                    }
+                }
+                Tick::Waiting(_) => {}
+                Tick::Fade(gain) => {
+                    engine.send(EngineCommand::SetVolume(window.get_volume() * gain));
+                    if let Some(ticker) = ticker.upgrade() {
+                        if ticker.interval() != FADING_TICK {
+                            ticker.set_interval(FADING_TICK);
+                        }
+                    }
+                }
+                Tick::Done => {
+                    if window.get_is_playing() {
+                        window.invoke_menu_pause_clicked();
+                    }
+                    // After the pause: the next song starts at the volume set.
+                    restore_volume();
+                    if let Some(ticker) = ticker.upgrade() {
+                        ticker.stop();
+                    }
+                    tracing::info!("sleep timer: paused");
+                    notice.show("Sleep timer: paused. Good night.");
+                }
+            }
+            window.set_sleep_timer_left(sleep.borrow().remaining(now).map(describe).unwrap_or_default().into());
+        })
+    };
+    {
+        let window_weak = window.as_weak();
+        let show_overlay = show_overlay.clone();
+        let last_minutes = last_minutes.clone();
+        window.on_sleep_timer_clicked(move || {
+            if let Some(window) = window_weak.upgrade() {
+                window.set_sleep_timer_minutes(last_minutes.get());
+            }
+            show_overlay("sleep-timer");
+        });
+    }
+    {
+        let sleep = sleep.clone();
+        let ticker = ticker.clone();
+        let notice = notice.clone();
+        let restore_volume = restore_volume.clone();
+        window.on_sleep_timer_started(move |minutes| {
+            let max_minutes = (crate::sleep_timer::MAX.as_secs() / 60) as i32;
+            let minutes = minutes.clamp(1, max_minutes);
+            last_minutes.set(minutes);
+            let now = std::time::Instant::now();
+            // Set again mid-fade: back to the volume set, then the new wait.
+            if sleep.borrow_mut().cancel() {
+                restore_volume();
+            }
+            sleep.borrow_mut().set(Duration::from_secs(minutes as u64 * 60), now);
+            let tick_now = tick.clone();
+            ticker.start(TimerMode::Repeated, WAITING_TICK, move || tick_now());
+            tick();
+            let left = sleep.borrow().remaining(now).map(describe).unwrap_or_default();
+            tracing::info!("sleep timer: pausing in {left}");
+            notice.show(format!("Sleep timer: pausing in {left}."));
+        });
+    }
+    {
+        let window_weak = window.as_weak();
+        let notice = notice.clone();
+        window.on_sleep_timer_turned_off(move || {
+            if sleep.borrow_mut().cancel() {
+                restore_volume();
+            }
+            ticker.stop();
+            if let Some(window) = window_weak.upgrade() {
+                window.set_sleep_timer_left("".into());
+            }
+            notice.show("Sleep timer off.");
+        });
+    }
+}
+
 /// Shares the year in review's summary card, at `area` in the window, as
 /// `how` says: "save" (asks where) or "copy". Says how it went, for under
 /// the card ("" when the save was called off).

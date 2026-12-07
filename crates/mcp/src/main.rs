@@ -55,7 +55,7 @@ fn tools() -> Value {
         {"name": "playlist", "description": "The playlist's tracks, in order.", "inputSchema": none},
         {"name": "play_index", "description": "Plays a playlist row (from 0).", "inputSchema": {"type": "object", "required": ["index"], "properties": {"index": {"type": "integer", "minimum": 0}}}},
         {"name": "show", "description": "Opens a window or overlay, as its menu item would.", "inputSchema": {"type": "object", "required": ["what"], "properties": {
-            "what": {"type": "string", "enum": ["settings", "statistics", "docs", "welcome", "whats-new", "year-review", "plugins", "about"]},
+            "what": {"type": "string", "enum": ["settings", "statistics", "docs", "welcome", "whats-new", "year-review", "plugins", "about", "sleep-timer"]},
             "tab": {"type": ["integer", "string"], "description": "For settings: the tab, by name or from 0 (Appearance, Visualizations, Lyrics, Spectrum Analyzer, Equalizer, Media Library, Output, Integrations, Plugins)."},
             "year": {"type": "integer", "description": "For year-review."}}}},
         {"name": "close", "description": "Closes a window, or the overlay over the main window (window: overlay).", "inputSchema": {"type": "object", "required": ["window"], "properties": {"window": {"type": "string", "enum": ["overlay", "settings", "statistics", "docs", "about"]}}}},

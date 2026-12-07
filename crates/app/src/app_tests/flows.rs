@@ -159,6 +159,35 @@ fn the_focus_views_cover_is_chosen_in_preferences() {
 }
 
 #[test]
+fn the_sleep_timer_is_set_shown_and_turned_off() {
+    let app = App::new();
+    app.past_overlays();
+    assert_eq!(app.window.get_sleep_timer_left(), "");
+    // Playback > Sleep Timer...: its dialog, starting at half an hour.
+    app.window.invoke_sleep_timer_clicked();
+    assert_eq!(app.window.get_modal(), "sleep-timer");
+    assert_eq!(app.window.get_sleep_timer_minutes(), 30);
+    app.window.invoke_modal_closed("sleep-timer".into());
+    // Set: the time left shows (in the menu, and the dialog).
+    app.window.invoke_sleep_timer_started(95);
+    assert_eq!(app.window.get_sleep_timer_left(), "1 h 35 min");
+    app.tick(1100);
+    assert_eq!(app.window.get_sleep_timer_left(), "1 h 35 min");
+    // The dialog starts at the time last set.
+    app.window.invoke_sleep_timer_clicked();
+    assert_eq!(app.window.get_sleep_timer_minutes(), 95);
+    app.window.invoke_modal_closed("sleep-timer".into());
+    // Twelve hours at most.
+    app.window.invoke_sleep_timer_started(10_000);
+    assert_eq!(app.window.get_sleep_timer_left(), "12 h");
+    // Off: nothing left, and nothing happens.
+    app.window.invoke_sleep_timer_turned_off();
+    assert_eq!(app.window.get_sleep_timer_left(), "");
+    app.tick(1100);
+    assert_eq!(app.window.get_sleep_timer_left(), "");
+}
+
+#[test]
 fn settings_and_the_playlist_are_back_at_the_next_start() {
     let app = App::on_disk();
     app.past_overlays();

@@ -45,7 +45,7 @@ end)
 
 5. Press Reload Plugins and play a song.
 
-The Openbar5000 source has seven more complete examples in `plugins/examples`: a sleep timer, an intro skipper, a listening counter, a song announcer, a theme pack, a session panel with a layout that places it, and Shelf, a skin.
+The Openbar5000 source has six more complete examples in `plugins/examples`: an intro skipper, a listening counter, a song announcer, a theme pack, a session panel with a layout that places it, and Shelf, a skin.
 
 ## The plugin folder
 
@@ -60,11 +60,11 @@ The Flatpak version on Linux can't see `~/.local/share/openbar5000/plugins` from
 ## plugin.toml
 
 ```
-id = "sleep-timer"          # small letters, digits, - and _
-name = "Sleep Timer"        # shown in the plugin manager
+id = "night-mode"           # small letters, digits, - and _
+name = "Night Mode"         # shown in the plugin manager
 version = "1.0.0"
 author = "You"
-description = "Pauses the music after a while."
+description = "Dims the window and turns the music down after dark."
 api = 1                     # the plugin API it's written for
 permissions = ["playback", "menu"]
 script = "main.lua"         # optional: a Lua script

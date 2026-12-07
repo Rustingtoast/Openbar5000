@@ -4,7 +4,7 @@
 // time; each closes with Esc or (but the welcome) a click outside it, and
 // the next waiting takes its place.
 
-import { Button } from "std-widgets.slint";
+import { Button, SpinBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 /// What's new in a release: a feature, a line or two about it, and its
@@ -400,6 +400,148 @@ export component WelcomeOverlay inherits Rectangle {
                     clicked => {
                         if root.page + 1 < root.pages.length { root.page += 1; } else { root.closed(); }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A ready-made time in the sleep timer: lit while it's what's set.
+component TimeChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 30px;
+    horizontal-stretch: 1;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.text-muted.transparentize(0.6);
+    background: root.selected ? Theme.accent.transparentize(0.8) : touch.has-hover ? Theme.text-primary.transparentize(0.92) : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.text;
+        color: root.selected ? Theme.text-primary : Theme.text-muted;
+        font-weight: root.selected ? 700 : 400;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Playback > Sleep Timer...: how long until the music fades out and
+/// pauses, up to 12 hours (see `app::sleep_timer`).
+export component SleepTimerOverlay inherits Rectangle {
+    /// How long is left, when it's set already ("" when it isn't).
+    in property <string> left;
+    /// What the fields start at, in minutes.
+    in property <int> start-minutes: 30;
+    /// Set, for this many minutes.
+    callback started(int);
+    callback turn-off();
+    callback closed();
+
+    property <int> hours: Math.floor(root.start-minutes / 60);
+    property <int> minutes: Math.mod(root.start-minutes, 60);
+    property <int> total: root.hours * 60 + root.minutes;
+    // Twelve hours is as long as it goes.
+    changed hours => { if root.hours >= 12 { root.minutes = 0; } }
+
+    function pick(minutes: int) {
+        root.hours = Math.floor(minutes / 60);
+        root.minutes = Math.mod(minutes, 60);
+    }
+
+    Modal {
+        card-width: 420px;
+        card-height: 276px;
+        dismissed => { root.closed(); }
+        key(event) => {
+            if event.text == Key.Return && root.total > 0 {
+                root.started(root.total);
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text {
+                text: "Sleep timer";
+                font-size: 20px;
+                font-weight: 800;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: root.left != ""
+                    ? "On: pausing in " + root.left + ". Set a new time, or turn it off."
+                    : "The music fades out and pauses after this long (up to 12 hours):";
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            // The time, first and in the middle: typed or stepped.
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                SpinBox {
+                    width: 110px;
+                    minimum: 0;
+                    maximum: 12;
+                    value <=> root.hours;
+                    accessible-label: "Hours";
+                }
+                Text { text: "h"; color: Theme.text-muted; vertical-alignment: center; }
+                Rectangle { width: 10px; }
+                SpinBox {
+                    width: 110px;
+                    minimum: 0;
+                    maximum: root.hours >= 12 ? 0 : 59;
+                    step-size: 5;
+                    value <=> root.minutes;
+                    accessible-label: "Minutes";
+                }
+                Text { text: "min"; color: Theme.text-muted; vertical-alignment: center; }
+            }
+            // Under it, set apart: the usual times, one click each.
+            HorizontalLayout {
+                spacing: 10px;
+                padding-top: 4px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Rectangle { height: 1px; background: Theme.text-muted.transparentize(0.65); }
+                }
+                Text {
+                    text: "Quick pick";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Rectangle { height: 1px; background: Theme.text-muted.transparentize(0.65); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                TimeChip { text: "15 min"; selected: root.total == 15; clicked => { root.pick(15); } }
+                TimeChip { text: "30 min"; selected: root.total == 30; clicked => { root.pick(30); } }
+                TimeChip { text: "45 min"; selected: root.total == 45; clicked => { root.pick(45); } }
+                TimeChip { text: "1 h"; selected: root.total == 60; clicked => { root.pick(60); } }
+                TimeChip { text: "2 h"; selected: root.total == 120; clicked => { root.pick(120); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px;
+                if root.left != "": Button { text: "Turn Off"; clicked => { root.turn-off(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Cancel"; clicked => { root.closed(); } }
+                Button {
+                    text: root.left != "" ? "Set New Time" : "Start";
+                    primary: true;
+                    enabled: root.total > 0;
+                    clicked => { root.started(root.total); }
                 }
             }
         }

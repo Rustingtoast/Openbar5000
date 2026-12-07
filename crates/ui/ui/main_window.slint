@@ -21,7 +21,7 @@ import { PlaylistManagerWindow, PlaylistManagerRow } from "playlist_manager_wind
 import { CrashReportWindow } from "crash_report_window.slint";
 import { ColorPickerWindow } from "color_picker_window.slint";
 import { StatsWindow, StatRow, StatBar } from "stats_window.slint";
-import { ReviewAnnounceOverlay, WhatsNewOverlay, WelcomeOverlay, WhatsNewItem } from "overlays.slint";
+import { ReviewAnnounceOverlay, WhatsNewOverlay, WelcomeOverlay, WhatsNewItem, SleepTimerOverlay } from "overlays.slint";
 import { YearReviewOverlay, YearReview } from "year_review.slint";
 import { DocsWindow, DocBlock } from "docs_window.slint";
 import { QueueView, QueueRow } from "queue_view.slint";
@@ -188,10 +188,18 @@ export component MainWindow inherits Window {
     callback lyrics-theme-toggled();
     callback lyrics-settings-clicked();
     /// The overlay showing ("" for none): "welcome", "whats-new",
-    /// "review-announce" or "year-review"; closing one says which.
+    /// "review-announce", "year-review" or "sleep-timer"; closing one says
+    /// which.
     in property <string> modal;
     callback modal-closed(string);
     in property <YearReview> year-review;
+    /// The sleep timer (see `app::sleep_timer`): how long is left ("" when
+    /// it's off), and the minutes its dialog's fields start at.
+    in property <string> sleep-timer-left;
+    in property <int> sleep-timer-minutes: 30;
+    callback sleep-timer-clicked();
+    callback sleep-timer-started(int);
+    callback sleep-timer-turned-off();
     /// The year in review's summary card, shared as a picture (see
     /// `YearReviewOverlay.share`), and how that went.
     callback review-shared(how: string, x: length, y: length, width: length, height: length);
@@ -561,6 +569,10 @@ export component MainWindow inherits Window {
             MenuItem { title: "Next"; activated => { root.next-clicked(); } }
             MenuItem { title: "Random"; activated => { root.random-clicked(); } }
             MenuSeparator {}
+            MenuItem {
+                title: root.sleep-timer-left != "" ? "Sleep Timer (" + root.sleep-timer-left + " left)..." : "Sleep Timer...";
+                activated => { root.sleep-timer-clicked(); }
+            }
             Menu {
                 title: "Equalizer";
                 MenuItem {
@@ -1491,5 +1503,20 @@ export component MainWindow inherits Window {
         share-status: root.review-share-status;
         closed => { root.modal-closed("year-review"); }
         share(how, x, y, width, height) => { root.review-shared(how, x, y, width, height); }
+    }
+    if root.modal == "sleep-timer": SleepTimerOverlay {
+        width: root.width;
+        height: root.height;
+        left: root.sleep-timer-left;
+        start-minutes: root.sleep-timer-minutes;
+        closed => { root.modal-closed("sleep-timer"); }
+        started(minutes) => {
+            root.sleep-timer-started(minutes);
+            root.modal-closed("sleep-timer");
+        }
+        turn-off => {
+            root.sleep-timer-turned-off();
+            root.modal-closed("sleep-timer");
+        }
     }
 }

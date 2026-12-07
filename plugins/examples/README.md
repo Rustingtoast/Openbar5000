@@ -7,8 +7,7 @@ Reload Plugins.
 | Plugin | Shows |
 |---|---|
 | `now-playing-toast` | events, reading the track, messages |
-| `sleep-timer` | menu items, timers, playback control |
-| `skip-intros` | per-track settings kept in storage, seeking |
+| `skip-intros` | menu items, per-track settings kept in storage, seeking |
 | `listening-streak` | storage across runs, the `second` event |
 | `neon-themes` | a theme pack: no script at all |
 | `session-panel` | a panel of its own, with a button, and a layout that places it |
