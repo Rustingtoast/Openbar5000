@@ -66,6 +66,11 @@ pub enum EngineCommand {
     Play,
     /// Pauses where it is.
     Pause,
+    /// Pauses when playing, plays otherwise: decided here, by what the
+    /// engine is doing when it gets to it, so presses close together (a
+    /// double click, a media key) each count, whatever the window has
+    /// heard back yet.
+    TogglePlayPause,
     /// Stops; playing again starts the song over.
     Stop,
     /// Seek within the current track.

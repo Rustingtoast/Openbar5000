@@ -114,7 +114,15 @@ impl Queue {
                 }
             }
         };
-        window.on_queue_play_queued(send(&queue, EngineCommand::PlayQueued));
+        {
+            let queue = Rc::downgrade(&queue);
+            window.on_queue_play_queued(move |position| {
+                let Some(queue) = queue.upgrade() else { return };
+                if let (true, Ok(position)) = (queue.in_step(), usize::try_from(position)) {
+                    queue.engine.send(EngineCommand::PlayQueued(position));
+                }
+            });
+        }
         window.on_queue_play_upcoming(send(&queue, EngineCommand::PlayUpcoming));
         {
             let queue = Rc::downgrade(&queue);
@@ -133,7 +141,7 @@ impl Queue {
             window.on_queue_remove(move |position| {
                 let Some(queue) = queue.upgrade() else { return };
                 let Ok(position) = usize::try_from(position) else { return };
-                if queue.state.borrow_mut().remove_queued(position) {
+                if queue.in_step() && queue.state.borrow_mut().remove_queued(position) {
                     queue.queued.remove(position);
                     queue.engine.send(EngineCommand::RemoveQueued(position));
                 }
@@ -144,7 +152,7 @@ impl Queue {
             window.on_queue_move(move |from, to| {
                 let Some(queue) = queue.upgrade() else { return };
                 let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else { return };
-                if queue.state.borrow_mut().move_queued(from, to) {
+                if queue.in_step() && queue.state.borrow_mut().move_queued(from, to) {
                     // Shown moved now; the engine's report says the same.
                     let row = queue.queued.remove(from);
                     queue.queued.insert(to, row);
@@ -171,6 +179,15 @@ impl Queue {
             });
         }
         queue
+    }
+
+    /// The views show a row for every queued entry, so a row's position is
+    /// the queue's. Not so for the moment between the engine's playlist and
+    /// queue reports after songs are removed ([`rows`] leaves out what's
+    /// gone): a click or drag on the queue then is passed over, rather than
+    /// acting on the wrong song (or on a row that isn't there).
+    fn in_step(&self) -> bool {
+        self.queued.row_count() == self.state.borrow().queued.len()
     }
 
     /// The engine's latest report; shown with [`refresh`](Self::refresh).

@@ -21,26 +21,38 @@ pub struct Area {
 
 /// The card, cut out of a snapshot of the window it shows in (`scale`:
 /// physical pixels per logical one). `None` when the area isn't in the
-/// snapshot at all.
+/// snapshot at all. Partly out of it: only the part in it, with only the
+/// card's own corners rounded, not those the window's edge cuts off.
 pub fn cut_out(shot: &RgbaImage, area: Area, scale: f32) -> Option<RgbaImage> {
-    let to_px = |v: f32| (v * scale).round().max(0.0) as u32;
-    let (x, y) = (to_px(area.x), to_px(area.y));
-    if x >= shot.width() || y >= shot.height() {
+    let to_px = |v: f32| (v * scale).round();
+    let (left, top) = (to_px(area.x), to_px(area.y));
+    let (right, bottom) = (left + to_px(area.width), top + to_px(area.height));
+    let (shot_w, shot_h) = (shot.width() as f32, shot.height() as f32);
+    let (x0, y0) = (left.max(0.0), top.max(0.0));
+    let (x1, y1) = (right.min(shot_w), bottom.min(shot_h));
+    if !(x0 < x1 && y0 < y1) {
         return None;
     }
-    let width = to_px(area.width).min(shot.width() - x);
-    let height = to_px(area.height).min(shot.height() - y);
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let mut card = image::imageops::crop_imm(shot, x, y, width, height).to_image();
-    round_corners(&mut card, CORNER_RADIUS * scale);
+    let (x, y) = (x0 as u32, y0 as u32);
+    let mut card = image::imageops::crop_imm(shot, x, y, x1 as u32 - x, y1 as u32 - y).to_image();
+    let kept = Edges { left: left >= 0.0, top: top >= 0.0, right: right <= shot_w, bottom: bottom <= shot_h };
+    round_corners(&mut card, CORNER_RADIUS * scale, kept);
     Some(card)
 }
 
+/// Which of the card's edges are in the picture (not cut off by the
+/// window's).
+#[derive(Debug, Clone, Copy)]
+struct Edges {
+    left: bool,
+    top: bool,
+    right: bool,
+    bottom: bool,
+}
+
 /// Makes what's outside rounded corners of `radius` pixels see-through,
-/// smoothly at the edge.
-fn round_corners(picture: &mut RgbaImage, radius: f32) {
+/// smoothly at the edge: the corners between two `kept` edges.
+fn round_corners(picture: &mut RgbaImage, radius: f32, kept: Edges) {
     let (w, h) = (picture.width(), picture.height());
     let radius = radius.min(w as f32 / 2.0).min(h as f32 / 2.0);
     if radius <= 0.0 {
@@ -50,10 +62,15 @@ fn round_corners(picture: &mut RgbaImage, radius: f32) {
     for py in 0..h {
         // Each pixel by its centre; only the corners' squares change.
         let cy = py as f32 + 0.5;
-        let oy = if cy < radius { radius } else if cy > bottom { bottom } else { continue };
+        let (oy, top_side) = if cy < radius { (radius, true) } else if cy > bottom { (bottom, false) } else { continue };
         for px in 0..w {
             let cx = px as f32 + 0.5;
-            let ox = if cx < radius { radius } else if cx > right { right } else { continue };
+            let (ox, left_side) = if cx < radius { (radius, true) } else if cx > right { (right, false) } else { continue };
+            let horizontal = if left_side { kept.left } else { kept.right };
+            let vertical = if top_side { kept.top } else { kept.bottom };
+            if !(horizontal && vertical) {
+                continue;
+            }
             // How far out of the corner's circle, as how much is covered.
             let distance = ((cx - ox).powi(2) + (cy - oy).powi(2)).sqrt();
             let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
@@ -157,6 +174,27 @@ mod tests {
         // A card smaller than its corners: still fine.
         let tiny = cut_out(&shot, Area { x: 0.0, y: 0.0, width: 6.0, height: 4.0 }, 1.0).unwrap();
         assert_eq!(tiny.dimensions(), (6, 4));
+    }
+
+    #[test]
+    fn a_card_past_the_windows_top_left_is_cut_there_with_only_its_own_corners_rounded() {
+        let shot = filled(100, 100);
+        // Sticking out 20 px to the left and 10 px above.
+        let card = cut_out(&shot, Area { x: -20.0, y: -10.0, width: 80.0, height: 60.0 }, 1.0).unwrap();
+        // Only what's in the window: 60 x 50, from its corner.
+        assert_eq!(card.dimensions(), (60, 50));
+        assert_eq!(card.get_pixel(30, 30), shot.get_pixel(30, 30));
+        let (w, h) = card.dimensions();
+        // The cut edges' corners stay solid; the card's own is rounded.
+        for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1)] {
+            assert_eq!(card.get_pixel(x, y)[3], 255, "cut corner {x},{y}");
+        }
+        assert_eq!(card.get_pixel(w - 1, h - 1)[3], 0);
+        // Past the bottom right: the same the other way round.
+        let card = cut_out(&shot, Area { x: 50.0, y: 60.0, width: 80.0, height: 80.0 }, 1.0).unwrap();
+        assert_eq!(card.dimensions(), (50, 40));
+        assert_eq!(card.get_pixel(0, 0)[3], 0);
+        assert_eq!(card.get_pixel(49, 39)[3], 255);
     }
 
     #[test]

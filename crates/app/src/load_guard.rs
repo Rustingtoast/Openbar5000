@@ -137,6 +137,15 @@ impl Hold {
     }
 }
 
+/// Which way a change of [`Hold`] goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Direction {
+    /// Towards the chosen rates: there's room to spare.
+    Up,
+    /// Further from them: the system is strained.
+    Down,
+}
+
 /// What the latest samples say about the computer's load.
 #[derive(Debug, Clone, PartialEq)]
 enum Reading {
@@ -215,7 +224,7 @@ impl Tuner {
                     }
                     self.stepped_up = false;
                     tracing::warn!("the system is {}: {}", if dire { "very busy" } else { "busy" }, reasons.join(", "));
-                    self.set_hold(down, now, rates);
+                    self.set_hold(down, Direction::Down, now, rates);
                     return true;
                 }
             }
@@ -231,7 +240,7 @@ impl Tuner {
                     // The next step up waits its own while.
                     self.spare_since = Some(now);
                     self.stepped_up = true;
-                    self.set_hold(up, now, rates);
+                    self.set_hold(up, Direction::Up, now, rates);
                     return true;
                 }
                 if self.hold == Hold::NONE && spare_for >= MAX_STEP_UP_AFTER {
@@ -291,19 +300,17 @@ impl Tuner {
         (!reasons.is_empty()).then_some((reasons, dire))
     }
 
-    fn set_hold(&mut self, hold: Hold, now: Instant, rates: &[u32]) {
-        let calmer = match (self.hold, hold) {
-            (Hold::Starting, _) => true,
-            (Hold::Steps(was), Hold::Steps(now)) => now < was,
-            (Hold::Steps(_), Hold::Starting) => false,
-        };
+    /// Holds the frame rates at `hold`: a step `direction` (from the caller,
+    /// which knows: a step down from the start can still draw at the
+    /// start's rate, so the holds alone can't tell).
+    fn set_hold(&mut self, hold: Hold, direction: Direction, now: Instant, rates: &[u32]) {
         self.hold = hold;
         self.last_change = now;
         let shown = rates.iter().map(|&fps| format!("{} fps", hold.apply(fps))).collect::<Vec<_>>().join(" / ");
         match hold {
             Hold::NONE => tracing::info!("the system has room to spare: drawing at the chosen frame rates"),
             // A step back up is no new strain: not a warning.
-            _ if calmer => tracing::info!("the system has room to spare: drawing at {shown} for now"),
+            _ if direction == Direction::Up => tracing::info!("the system has room to spare: drawing at {shown} for now"),
             _ => tracing::warn!("drawing at {shown} for now"),
         }
     }

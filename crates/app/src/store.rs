@@ -151,17 +151,17 @@ impl Store {
 
     /// The database at `path`, made if there's none. One that's damaged --
     /// not a database at all, or one whose contents are broken -- is moved
-    /// aside, next to it as [`DAMAGED_SUFFIX`], and a new one started:
-    /// otherwise nothing would ever be saved again, start after start.
-    /// Kept rather than deleted, for whoever wants to try to get it back.
+    /// aside, next to it as [`DAMAGED_SUFFIX`] (see [`aside_name`]), and a
+    /// new one started: otherwise nothing would ever be saved again, start
+    /// after start. Kept rather than deleted, for whoever wants to try to
+    /// get it back -- every one, should it happen again.
     fn open_at(path: &Path) -> rusqlite::Result<Self> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         match Connection::open(path).and_then(Self::from_connection) {
             Err(e) if is_damaged(&e) => {
-                let mut aside = path.as_os_str().to_owned();
-                aside.push(DAMAGED_SUFFIX);
+                let aside = aside_name(path);
                 tracing::error!("the database is damaged ({e}): starting a new one, the old one kept as {}", PathBuf::from(&aside).display());
                 if let Err(rename) = move_aside(path, &aside) {
                     tracing::error!("couldn't move the damaged database aside: {rename}");
@@ -761,12 +761,40 @@ fn migrate(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<()> {
 /// What a damaged database is renamed with (see [`Store::open`]).
 pub const DAMAGED_SUFFIX: &str = ".damaged";
 
+/// The journal files SQLite keeps beside a database.
+const JOURNALS: [&str; 3] = ["-journal", "-wal", "-shm"];
+
+/// Where a damaged database at `path` goes: `<db>.damaged`, or with a
+/// number after it (`.damaged.2`, ...) when one was put aside before. Free
+/// of journals too: a damaged copy found with another's journal would have
+/// that played back into it when opened.
+fn aside_name(path: &Path) -> std::ffi::OsString {
+    let taken = |name: &std::ffi::OsStr| {
+        std::iter::once("").chain(JOURNALS).any(|journal| {
+            let mut file = name.to_owned();
+            file.push(journal);
+            Path::new(&file).exists()
+        })
+    };
+    (1..)
+        .map(|n: u32| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(DAMAGED_SUFFIX);
+            if n > 1 {
+                name.push(format!(".{n}"));
+            }
+            name
+        })
+        .find(|name| !taken(name))
+        .expect("a free name, among four billion")
+}
+
 /// Moves the database at `path` to `aside`, with its journal files: left
 /// there, SQLite would take a journal for the new database's and play it
 /// back into it. The journals go first, so that one that can't be moved
 /// leaves the database where it was.
 fn move_aside(path: &Path, aside: &std::ffi::OsStr) -> std::io::Result<()> {
-    for journal in ["-journal", "-wal", "-shm"] {
+    for journal in JOURNALS {
         let (mut from, mut to) = (path.as_os_str().to_owned(), aside.to_owned());
         from.push(journal);
         to.push(journal);
@@ -1134,6 +1162,31 @@ mod tests {
         std::fs::create_dir_all(with(&format!("{DAMAGED_SUFFIX}-journal")).join("full")).unwrap();
         assert!(move_aside(&path, aside.as_os_str()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "db");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_damaged_database_is_kept_beside_the_first_not_over_it() {
+        let dir = scratch_dir("aside-twice");
+        let path = db_path_in(&dir);
+        let named = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        assert_eq!(PathBuf::from(aside_name(&path)), named(".damaged"));
+        // The first one aside, its journal with it.
+        std::fs::write(named(".damaged"), "first").unwrap();
+        std::fs::write(named(".damaged-journal"), "first's journal").unwrap();
+        assert_eq!(PathBuf::from(aside_name(&path)), named(".damaged.2"));
+        // A journal left alone takes its name too.
+        std::fs::write(named(".damaged.2-wal"), "stray").unwrap();
+        assert_eq!(PathBuf::from(aside_name(&path)), named(".damaged.3"));
+
+        std::fs::write(&path, "second").unwrap();
+        move_aside(&path, &aside_name(&path)).unwrap();
+        assert_eq!(std::fs::read_to_string(named(".damaged")).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(named(".damaged.3")).unwrap(), "second");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

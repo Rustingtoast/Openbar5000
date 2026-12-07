@@ -132,7 +132,11 @@ struct EngineState {
     /// one played from the playlist rather than the queue. While queued
     /// tracks play it stays put, so once they're done the playlist carries
     /// on where it was, as in other players' "Up next". Kept pointing at
-    /// the same track across removals/reorders, like `queue`.
+    /// the same track across removals/reorders, like `queue`. `None`: the
+    /// playlist goes on from its start -- nothing has played yet, or the
+    /// track it went on from was the first and has been removed. (Every
+    /// track loaded sets it, so it's never stale while a playlist track
+    /// plays.)
     context: Option<usize>,
     /// The `QueueUpdated` last sent, so it's only sent again on a change.
     queue_sent: Option<(Vec<usize>, Vec<usize>)>,
@@ -445,6 +449,14 @@ fn handle_command(
     event_tx: &Sender<EngineEvent>,
 ) -> bool {
     match command {
+        EngineCommand::TogglePlayPause => {
+            let command = if state.playback_state == PlaybackState::Playing {
+                EngineCommand::Pause
+            } else {
+                EngineCommand::Play
+            };
+            return handle_command(state, command, event_tx);
+        }
         EngineCommand::Play => {
             if state.playlist.current().is_none() && !state.playlist.is_empty() {
                 // Respect shuffle's own (already-randomized) starting pick
@@ -511,9 +523,11 @@ fn handle_command(
             //
             // A queued track playing: back to the playlist track it was
             // played after, as the queue was a detour from there.
-            let from_queue = state.context.is_some() && state.context != state.playlist.current_index();
+            // (The track it left from gone, and it was the first: the
+            // first, as the playlist goes on from its start.)
+            let from_queue = state.context != state.playlist.current_index();
             let index = match state.playback_mode {
-                _ if from_queue => state.context,
+                _ if from_queue => Some(state.context.unwrap_or(0)),
                 PlaybackMode::Shuffle => state.shuffle.as_mut().and_then(ShuffleOrder::retreat),
                 PlaybackMode::RepeatAll => {
                     let len = state.playlist.len();
@@ -1032,7 +1046,7 @@ fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// playback stops.
 fn advance_to_next_track(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     // On from where the playlist was, not from a queued track playing.
-    let context = state.context.or(state.playlist.current_index());
+    let context = state.context;
     let mut from = context;
     let mut tried = HashSet::new();
     let mut skipped = Vec::new();
@@ -1078,7 +1092,7 @@ fn advance_to_next_track(state: &mut EngineState, event_tx: &Sender<EngineEvent>
 /// Plays `index`, taken out of the queue, now: a detour, so the playlist
 /// still goes on from where it was afterwards.
 fn play_from_queue(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) {
-    let context = state.context.or(state.playlist.current_index());
+    let context = state.context;
     drop_queued_audio(state, true);
     match load_track(state, index, event_tx) {
         Ok(()) => {
@@ -1117,7 +1131,7 @@ fn shuffle_not_started(state: &EngineState) -> bool {
 /// (see [`EngineEvent::QueueUpdated`]).
 fn upcoming(state: &EngineState) -> Vec<usize> {
     let len = state.playlist.len();
-    let from = state.context.or(state.playlist.current_index());
+    let from = state.context;
     // Never more than the limit is built: this runs on every wake of the
     // playback thread, and a library can hold tens of thousands of tracks.
     let limit = crate::UPCOMING_LIMIT;

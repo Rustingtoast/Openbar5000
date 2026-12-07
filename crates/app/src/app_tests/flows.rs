@@ -64,6 +64,12 @@ fn songs_play_pause_skip_and_stop() {
     // Seeking moves the clock there at once.
     app.window.invoke_seek_requested(12.0);
     app.wait_for("the seek", |app| (app.window.get_position_seconds() - 12.0).abs() < 1.0);
+    // Not a time: no seek (once it went back to the start).
+    app.window.invoke_seek_requested(f32::NAN);
+    app.window.invoke_seek_requested(f32::INFINITY);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    app.tick(50);
+    assert!(app.window.get_position_seconds() > 11.0, "{}", app.window.get_position_seconds());
 
     app.window.invoke_stop_clicked();
     app.wait_playing(false);

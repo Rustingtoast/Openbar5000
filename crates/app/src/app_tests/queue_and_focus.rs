@@ -61,6 +61,29 @@ fn queueing_from_the_playlist_shows_up_next() {
 }
 
 #[test]
+fn queue_rows_out_of_step_with_the_engine_are_passed_over() {
+    let app = playing_five();
+    for row in [1, 2, 3] {
+        app.window.invoke_row_enqueue_clicked(row);
+    }
+    app.wait_for("three queued", |app| queued(app) == ["b", "c", "d"]);
+    // As between the engine's playlist and queue reports after a removal:
+    // the queue holds an index the rows (built from the playlist) leave out.
+    let state = app.handles.queue.state();
+    app.handles.queue.set_state([state.queued.clone(), vec![99]].concat(), state.upcoming);
+
+    // The last row dragged (once a crash: the rows are fewer than the
+    // queue), a row removed or played: all passed over, nothing sent.
+    app.window.invoke_queue_move(3, 0);
+    app.window.invoke_queue_move(2, 0);
+    app.window.invoke_queue_remove(1);
+    app.window.invoke_queue_play_queued(0);
+    app.tick(100);
+    assert_eq!(queued(&app), ["b", "c", "d"]);
+    assert_eq!(app.window.get_queue_current().title.as_str(), "a");
+}
+
+#[test]
 fn the_queue_reorders_removes_plays_and_clears() {
     let app = playing_five();
     for row in [1, 2, 3] {

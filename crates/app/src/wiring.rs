@@ -2243,18 +2243,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     }
 
     {
-        let window_weak = window.as_weak();
+        // The engine decides, by what it's doing then: the window's
+        // `is-playing` is behind it for a moment after each change.
         let engine = engine.clone();
-        window.on_play_pause_clicked(move || {
-            let Some(window) = window_weak.upgrade() else {
-                return;
-            };
-            if window.get_is_playing() {
-                engine.send(EngineCommand::Pause);
-            } else {
-                engine.send(EngineCommand::Play);
-            }
-        });
+        window.on_play_pause_clicked(move || engine.send(EngineCommand::TogglePlayPause));
     }
 
     {
@@ -2335,7 +2327,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let window_weak = window.as_weak();
         window.on_seek_requested(move |position_seconds| {
             // Not a time at all (from a plugin or a skin, say): no seek.
-            let Ok(position) = Duration::try_from_secs_f32(position_seconds.max(0.0)) else {
+            // (Checked first: `max` would turn a NaN into 0, the start.)
+            let finite = Some(position_seconds).filter(|s| s.is_finite());
+            let Some(Ok(position)) = finite.map(|s| Duration::try_from_secs_f32(s.max(0.0))) else {
                 tracing::warn!("seek to {position_seconds} s: not a time");
                 return;
             };
@@ -2822,8 +2816,6 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     }
 }
 
-/// Shows the playback position (and the length, which a refresh of the
-/// track's tags may have changed).
 /// The sleep timer (Playback > Sleep Timer...; see `crate::sleep_timer`):
 /// its dialog, and the timer that fades the music out and pauses it.
 fn wire_sleep_timer(window: &MainWindow, engine: &Rc<PlaybackEngine>, show_overlay: &Rc<dyn Fn(&'static str)>, notice: &Rc<StatusNotice>) {
@@ -2874,7 +2866,10 @@ fn wire_sleep_timer(window: &MainWindow, engine: &Rc<PlaybackEngine>, show_overl
                     }
                 }
                 Tick::Done => {
-                    if window.get_is_playing() {
+                    // (Paused by hand meanwhile: nothing to pause, and the
+                    // notice doesn't claim it did.)
+                    let paused = window.get_is_playing();
+                    if paused {
                         window.invoke_menu_pause_clicked();
                     }
                     // After the pause: the next song starts at the volume set.
@@ -2882,8 +2877,13 @@ fn wire_sleep_timer(window: &MainWindow, engine: &Rc<PlaybackEngine>, show_overl
                     if let Some(ticker) = ticker.upgrade() {
                         ticker.stop();
                     }
-                    tracing::info!("sleep timer: paused");
-                    notice.show("Sleep timer: paused. Good night.");
+                    if paused {
+                        tracing::info!("sleep timer: paused");
+                        notice.show("Sleep timer: paused. Good night.");
+                    } else {
+                        tracing::info!("sleep timer: ended, nothing playing");
+                        notice.show("Sleep timer ended.");
+                    }
                 }
             }
             window.set_sleep_timer_left(sleep.borrow().remaining(now).map(describe).unwrap_or_default().into());
@@ -2989,6 +2989,8 @@ fn share_review(window: &MainWindow, how: &str, area: crate::share_card::Area) -
     }
 }
 
+/// Shows the playback position (and the length, which a refresh of the
+/// track's tags may have changed).
 fn apply_position(window: &MainWindow, track_panels: &TrackPanels, position: Duration, duration: Duration) {
     track_panels.position_changed(window, position, duration);
     window.set_position_seconds(position.as_secs_f32());

@@ -155,6 +155,41 @@ fn after_the_queue_the_playlist_goes_on_from_where_it_was() {
 }
 
 #[test]
+fn the_playlist_goes_on_from_its_start_when_the_track_the_queue_left_from_was_the_first_and_is_removed() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::EnqueueIndex(3));
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 3);
+
+    // The track the queue left from goes: the queued one playing is now 2,
+    // and the playlist goes on from the old track 1, now the first.
+    engine.send(EngineCommand::RemoveIndex(0));
+    wait_for_queue(&engine, &[], &[0, 1, 2, 3]);
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 0);
+}
+
+#[test]
+fn previous_from_the_queue_goes_to_the_first_track_when_the_one_it_left_from_is_gone() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::EnqueueIndex(3));
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 3);
+
+    engine.send(EngineCommand::RemoveIndex(0));
+    engine.send(EngineCommand::Previous);
+    assert_eq!(next_track_changed(&engine), 0);
+}
+
+#[test]
 fn the_queue_reorders_plays_and_clears() {
     let engine = PlaybackEngine::spawn();
     engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
@@ -391,6 +426,42 @@ fn play_random_while_paused_changes_the_track_but_stays_paused() {
         .iter()
         .any(|e| is_state(e, PlaybackState::Playing));
     assert!(!started, "Random started a paused player, unlike Next");
+}
+
+/// The states the engine reports over `wait`, in order.
+fn states_for(engine: &PlaybackEngine, wait: Duration) -> Vec<PlaybackState> {
+    events_for(engine, wait)
+        .into_iter()
+        .filter_map(|e| match e {
+            EngineEvent::PlaybackStateChanged(state) => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn toggles_close_together_each_count() {
+    let engine = engine_with_tracks(3);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    events_until(&engine, |e| is_state(e, PlaybackState::Playing));
+
+    // Twice at once (a double click): paused, then playing again.
+    engine.send(EngineCommand::TogglePlayPause);
+    engine.send(EngineCommand::TogglePlayPause);
+    assert_eq!(states_for(&engine, Duration::from_millis(300)), [PlaybackState::Paused, PlaybackState::Playing]);
+    // Three times: paused at the end.
+    for _ in 0..3 {
+        engine.send(EngineCommand::TogglePlayPause);
+    }
+    assert_eq!(
+        states_for(&engine, Duration::from_millis(300)).last(),
+        Some(&PlaybackState::Paused)
+    );
+    // From a stop: plays.
+    engine.send(EngineCommand::Stop);
+    engine.send(EngineCommand::TogglePlayPause);
+    assert_eq!(states_for(&engine, Duration::from_millis(300)), [PlaybackState::Stopped, PlaybackState::Playing]);
 }
 
 #[test]
