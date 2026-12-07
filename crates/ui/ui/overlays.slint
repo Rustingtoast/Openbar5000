@@ -456,7 +456,9 @@ export component SleepTimerOverlay inherits Rectangle {
 
     Modal {
         card-width: 420px;
-        card-height: 276px;
+        // As tall as what's in it: the text wraps differently with another
+        // font or scale, so a fixed height cut the buttons off.
+        card-height: content.preferred-height;
         dismissed => { root.closed(); }
         key(event) => {
             if event.text == Key.Return && root.total > 0 {
@@ -465,7 +467,7 @@ export component SleepTimerOverlay inherits Rectangle {
             }
             return reject;
         }
-        VerticalLayout {
+        content := VerticalLayout {
             padding: 24px;
             spacing: 14px;
             Text {
