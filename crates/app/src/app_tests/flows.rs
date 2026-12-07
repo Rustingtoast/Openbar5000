@@ -131,6 +131,34 @@ fn the_playlist_searches_sorts_and_removes() {
 }
 
 #[test]
+fn the_focus_views_cover_is_chosen_in_preferences() {
+    let app = App::new();
+    app.past_overlays();
+    // Off at first.
+    assert!(!app.window.get_focus_backdrop());
+    assert!(!app.handles.settings_window.get_focus_backdrop());
+    app.handles.settings_window.invoke_focus_backdrop_toggled(true);
+    assert!(app.window.get_focus_backdrop());
+    // Its opacity can be set now.
+    assert!(app.handles.settings_window.get_focus_backdrop());
+    assert!(app.saved().focus_backdrop);
+    app.handles.settings_window.invoke_focus_backdrop_opacity_changed(45);
+    assert!((app.window.get_focus_backdrop_opacity() - 0.45).abs() < 1e-6);
+    assert_eq!(app.saved().focus_backdrop_opacity, 45);
+    // Typed past the end: kept at it, and shown so.
+    app.handles.settings_window.invoke_focus_backdrop_opacity_changed(400);
+    assert_eq!(app.saved().focus_backdrop_opacity, 100);
+    assert_eq!(app.handles.settings_window.get_focus_backdrop_opacity(), 100);
+    assert!((app.window.get_focus_backdrop_opacity() - 1.0).abs() < 1e-6);
+    // The focus view opens with it either way.
+    app.window.set_focus_open(true);
+    app.tick(300);
+    app.handles.settings_window.invoke_focus_backdrop_toggled(false);
+    app.tick(20);
+    assert!(!app.saved().focus_backdrop);
+}
+
+#[test]
 fn settings_and_the_playlist_are_back_at_the_next_start() {
     let app = App::on_disk();
     app.past_overlays();

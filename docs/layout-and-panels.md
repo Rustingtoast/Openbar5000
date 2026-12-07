@@ -57,6 +57,8 @@ The **queue** ("Up next") is the songs that play next, before the playlist goes 
 
 The **focus view** is a big, quiet view of the song playing: the cover with Album, Vinyl and Lyrics tabs over it, large controls, and the queue at the side when the window is wide. Open it with the focus button next to the queue button, or **View › Focus View**. Press Esc, or the arrow at the top right, to close it.
 
+Behind it, the focus view can show the song's cover, enlarged and faded: turn on **Album art in the background** in **Preferences › Visualizations › Focus mode**, and set how much of it shows with **Opacity**. It's off at first, for a plain background.
+
 ![The focus view: the cover large with Album, Vinyl and Lyrics tabs, big controls, and the queue at the side](images/focus-view.jpg)
 
 ## Skins: a whole new window

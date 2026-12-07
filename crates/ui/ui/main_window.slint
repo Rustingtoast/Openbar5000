@@ -192,11 +192,18 @@ export component MainWindow inherits Window {
     in property <string> modal;
     callback modal-closed(string);
     in property <YearReview> year-review;
+    /// The year in review's summary card, shared as a picture (see
+    /// `YearReviewOverlay.share`), and how that went.
+    callback review-shared(how: string, x: length, y: length, width: length, height: length);
+    in property <string> review-share-status;
     in property <string> whats-new-version;
     in property <[WhatsNewItem]> whats-new-items;
     /// The year in review's card by the playback buttons (its season, with
     /// enough listened).
     in property <bool> review-card-visible;
+    /// Whether the layout shows the now-playing title bar: the review card
+    /// goes there, beside the playback buttons, not in their strip.
+    in property <bool> now-playing-shown: true;
     callback review-card-clicked();
     /// The years View > Year in Review offers, newest first (see
     /// `app::stats::review_years`); choosing one opens its review.
@@ -511,6 +518,9 @@ export component MainWindow inherits Window {
     // them. `focus-tab` is remembered (see `app::queue`).
     in-out property <bool> focus-open;
     in-out property <string> focus-tab: "album";
+    /// The cover behind the focus view (Preferences), and how much shows.
+    in property <bool> focus-backdrop: false;
+    in property <float> focus-backdrop-opacity: 0.22;
     callback focus-tab-changed(string);
     changed focus-tab => { root.focus-tab-changed(root.focus-tab); }
     changed focus-open => {
@@ -772,6 +782,8 @@ export component MainWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 text: root.now-playing-text;
+                review-card: root.review-card-visible;
+                review-card-clicked => { root.review-card-clicked(); }
             }
             if slot.kind == "album-art": AlbumArtView {
                 width: parent.width;
@@ -843,7 +855,7 @@ export component MainWindow inherits Window {
                 random-clicked => { root.random-clicked(); }
                 open-files-clicked => { root.open-files-clicked(); }
                 open-folder-clicked => { root.open-folder-clicked(); }
-                review-card: root.review-card-visible;
+                review-card: root.review-card-visible && !root.now-playing-shown;
                 review-card-clicked => { root.review-card-clicked(); }
             }
             if slot.kind == "seek-bar": SeekBar {
@@ -1296,6 +1308,8 @@ export component MainWindow inherits Window {
         album: root.track-album;
         art: root.album-art;
         has-art: root.has-album-art;
+        backdrop: root.focus-backdrop;
+        backdrop-opacity: root.focus-backdrop-opacity;
         is-playing: root.is-playing;
         position-seconds: root.position-seconds;
         duration-seconds: root.duration-seconds;
@@ -1371,6 +1385,8 @@ export component MainWindow inherits Window {
             tonearm-clicked => { root.play-pause-clicked(); }
             arm-dragged(forward) => { root.vinyl-arm-dragged(forward); }
             corner-button: "";
+            // Its own way to the vintage look: the panel's may be hidden.
+            vintage-button: true;
             centre-record: true;
             transparent-background: true;
         }
@@ -1425,10 +1441,12 @@ export component MainWindow inherits Window {
         total: root.loading-total;
     }
 
-    // A plugin's message (`openbar.notify`), for a few seconds.
+    // A plugin's message (`openbar.notify`), for a few seconds: above the
+    // bottom controls, or in the focus view, whose seek bar is there, at
+    // its top right, under its close arrow.
     if root.toast != "": Rectangle {
-        x: (root.width - self.width) / 2;
-        y: root.height - self.height - 72px;
+        x: root.focus-open ? panel-area.x + panel-area.width - self.width - 16px : (root.width - self.width) / 2;
+        y: root.focus-open ? panel-area.y + 48px : root.height - self.height - 72px;
         width: min(toast-text.preferred-width + 32px, root.width - 40px);
         height: toast-text.preferred-height + 20px;
         border-radius: 10px;
@@ -1470,6 +1488,8 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height;
         review: root.year-review;
+        share-status: root.review-share-status;
         closed => { root.modal-closed("year-review"); }
+        share(how, x, y, width, height) => { root.review-shared(how, x, y, width, height); }
     }
 }

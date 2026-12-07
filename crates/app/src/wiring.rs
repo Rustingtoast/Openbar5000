@@ -518,6 +518,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         Rc::new(move |year: i32| {
             let Some(window) = window_weak.upgrade() else { return };
             window.set_year_review(crate::stats_view::year_review(&store, year));
+            window.set_review_share_status("".into());
             show_overlay("year-review");
         })
     };
@@ -533,6 +534,15 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     {
         let show_review = show_review.clone();
         window.on_review_year_chosen(move |year| show_review(year));
+    }
+    // The summary card, shared as a picture: saved or copied.
+    {
+        let window_weak = window.as_weak();
+        window.on_review_shared(move |how, x, y, width, height| {
+            let Some(window) = window_weak.upgrade() else { return };
+            let status = share_review(&window, how.as_str(), crate::share_card::Area { x, y, width, height });
+            window.set_review_share_status(status.into());
+        });
     }
     {
         let show_overlay = show_overlay.clone();
@@ -2790,6 +2800,56 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
 
 /// Shows the playback position (and the length, which a refresh of the
 /// track's tags may have changed).
+/// Shares the year in review's summary card, at `area` in the window, as
+/// `how` says: "save" (asks where) or "copy". Says how it went, for under
+/// the card ("" when the save was called off).
+fn share_review(window: &MainWindow, how: &str, area: crate::share_card::Area) -> String {
+    let card = window
+        .window()
+        .take_snapshot()
+        .map_err(|e| e.to_string())
+        .and_then(|shot| {
+            image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec()).ok_or_else(|| "an odd snapshot".to_string())
+        })
+        .and_then(|shot| {
+            crate::share_card::cut_out(&shot, area, window.window().scale_factor()).ok_or_else(|| "the card isn't in view".to_string())
+        });
+    let card = match card {
+        Ok(card) => card,
+        Err(e) => {
+            tracing::warn!("couldn't take the year in review's card: {e}");
+            return format!("Couldn't take the picture: {e}");
+        }
+    };
+    match how {
+        "copy" => match crate::share_card::copy(&card) {
+            Ok(()) => "Copied: paste it anywhere.".into(),
+            Err(e) => {
+                tracing::warn!("couldn't copy the year in review's card: {e}");
+                format!("Couldn't copy it: {e}")
+            }
+        },
+        "save" => {
+            let mut dialog = platform::file_dialog_over(window.window())
+                .set_title("Save the card")
+                .add_filter("PNG image", &["png"])
+                .set_file_name(crate::share_card::file_name(window.get_year_review().year));
+            if let Some(dir) = crate::share_card::downloads_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(path) = dialog.save_file() else { return String::new() };
+            match crate::share_card::save(&card, &path) {
+                Ok(path) => format!("Saved to {}", path.display()),
+                Err(e) => {
+                    tracing::warn!("couldn't save the year in review's card to {}: {e}", path.display());
+                    format!("Couldn't save it: {e}")
+                }
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 fn apply_position(window: &MainWindow, track_panels: &TrackPanels, position: Duration, duration: Duration) {
     track_panels.position_changed(window, position, duration);
     window.set_position_seconds(position.as_secs_f32());
@@ -4294,6 +4354,11 @@ fn wire_layout(
                     .collect(),
             );
             if let Some(window) = window_weak.upgrade() {
+                // The year in review's card goes in the title bar, when the
+                // layout has one showing (see `PlaybackButtons`).
+                window.set_now_playing_shown(state.placement.slots.iter().any(|slot| {
+                    slot.kind == PanelKind::NowPlaying && slot.rect.width > 0.0 && slot.rect.height > 0.0
+                }));
                 window.set_tab_strips(ModelRc::from(Rc::new(VecModel::from(
                     state
                         .placement
@@ -4387,6 +4452,51 @@ fn wire_layout(
                 window.set_show_visualizations(on);
             }
             relayout();
+        });
+    }
+
+    // The cover behind the focus view: whether, and how much shows.
+    {
+        let settings = settings.borrow();
+        window.set_focus_backdrop(settings.focus_backdrop);
+        window.set_focus_backdrop_opacity(settings.focus_backdrop_opacity as f32 / 100.0);
+        settings_window.set_focus_backdrop(settings.focus_backdrop);
+        settings_window.set_focus_backdrop_opacity(settings.focus_backdrop_opacity as i32);
+    }
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let window_weak = window.as_weak();
+        let settings_window_weak = settings_window.as_weak();
+        settings_window.on_focus_backdrop_toggled(move |on| {
+            settings.borrow_mut().focus_backdrop = on;
+            settings.borrow().save(&store);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_focus_backdrop(on);
+            }
+            // For the opacity's box, which only takes input while it's on.
+            if let Some(settings_window) = settings_window_weak.upgrade() {
+                settings_window.set_focus_backdrop(on);
+            }
+        });
+    }
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let window_weak = window.as_weak();
+        let settings_window_weak = settings_window.as_weak();
+        settings_window.on_focus_backdrop_opacity_changed(move |percent| {
+            let range = crate::settings::FOCUS_BACKDROP_OPACITY;
+            let percent = (percent.max(0) as u32).clamp(*range.start(), *range.end());
+            settings.borrow_mut().focus_backdrop_opacity = percent;
+            settings.borrow().save(&store);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_focus_backdrop_opacity(percent as f32 / 100.0);
+            }
+            // Typed past the ends: shown as kept.
+            if let Some(settings_window) = settings_window_weak.upgrade() {
+                settings_window.set_focus_backdrop_opacity(percent as i32);
+            }
         });
     }
 

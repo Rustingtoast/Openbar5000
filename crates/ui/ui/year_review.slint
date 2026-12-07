@@ -124,11 +124,20 @@ component Rank inherits Text {
 export component YearReviewOverlay inherits Rectangle {
     in property <YearReview> review;
     callback closed();
+    /// The summary card shared as a picture: `how` is "save" or "copy";
+    /// the rest is where the card is in the window, to take it from.
+    callback share(how: string, x: length, y: length, width: length, height: length);
+    /// How the last share went ("" before one), shown under the card.
+    in property <string> share-status;
 
     in-out property <int> slide: 0;
     out property <int> slides: 11;
+    /// Whether the summary card's buttons ask how to share it.
+    property <bool> sharing: false;
     // Another year chosen while one shows: from its start.
-    changed review => { root.slide = 0; }
+    changed review => { root.slide = 0; root.sharing = false; }
+    // Left mid-choice: the usual buttons on coming back.
+    changed slide => { root.sharing = false; }
 
     // Each slide's colours: background, ink, accent and its shapes'.
     property <[color]> bgs: [#0d0d12, #ff4fa3, #2d46ff, #f4f0e6, #ff5a1f, #121218, #c6ff3d, #7b2dff, #0b1a3a, #ffd23f, #0d0d12];
@@ -212,8 +221,12 @@ export component YearReviewOverlay inherits Rectangle {
         VerticalLayout {
             padding: 30px;
             padding-top: 60px;
-            padding-bottom: 44px;
-            alignment: center;
+            // The summary card's slide fills the card, out to its corners,
+            // for its buttons to sit in them.
+            padding-left: root.slide == 10 ? 16px : 30px;
+            padding-right: root.slide == 10 ? 16px : 30px;
+            padding-bottom: root.slide == 10 ? 14px : 44px;
+            alignment: root.slide == 10 ? LayoutAlignment.stretch : LayoutAlignment.center;
 
             // 0: the opening.
             if root.slide == 0: VerticalLayout {
@@ -571,11 +584,15 @@ export component YearReviewOverlay inherits Rectangle {
                 }
             }
 
-            // 10: the summary card.
+            // 10: the summary card, its buttons in the card's bottom corners.
             if root.slide == 10: VerticalLayout {
                 spacing: 14px;
+                // The card and its words, centred above the buttons.
+                Rectangle { vertical-stretch: 1; }
                 Reveal {
-                    Rectangle {
+                    summary := Rectangle {
+                        // The share picture's corners match (see
+                        // `app::share_card::CORNER_RADIUS`).
                         border-radius: 18px;
                         background: @linear-gradient(150deg, #ff4fa3 0%, #7b2dff 45%, #2d46ff 100%);
                         VerticalLayout {
@@ -653,12 +670,45 @@ export component YearReviewOverlay inherits Rectangle {
                     }
                 }
                 Reveal {
+                    delay: 600ms;
+                    Text {
+                        text: root.share-status;
+                        font-size: 12px;
+                        color: root.ink.transparentize(0.3);
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Reveal {
                     delay: 700ms;
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 10px;
+                    if !root.sharing: HorizontalLayout {
+                        spacing: 8px;
                         Button { text: "Watch again"; clicked => { root.slide = 0; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "Share\u{2026}"; clicked => { root.sharing = true; } }
                         Button { text: "Close"; primary: true; clicked => { root.closed(); } }
+                    }
+                    // How to share it: the card as a picture, either way.
+                    if root.sharing: HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Cancel"; clicked => { root.sharing = false; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: "Save image\u{2026}";
+                            clicked => {
+                                root.sharing = false;
+                                root.share("save", summary.absolute-position.x, summary.absolute-position.y, summary.width, summary.height);
+                            }
+                        }
+                        Button {
+                            text: "Copy to clipboard";
+                            primary: true;
+                            clicked => {
+                                root.sharing = false;
+                                root.share("copy", summary.absolute-position.x, summary.absolute-position.y, summary.width, summary.height);
+                            }
+                        }
                     }
                 }
             }

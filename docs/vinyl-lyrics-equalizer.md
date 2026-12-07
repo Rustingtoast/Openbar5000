@@ -10,6 +10,8 @@ title: Vinyl, lyrics and the equalizer
 
 The **Vinyl** panel (VNL) puts the playing album on a turntable, its cover as the label.
 
+The turntable button at the panel's top right switches to the **vintage look**: a whole hi-fi deck, with its speed display and controls. The focus view's **Vinyl** tab has the same button, in its top right corner, and the two always match.
+
 To give a record its own look, right-click it, or a song in the playlist, and choose **Customize Vinyl**. You can pick:
 
 - any colour, with a colour picker,

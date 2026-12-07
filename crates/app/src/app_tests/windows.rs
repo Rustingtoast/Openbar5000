@@ -178,6 +178,43 @@ fn the_other_windows_open() {
 }
 
 #[test]
+fn sharing_the_review_card_says_how_it_went() {
+    let app = App::new();
+    app.past_overlays();
+    app.window.invoke_review_year_chosen(2026);
+    assert_eq!(app.window.get_review_share_status().as_str(), "");
+    // The tests' windows draw nothing, so there's no picture to take: it
+    // says so, and the clipboard is never reached.
+    app.window.invoke_review_shared("copy".into(), 10.0, 10.0, 300.0, 400.0);
+    assert!(app.window.get_review_share_status().starts_with("Couldn't take the picture"));
+    assert_eq!(app.window.get_modal().as_str(), "year-review");
+    // The review shown again: from a clean slate.
+    app.window.invoke_review_year_chosen(2026);
+    assert_eq!(app.window.get_review_share_status().as_str(), "");
+}
+
+#[test]
+fn the_review_card_goes_in_the_title_bar_when_there_is_one() {
+    let app = App::new();
+    app.past_overlays();
+    app.window.invoke_panel_area_resized(1200.0, 700.0);
+    app.tick(20);
+    // The default layout has the title bar: the card goes there, and the
+    // playback buttons keep their strip to themselves.
+    assert!(app.panels().iter().any(|k| k == "now-playing"));
+    assert!(app.window.get_now_playing_shown());
+    // Taken out: the buttons' strip may hold it (when it has room).
+    let title = app.panels().iter().position(|k| k == "now-playing").unwrap();
+    app.window.invoke_layout_edit_toggled();
+    app.window.invoke_panel_remove_clicked(title as i32);
+    app.tick(20);
+    assert!(!app.window.get_now_playing_shown());
+    app.window.invoke_layout_reset_clicked();
+    app.tick(20);
+    assert!(app.window.get_now_playing_shown());
+}
+
+#[test]
 fn the_layout_is_edited_and_reset() {
     let app = App::new();
     app.past_overlays();

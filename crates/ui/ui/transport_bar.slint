@@ -271,12 +271,16 @@ export component PlaybackButtons inherits Rectangle {
     callback open-files-clicked();
     callback open-folder-clicked();
     /// The year in review's card, set apart from the buttons (it isn't
-    /// one of them): late December through January.
+    /// one of them): late December through January. Only when the layout
+    /// has no title bar to hold it (see `NowPlayingBar`), and only with room
+    /// for it beside all six buttons: it never pushes them out of the strip.
     in property <bool> review-card;
     callback review-card-clicked();
 
     height: 28px;
     background: Theme.bg-raised;
+    // The six buttons, the padding, and the card with its gap.
+    property <bool> card-fits: root.width >= 6 * 22px + 6px + 26px + 12px;
 
     // Six buttons in the default layout's 140px strip: 22px each, no gaps
     // (the icons keep their size).
@@ -284,7 +288,7 @@ export component PlaybackButtons inherits Rectangle {
         alignment: end;
         padding-right: 6px;
         spacing: 0px;
-        if root.review-card: Rectangle {
+        if root.review-card && root.card-fits: Rectangle {
             width: 26px;
             accessible-role: button;
             accessible-label: "Your year in review";
@@ -298,7 +302,7 @@ export component PlaybackButtons inherits Rectangle {
             }
             Tooltip { text: @markdown("Your year in review"); }
         }
-        if root.review-card: Rectangle { width: 12px; }
+        if root.review-card && root.card-fits: Rectangle { width: 12px; }
         IconButton {
             width: 22px;
             y: (parent.height - self.height) / 2;

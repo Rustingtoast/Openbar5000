@@ -86,6 +86,12 @@ pub struct Settings {
     pub lyrics: crate::lyrics_look::LyricsLook,
     /// The focus view's tab last chosen (see `crate::queue::FOCUS_TABS`).
     pub focus_tab: String,
+    /// The cover, blown up and faded, behind the focus view (Preferences >
+    /// Visualizations). Off by default.
+    pub focus_backdrop: bool,
+    /// How much of that cover shows, in percent: `FOCUS_BACKDROP_OPACITY`'s
+    /// range.
+    pub focus_backdrop_opacity: u32,
     /// The welcome has been shown (once, on the first start; someone who
     /// used the app before this version has had theirs).
     pub welcome_seen: bool,
@@ -151,6 +157,8 @@ impl Default for Settings {
             vinyl_vintage: false,
             lyrics: crate::lyrics_look::LyricsLook::default(),
             focus_tab: "album".to_string(),
+            focus_backdrop: false,
+            focus_backdrop_opacity: 22,
             welcome_seen: false,
             last_seen_version: String::new(),
             review_announced: 0,
@@ -272,6 +280,9 @@ pub const FPS_CHOICES: [u32; 4] = [120, 60, 30, 15];
 /// The vinyl's frame rates, in Preferences' order. 120 draws it at the
 /// display's own rate.
 pub const VINYL_FPS_CHOICES: [u32; 5] = [120, 60, 45, 30, 15];
+
+/// The focus view's cover behind it: how much may show, in percent.
+pub const FOCUS_BACKDROP_OPACITY: std::ops::RangeInclusive<u32> = 5..=100;
 
 pub fn normalize_vinyl_fps(fps: u32) -> u32 {
     if VINYL_FPS_CHOICES.contains(&fps) {
@@ -493,6 +504,12 @@ impl Settings {
         if let Some(v) = get("vinyl_vintage") {
             settings.vinyl_vintage = v == "true";
         }
+        if let Some(v) = get("focus_backdrop") {
+            settings.focus_backdrop = v == "true";
+        }
+        if let Some(v) = get("focus_backdrop_opacity").and_then(|v| v.parse::<u32>().ok()) {
+            settings.focus_backdrop_opacity = v.clamp(*FOCUS_BACKDROP_OPACITY.start(), *FOCUS_BACKDROP_OPACITY.end());
+        }
         match get("performance_preset").and_then(|id| PerformancePreset::from_id(&id)) {
             Some(preset) => {
                 settings.performance_preset = preset;
@@ -621,6 +638,8 @@ impl Settings {
             ("artist_wikipedia_language", self.artist_wikipedia_language.clone()),
             ("vinyl_vintage", self.vinyl_vintage.to_string()),
             ("focus_tab", self.focus_tab.clone()),
+            ("focus_backdrop", self.focus_backdrop.to_string()),
+            ("focus_backdrop_opacity", self.focus_backdrop_opacity.to_string()),
             ("welcome_seen", self.welcome_seen.to_string()),
             ("last_seen_version", self.last_seen_version.clone()),
             ("review_announced", self.review_announced.to_string()),
@@ -798,6 +817,27 @@ mod fps_tests {
         settings.vinyl_vintage = true;
         settings.save(&store);
         assert!(Settings::load(&store).vinyl_vintage);
+    }
+
+    #[test]
+    fn the_focus_views_cover_is_off_at_first_and_its_opacity_kept_in_range() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        assert!(!settings.focus_backdrop);
+        assert_eq!(settings.focus_backdrop_opacity, 22);
+        settings.focus_backdrop = true;
+        settings.focus_backdrop_opacity = 60;
+        settings.save(&store);
+        let loaded = Settings::load(&store);
+        assert!(loaded.focus_backdrop);
+        assert_eq!(loaded.focus_backdrop_opacity, 60);
+        // Edited by hand past either end: kept in range; nonsense: the
+        // default.
+        for (written, read) in [("0", 5), ("250", 100), ("-3", 22), ("half", 22)] {
+            store.set_settings(&[("focus_backdrop_opacity", written.to_string())]);
+            assert_eq!(Settings::load(&store).focus_backdrop_opacity, read, "{written}");
+            settings.save(&store);
+        }
     }
 
     #[test]

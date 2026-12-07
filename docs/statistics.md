@@ -25,6 +25,8 @@ Every December, Openbar5000 sums up your year in music, story-style: your minute
 
 In the review, click (or press →, Space or Enter) for the next slide, and click the left third (or press ←) to go back. Esc closes it.
 
+To share your year, click **Share…** on the summary card, then **Save image…** to save the card as a PNG (the save dialog opens in your Downloads folder), or **Copy to clipboard** to paste it straight into a chat or a post. The picture is the card alone, as sharp as your screen shows it.
+
 Genres come from your songs' tags. If none are tagged, add them in **Properties** and next year's review shows your sound.
 
 ## Next

@@ -106,6 +106,10 @@ export component FocusView inherits Rectangle {
     in property <string> album;
     in property <image> art;
     in property <bool> has-art;
+    /// The cover, blown up behind it all (a setting, off by default), and
+    /// its opacity, 0 to 1.
+    in property <bool> backdrop: false;
+    in property <float> backdrop-opacity: 0.22;
     in property <bool> is-playing;
     in property <float> position-seconds;
     in property <float> duration-seconds;
@@ -178,13 +182,14 @@ export component FocusView inherits Rectangle {
     animate reveal { duration: 240ms; easing: ease-out; }
     opacity: root.reveal;
 
-    // The cover, blown up and faded: a wash of its colors behind it all.
-    if root.has-art: Image {
+    // The cover, blown up and faded: a wash of its colors behind it all,
+    // when chosen in Preferences.
+    if root.has-art && root.backdrop: Image {
         width: parent.width;
         height: parent.height;
         source: root.art;
         image-fit: cover;
-        opacity: 0.22;
+        opacity: root.backdrop-opacity;
     }
     Rectangle {
         background: @linear-gradient(180deg, Theme.bg-base.transparentize(0.55) 0%, Theme.bg-base.transparentize(0.1) 70%, Theme.bg-base 100%);

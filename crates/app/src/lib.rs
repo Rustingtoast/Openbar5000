@@ -35,6 +35,7 @@ mod release_notes;
 mod review_screenshots;
 mod resources;
 mod settings;
+mod share_card;
 mod spectrum_bars;
 mod stats;
 mod skins;

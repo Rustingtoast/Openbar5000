@@ -584,6 +584,9 @@ export component VinylView inherits Rectangle {
     /// and says why it does nothing.
     in property <bool> corner-button-enabled: true;
     callback corner-button-clicked();
+    /// The vintage look's button, beside the corner button -- or by itself
+    /// in the corner when there's none (the focus view).
+    in property <bool> vintage-button: root.corner-button != "";
     callback tonearm-clicked();
     /// On a 1980s deck, like the Vintage Equalizer: its faceplate, print
     /// and display (in the display colour picked for the equalizer), with
@@ -1242,8 +1245,8 @@ export component VinylView inherits Rectangle {
         accessible-action-default => { root.tonearm-clicked(); }
     }
 
-    if root.corner-button != "": CornerButton {
-        x: parent.width - 2 * self.width - 6px;
+    if root.vintage-button: CornerButton {
+        x: root.corner-button != "" ? parent.width - 2 * self.width - 6px : parent.width - self.width - 4px;
         y: 4px;
         icon: @image-url("assets/icons/vintage.svg");
         label: "Vintage look";
