@@ -319,6 +319,8 @@ export component FocusView inherits Rectangle {
                             minimum: 0;
                             maximum: root.duration-seconds > 0 ? root.duration-seconds : 1;
                             value: root.position-seconds;
+                            live: false;
+                            label: "Seek";
                             changed(v) => { root.seek-requested(v); }
                         }
                         Text {

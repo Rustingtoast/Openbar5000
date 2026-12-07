@@ -9,6 +9,13 @@ export component ThinSlider inherits Rectangle {
     in property <float> value;
     in property <float> minimum: 0;
     in property <float> maximum: 1;
+    /// `changed` as it's dragged (the volume), or once, where it's let go
+    /// (a seek bar: seeking as it's dragged, its end would end the song,
+    /// and the next one under the pointer at once, and so on through the
+    /// playlist).
+    in property <bool> live: true;
+    /// What it sets, for screen readers ("Seek", "Volume").
+    in property <string> label;
     callback changed(float);
 
     property <bool> dragging: false;
@@ -17,9 +24,19 @@ export component ThinSlider inherits Rectangle {
     property <float> shown: root.dragging ? root.drag-value : root.value;
     property <float> fraction: Math.clamp((root.shown - root.minimum) / root.span, 0, 1);
     property <bool> active: touch.has-hover || root.dragging;
+    // Another range (another song started) mid-drag: the place dragged to
+    // meant the last one, so the drag ends there, with nothing changed.
+    changed maximum => {
+        root.dragging = false;
+    }
 
     min-width: 40px;
     height: 16px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.shown;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
 
     Rectangle {
         y: (parent.height - self.height) / 2;
@@ -52,15 +69,24 @@ export component ThinSlider inherits Rectangle {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                 root.dragging = true;
                 root.drag-value = self.value-at(self.mouse-x);
-                root.changed(root.drag-value);
+                if root.live {
+                    root.changed(root.drag-value);
+                }
             } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                if root.dragging && !root.live {
+                    root.changed(root.drag-value);
+                }
+                root.dragging = false;
+            } else if event.kind == PointerEventKind.cancel {
                 root.dragging = false;
             }
         }
         moved => {
             if root.dragging {
                 root.drag-value = self.value-at(self.mouse-x);
-                root.changed(root.drag-value);
+                if root.live {
+                    root.changed(root.drag-value);
+                }
             }
         }
     }
@@ -200,6 +226,8 @@ export component TransportBar inherits Rectangle {
             minimum: 0;
             maximum: root.duration-seconds > 0 ? root.duration-seconds : 1;
             value: root.position-seconds;
+            live: false;
+            label: "Seek";
             changed(v) => { root.seek-requested(v); }
         }
         Text {
@@ -247,6 +275,7 @@ export component TransportBar inherits Rectangle {
             minimum: 0;
             maximum: 1;
             value: root.volume;
+            label: "Volume";
             changed(v) => { root.volume-changed(v); }
         }
         VolumeIcon {
@@ -406,6 +435,8 @@ export component SeekBar inherits Rectangle {
             minimum: 0;
             maximum: root.duration-seconds > 0 ? root.duration-seconds : 1;
             value: root.position-seconds;
+            live: false;
+            label: "Seek";
             changed(v) => { root.seek-requested(v); }
         }
         Text {
@@ -453,6 +484,7 @@ export component SeekBar inherits Rectangle {
             minimum: 0;
             maximum: 1;
             value: root.volume;
+            label: "Volume";
             changed(v) => { root.volume-changed(v); }
         }
         VolumeIcon {
@@ -483,6 +515,8 @@ export component SeekSlider inherits Rectangle {
         minimum: 0;
         maximum: root.duration-seconds > 0 ? root.duration-seconds : 1;
         value: root.position-seconds;
+        live: false;
+            label: "Seek";
         changed(v) => { root.seek-requested(v); }
     }
 }
@@ -565,6 +599,7 @@ export component PlaybackOptions inherits Rectangle {
             minimum: 0;
             maximum: 1;
             value: root.volume;
+            label: "Volume";
             changed(v) => { root.volume-changed(v); }
         }
         VolumeIcon {
