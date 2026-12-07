@@ -1,7 +1,7 @@
 //! A song's waveform: its loudness over its whole length, for the
 //! waveform seekbar.
 
-use crate::decoders::SymphoniaDecoder;
+use crate::cue::TrackDecoder;
 use plugin_api::{DecodeError, Decoder};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,7 +86,7 @@ fn peaks_on(
     cancel: &AtomicBool,
     workers: usize,
 ) -> Result<Option<Vec<WaveformChannel>>, DecodeError> {
-    let info = SymphoniaDecoder::new().open(path)?;
+    let info = TrackDecoder::new().open(path)?;
     let known_duration = info.duration_ms != u64::MAX && info.duration_ms > 0;
     if bucket_count == 0
         || workers < 2
@@ -149,7 +149,7 @@ fn peaks_for_slice(
     bucket_count: usize,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<WaveformChannel>>, DecodeError> {
-    let mut decoder = SymphoniaDecoder::new();
+    let mut decoder = TrackDecoder::new();
     let channels = decoder.open(path)?.channels.max(1) as usize;
     if start > 0 {
         decoder.seek(Duration::from_secs_f64(start as f64 / sample_rate as f64))?;
@@ -210,7 +210,7 @@ fn compute_peaks_sequential(
     bucket_count: usize,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<WaveformChannel>>, DecodeError> {
-    let mut decoder = SymphoniaDecoder::new();
+    let mut decoder = TrackDecoder::new();
     let info = decoder.open(path)?;
     let channels = info.channels.max(1) as usize;
 
@@ -288,7 +288,7 @@ mod tests {
         // sequential path pools 2048-frame chunks first, so a chunk that
         // straddles a bucket boundary lands wholly in one bucket -- it's
         // only approximately equal.)
-        let info = SymphoniaDecoder::new().open(&path).unwrap();
+        let info = TrackDecoder::new().open(&path).unwrap();
         let total = info.duration_ms * info.sample_rate as u64 / 1000;
         let exact = peaks_for_slice(&path, info.sample_rate, 0, None, total, 400, &AtomicBool::new(false))
             .unwrap()
@@ -319,7 +319,7 @@ mod tests {
     /// own: the reference it has to match exactly, a bucket's frames at a
     /// time.
     fn peaks_frame_by_frame(path: &Path, start: u64, end: Option<u64>, total_frames: u64, bucket_count: usize) -> Vec<WaveformChannel> {
-        let mut decoder = SymphoniaDecoder::new();
+        let mut decoder = TrackDecoder::new();
         let info = decoder.open(path).unwrap();
         let channels = info.channels.max(1) as usize;
         if start > 0 {
@@ -350,7 +350,7 @@ mod tests {
     fn peaks_match_bucketing_frame_by_frame() {
         let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/test_tone.wav");
-        let info = SymphoniaDecoder::new().open(&fixture).unwrap();
+        let info = TrackDecoder::new().open(&fixture).unwrap();
         let total = info.duration_ms * info.sample_rate as u64 / 1000;
         let never = AtomicBool::new(false);
         // Buckets that don't divide the frames evenly; more buckets than
@@ -391,7 +391,7 @@ mod tests {
             if channel == 0 { wave } else { -wave * 0.5 }
         });
         let path = crate::test_files::temp_file("waveform-long.wav", &bytes);
-        let info = SymphoniaDecoder::new().open(&path).unwrap();
+        let info = TrackDecoder::new().open(&path).unwrap();
         assert!(Duration::from_millis(info.duration_ms) >= MIN_PARALLEL_DURATION);
         let total = info.duration_ms * info.sample_rate as u64 / 1000;
         let never = AtomicBool::new(false);

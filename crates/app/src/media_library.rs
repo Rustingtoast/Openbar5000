@@ -36,6 +36,11 @@ pub struct LibraryTrack {
 /// `(modified, size)`: what a rescan compares to decide whether a file
 /// changed.
 fn file_stamp(path: &Path) -> Option<(i64, u64)> {
+    // A CUE sheet's song: changed when its sheet or audio file is.
+    if engine::cue_track(path).is_some() {
+        let stamp = engine::FileStamp::of(path)?;
+        return Some((stamp.modified.div_euclid(1_000_000), stamp.size));
+    }
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
         .modified()
@@ -206,7 +211,8 @@ fn album_label(tags: &LibraryTags) -> String {
 /// The folder a track is in, relative to (and named after) the music
 /// folder it's under.
 fn folder_label(path: &Path, roots: &[PathBuf]) -> String {
-    let parent = path.parent().unwrap_or(path);
+    let file = engine::track_file(path);
+    let parent = file.parent().unwrap_or(&file);
     roots
         .iter()
         .filter(|root| parent.starts_with(root))

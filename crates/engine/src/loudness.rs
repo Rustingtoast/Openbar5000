@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::decoders::SymphoniaDecoder;
+use crate::cue::TrackDecoder;
 use crate::Decoder;
 
 /// What songs are evened out by.
@@ -103,8 +103,16 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
-    /// `path`'s, now; `None` if it can't be read.
+    /// `path`'s, now; `None` if it can't be read. A CUE song's is its audio
+    /// file's, changed when either that or its sheet last did (the sheet
+    /// says where in the file the song is).
     pub fn of(path: &Path) -> Option<Self> {
+        if let Some((sheet, _)) = crate::cue::cue_track(path) {
+            let (_, track) = crate::cue::find_cue_track(path)?;
+            let audio = Self::of(&track.file)?;
+            let sheet = Self::of(&sheet)?;
+            return Some(Self { size: audio.size, modified: audio.modified.max(sheet.modified) });
+        }
         let metadata = std::fs::metadata(path).ok()?;
         let modified = metadata.modified().ok()?;
         let nanos = match modified.duration_since(std::time::UNIX_EPOCH) {
@@ -226,7 +234,7 @@ impl LoudnessStage {
 /// Measures `path`'s loudness: its whole length, decoded. `None` if it
 /// can't be decoded, is silent, or `cancel` is set while it's at it.
 pub fn measure(path: &Path, cancel: &AtomicBool) -> Option<MeasuredLoudness> {
-    let mut decoder = SymphoniaDecoder::new();
+    let mut decoder = TrackDecoder::new();
     let info = decoder.open(path).ok()?;
     let mut meter = LoudnessMeter::new(info.sample_rate, info.channels);
     let mut buffer = vec![0.0f32; 4096 * info.channels.max(1) as usize];

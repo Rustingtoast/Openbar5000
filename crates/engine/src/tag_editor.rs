@@ -229,6 +229,32 @@ impl FileDetails {
 
 /// Every field's current value ("" when unset).
 pub fn read_tag_fields(path: &Path) -> Result<Vec<(TagField, String)>, String> {
+    // A CUE song: its tags as the sheet gives them (shown, not edited).
+    if crate::cue::cue_track(path).is_some() {
+        let (sheet, _) = crate::cue::find_cue_track(path).ok_or("the CUE sheet or its song isn't there")?;
+        let m = crate::load_metadata(path);
+        let total = sheet.tracks.len().to_string();
+        return Ok(TagField::ALL
+            .iter()
+            .map(|&field| {
+                let value = match field {
+                    TagField::Artist => m.artist.clone(),
+                    TagField::Title => m.title.clone(),
+                    TagField::Album => m.album.clone(),
+                    TagField::Date => m.date.clone(),
+                    TagField::Genre => m.genre.clone(),
+                    TagField::Composer => m.composer.clone(),
+                    TagField::AlbumArtist => m.album_artist.clone(),
+                    TagField::TrackNumber => m.track_number.map(|n| n.to_string()).unwrap_or_default(),
+                    TagField::TrackTotal => total.clone(),
+                    TagField::Performer | TagField::DiscNumber | TagField::DiscTotal | TagField::Comment | TagField::Year => {
+                        String::new()
+                    }
+                };
+                (field, value)
+            })
+            .collect());
+    }
     let tagged = lofty::read_from_path(path).map_err(|e| format!("couldn't read the tags: {e}"))?;
     let tag = best_tag(&tagged);
     Ok(TagField::ALL
@@ -245,6 +271,10 @@ pub fn read_tag_fields(path: &Path) -> Result<Vec<(TagField, String)>, String> {
 
 /// The embedded pictures, one per kind (the first of each).
 pub fn read_pictures(path: &Path) -> Vec<PictureInfo> {
+    // A CUE song: its audio file's.
+    if let Some((_, track)) = crate::cue::find_cue_track(path) {
+        return read_pictures(&track.file);
+    }
     let Ok(tagged) = lofty::read_from_path(path) else {
         return Vec::new();
     };
@@ -276,6 +306,15 @@ pub fn read_pictures(path: &Path) -> Vec<PictureInfo> {
 
 /// The file's technical details; what can't be read is left unknown.
 pub fn read_details(path: &Path) -> FileDetails {
+    // A CUE song: its audio file's, with its own length.
+    if let Some((_, track)) = crate::cue::find_cue_track(path) {
+        let mut details = read_details(&track.file);
+        details.duration = match track.end {
+            Some(end) => end.saturating_sub(track.start),
+            None => details.duration.saturating_sub(track.start),
+        };
+        return details;
+    }
     let metadata = std::fs::metadata(path).ok();
     let mut details = FileDetails {
         size: metadata.as_ref().map_or(0, |m| m.len()),
@@ -354,6 +393,9 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
 
     if edit.is_empty() {
         return Ok(());
+    }
+    if crate::cue::cue_track(path).is_some() {
+        return Err(crate::cue::CUE_TAGS_NOTE.into());
     }
     let kind = file_type(path).ok_or("not a recognised audio file")?;
     if !matches!(kind, FileType::Flac | FileType::Mpeg | FileType::Wav | FileType::Aiff | FileType::Mp4) {

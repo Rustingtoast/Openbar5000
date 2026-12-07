@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use ui::MainWindow;
 
+mod cue_sheets;
 mod editing;
 mod flows;
 mod plugins_and_more;

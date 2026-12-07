@@ -234,7 +234,7 @@ fn contents(now: &NowPlaying) -> String {
                 tracknumber: m.track_number.unwrap_or(0),
                 length: m.duration.as_secs_f64().round() as u64,
                 elapsed: now.elapsed.as_secs(),
-                path: track.path.parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+                path: engine::track_file(&track.path).parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
             }
         }
         None => Fields::default(),

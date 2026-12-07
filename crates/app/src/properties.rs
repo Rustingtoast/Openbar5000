@@ -304,19 +304,22 @@ impl PropertiesEditor {
 
         let weak = Rc::downgrade(&editor);
         window.on_field_edited(move |index, text| {
-            if let Some(editor) = weak.upgrade() {
+            // Shown read-only (a CUE sheet's songs): nothing to change.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
                 editor.field_edited(index, &text);
             }
         });
         let weak = Rc::downgrade(&editor);
         window.on_artwork_add(move |index| {
-            if let Some(editor) = weak.upgrade() {
+            // Shown read-only (a CUE sheet's songs): nothing to change.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
                 editor.add_picture(index);
             }
         });
         let weak = Rc::downgrade(&editor);
         window.on_artwork_remove(move |index| {
-            if let Some(editor) = weak.upgrade() {
+            // Shown read-only (a CUE sheet's songs): nothing to change.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
                 editor.remove_picture(index);
             }
         });
@@ -436,6 +439,9 @@ impl PropertiesEditor {
 
         self.show_details(&first, paths.len());
         self.show_pictures(&first);
+        // Songs of a CUE sheet: their tags are the sheet's, not the file's.
+        let locked = paths.iter().any(|path| engine::cue_track(path).is_some());
+        self.window.set_tags_locked(if locked { engine::CUE_TAGS_NOTE } else { "" }.into());
         let status = if per_file.len() < paths.len() {
             "Some files' tags couldn't be read.".to_string()
         } else if paths.len() > 1 {
@@ -453,11 +459,20 @@ impl PropertiesEditor {
         let details = engine::read_details(path);
         let row = |label: &str, value: String| DetailRow { label: label.into(), value: value.into(), is_section: false };
         let section = |label: &str| DetailRow { label: label.into(), value: SharedString::new(), is_section: true };
+        // A CUE sheet's song: the audio file it's in, and the sheet.
+        let cue = engine::find_cue_track(path);
+        let file = cue.as_ref().map_or_else(|| path.to_path_buf(), |(_, track)| track.file.clone());
         let mut rows = vec![
             section(if count > 1 { "Location (first track)" } else { "Location" }),
-            row("File name", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-            row("Folder name", path.parent().map(|p| p.display().to_string()).unwrap_or_default()),
-            row("File path", path.display().to_string()),
+            row("File name", file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            row("Folder name", file.parent().map(|p| p.display().to_string()).unwrap_or_default()),
+            row("File path", file.display().to_string()),
+        ];
+        if let Some((_, track)) = &cue {
+            rows.push(row("CUE sheet", engine::track_file(path).display().to_string()));
+            rows.push(row("Track", track.number.to_string()));
+        }
+        rows.extend([
             row("File size", format_size(details.size)),
             row(
                 "Last modified",
@@ -475,7 +490,7 @@ impl PropertiesEditor {
                     None => format_precise(details.duration),
                 },
             ),
-        ];
+        ]);
         let optional = |value: Option<String>| value.unwrap_or_else(|| "\u{2014}".into());
         rows.push(row("Sample rate", optional(details.sample_rate.map(|r| format!("{r} Hz")))));
         rows.push(row("Channels", optional(details.channels.map(|c| c.to_string()))));

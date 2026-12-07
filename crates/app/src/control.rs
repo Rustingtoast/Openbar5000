@@ -225,7 +225,7 @@ fn expand_paths(request: &Value) -> Result<Vec<std::path::PathBuf>, String> {
         .filter_map(Value::as_str)
         .map(std::path::PathBuf::from)
         .collect();
-    let missing: Vec<String> = paths.iter().filter(|p| !p.exists()).map(|p| p.display().to_string()).collect();
+    let missing: Vec<String> = paths.iter().filter(|p| !engine::track_exists(p)).map(|p| p.display().to_string()).collect();
     if !missing.is_empty() {
         return Err(format!("not there: {}", missing.join(", ")));
     }

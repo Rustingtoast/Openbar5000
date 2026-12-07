@@ -1882,7 +1882,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let playlists = playlists.clone();
         window.on_open_files_clicked(move || {
             let Some(paths) = rfd::FileDialog::new()
-                .add_filter("Audio", engine::AUDIO_EXTENSIONS)
+                .add_filter("Audio", engine::OPENABLE_EXTENSIONS)
                 .pick_files()
             else {
                 return;
@@ -1978,7 +1978,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let playlist_view_state = playlist_view_state.clone();
         window.on_row_open_folder_clicked(move |index| {
             if let Some(track) = playlist_view_state.borrow().tracks.get(index as usize) {
-                platform::reveal_in_file_manager(&track.path);
+                // A CUE sheet's song: the sheet.
+                platform::reveal_in_file_manager(&engine::track_file(&track.path));
             }
         });
     }
@@ -3231,7 +3232,9 @@ impl TrackPanels {
         // the cover art, which can be large); `poll` shows them.
         *self.lyrics_text.borrow_mut() = None;
         self.set_lyrics(window, None, "");
-        window.set_lyrics_editable(true);
+        // Not a CUE sheet's song: its lyrics would go in the album's one
+        // file (see `engine::write_lyrics`).
+        window.set_lyrics_editable(engine::cue_track(&track.path).is_none());
         let path = track.path.clone();
         let results = self.lyrics_results.0.clone();
         // Without a thread to read them on, the panel just shows none.

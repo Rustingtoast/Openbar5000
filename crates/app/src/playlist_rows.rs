@@ -130,7 +130,9 @@ fn album_words(album: &str) -> String {
 /// The folder a file without an album tag is grouped by -- one level up
 /// from a disc sub-folder ("CD1", "Disc 2").
 fn album_folder(path: &Path) -> String {
-    let Some(dir) = path.parent() else {
+    // A CUE sheet's songs: the sheet's folder.
+    let file = engine::track_file(path);
+    let Some(dir) = file.parent() else {
         return String::new();
     };
     let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();

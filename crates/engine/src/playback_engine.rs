@@ -2,7 +2,7 @@
 //! queue and playback mode, and keeps the output fed while playing.
 
 use crate::clock::PlaybackClock;
-use crate::decoders::SymphoniaDecoder;
+use crate::cue::TrackDecoder;
 use crate::events::PlaybackState;
 use crate::library::scan_audio_files;
 use crate::metadata::load_metadata_parallel;
@@ -804,6 +804,8 @@ fn play_library(
 
 /// The playlist becomes `paths` (their tags read), with nothing queued.
 fn replace_tracks(state: &mut EngineState, paths: Vec<std::path::PathBuf>, event_tx: &Sender<EngineEvent>) {
+    // A CUE sheet opened: its songs.
+    let paths = crate::cue::expand_cue_sheets(paths);
     let metadata = load_metadata_with_progress(&paths, event_tx);
     let tracks: Vec<Track> = paths
         .into_iter()
@@ -900,6 +902,7 @@ fn switch_playlist(
     paths: Vec<std::path::PathBuf>,
     event_tx: &Sender<EngineEvent>,
 ) {
+    let paths = crate::cue::expand_cue_sheets(paths);
     let playing = state
         .playlist
         .current()
@@ -930,6 +933,7 @@ fn append_to_playlist(
     paths: Vec<std::path::PathBuf>,
     event_tx: &Sender<EngineEvent>,
 ) {
+    let paths = crate::cue::expand_cue_sheets(paths);
     if paths.is_empty() {
         return;
     }
@@ -1009,14 +1013,14 @@ fn load_track_crossfading(
     if state.without_output {
         switch_output(state, event_tx, Failure::Quiet);
     }
-    let mut opened = state.pipeline.open_track_crossfading(Box::new(SymphoniaDecoder::new()), &track.path, fade);
+    let mut opened = state.pipeline.open_track_crossfading(Box::new(TrackDecoder::new()), &track.path, fade);
     if let Err(PipelineError::Output(e @ (OutputError::StreamError(_) | OutputError::DeviceUnavailable(_)))) = &opened {
         // The chosen device wouldn't play: on the system default instead,
         // and the track tried again there. (Not for a format it won't
         // take: that's this track's, and the device plays others.)
         if pass_over_chosen_output(state, state.output_device.clone().as_deref(), e) {
             switch_output(state, event_tx, Failure::Said);
-            opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
+            opened = state.pipeline.open_track(Box::new(TrackDecoder::new()), &track.path);
         }
     }
     let info = opened.map_err(|e| {

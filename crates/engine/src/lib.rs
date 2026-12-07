@@ -23,6 +23,7 @@ mod background;
 mod clock;
 mod commands;
 mod crossfade;
+mod cue;
 mod events;
 mod library;
 mod loudness;
@@ -40,11 +41,15 @@ mod waveform;
 pub use background::lower_thread_priority;
 pub use clock::PlaybackClock;
 pub use crossfade::{CrossfadeSettings, MAX_CROSSFADE_SECONDS};
+pub use cue::{
+    cue_track, cue_track_path, expand_cue_sheets, find_cue_track, is_cue_sheet, read_cue_sheet, track_exists, track_file, CueSheet,
+    CueTrack, TrackDecoder, CUE_TAGS_NOTE,
+};
 pub use commands::{EngineCommand, PlaybackMode, PluginEffects, TEMP_PLAYLIST_ID};
 pub use dsp::{EqualizerSettings, EQ_BANDS_HZ, EQ_BAND_COUNT, EQ_MAX_DB};
 pub use output::{default_output_device, output_devices, OutputDeviceInfo};
 pub use events::{EngineEvent, PlaybackState, UPCOMING_LIMIT};
-pub use library::{scan_audio_files, AUDIO_EXTENSIONS};
+pub use library::{scan_audio_files, AUDIO_EXTENSIONS, OPENABLE_EXTENSIONS};
 pub use loudness::{
     gain_factor, measure as measure_loudness, read_replaygain, FileStamp, KnownLoudness, LoudnessMode, MeasuredLoudness,
     ReplayGainTags, REFERENCE_LUFS,
@@ -69,5 +74,6 @@ pub use plugin_api::{AudioInfo, DecodeError, Decoder, Dsp, OutputError, OutputSi
 /// view, which needs this for an arbitrary playlist entry, not just the
 /// currently loaded track.
 pub fn probe_audio_info(path: &std::path::Path) -> Result<AudioInfo, DecodeError> {
-    decoders::SymphoniaDecoder::new().open(path)
+    // (A CUE song: its own length, in its sheet's audio file.)
+    cue::TrackDecoder::new().open(path)
 }

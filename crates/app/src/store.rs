@@ -719,7 +719,9 @@ impl Store {
         if keep_missing {
             paths
         } else {
-            paths.into_iter().filter(|p| p.exists()).collect()
+            // (A CUE sheet's song: the sheet, the song in it, and its
+            // audio file.)
+            paths.into_iter().filter(|p| engine::track_exists(p)).collect()
         }
     }
 

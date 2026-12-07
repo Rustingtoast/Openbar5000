@@ -73,6 +73,10 @@ fn shared_cover_thumbnail(bytes: &[u8]) -> Option<Arc<CoverThumbnail>> {
 /// the playlist thumbnails kept in `TrackMetadata`. Decodes the file's
 /// art, so call it off the UI thread. `None` if there's no usable art.
 pub fn load_cover_art(path: &Path, max_size: u32) -> Option<CoverThumbnail> {
+    // A CUE song: its audio file's cover.
+    if let Some((_, track)) = crate::cue::find_cue_track(path) {
+        return load_cover_art(&track.file, max_size);
+    }
     let tagged_file = lofty::read_from_path(path).ok()?;
     scaled_cover(first_picture(&tagged_file)?, max_size)
 }
@@ -133,6 +137,10 @@ fn vorbis_lyrics(tag: &lofty::ogg::tag::VorbisComments) -> Option<String> {
 /// fields it has no name for, such as the `UNSYNCED LYRICS` Vorbis comment
 /// foobar2000 and Qobuz write.
 pub fn read_lyrics(path: &Path) -> Option<String> {
+    // A CUE song: lyrics in its audio file would be the whole album's.
+    if crate::cue::cue_track(path).is_some() {
+        return None;
+    }
     use lofty::config::ParseOptions;
     use lofty::file::{AudioFile, FileType};
 
@@ -228,6 +236,9 @@ fn set_vorbis_lyrics(tag: &mut lofty::ogg::tag::VorbisComments, lyrics: &str) {
 /// playing keeps reading its old, unchanged data rather than a file being
 /// rewritten underneath it.
 pub fn write_lyrics(path: &Path, lyrics: &str) -> Result<(), String> {
+    if crate::cue::cue_track(path).is_some() {
+        return Err("Lyrics can't be saved into a song of a CUE sheet: its songs share one audio file.".into());
+    }
     use lofty::config::{ParseOptions, WriteOptions};
     use lofty::file::{AudioFile, FileType};
     use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
@@ -447,6 +458,20 @@ pub struct LibraryTags {
 /// Reads [`LibraryTags`]; like `load_metadata`, an unreadable file still
 /// gets an entry, titled after its file name.
 pub fn read_library_tags(path: &Path) -> LibraryTags {
+    if crate::cue::cue_track(path).is_some() {
+        let metadata = load_metadata(path);
+        return LibraryTags {
+            title: metadata.title,
+            artist: metadata.artist,
+            album_artist: metadata.album_artist,
+            album: metadata.album,
+            track_number: metadata.track_number,
+            disc_number: metadata.disc_number,
+            date: metadata.date,
+            genre: metadata.genre,
+            duration: metadata.duration,
+        };
+    }
     let fallback_title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -493,6 +518,12 @@ pub fn read_library_tags(path: &Path) -> LibraryTags {
 /// lofty can't parse still gets a `TrackMetadata` falling back to its file
 /// name, rather than failing the whole playlist load.
 pub fn load_metadata(path: &Path) -> TrackMetadata {
+    if let Some((_, number)) = crate::cue::cue_track(path) {
+        return cue_metadata(path).unwrap_or_else(|| TrackMetadata {
+            title: format!("Track {number}"),
+            ..Default::default()
+        });
+    }
     let fallback_title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -572,6 +603,42 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         bit_depth,
         replaygain: crate::loudness::replaygain_of(&tagged_file),
     }
+}
+
+/// A CUE song's metadata: its tags from the sheet -- the audio file's own
+/// where the sheet says nothing -- and its length its own; the format and
+/// cover the audio file's. `None` if the sheet or the song isn't there.
+fn cue_metadata(path: &Path) -> Option<TrackMetadata> {
+    use crate::cue::first_given;
+    let (sheet, track) = crate::cue::find_cue_track(path)?;
+    let file = load_metadata(&track.file);
+    let title = first_given([track.title.as_str()]);
+    // The file's own ReplayGain track gain is the whole album's loudness.
+    let replaygain = crate::ReplayGainTags {
+        track_gain: track.track_gain,
+        track_peak: track.track_peak,
+        album_gain: sheet.album_gain.or(file.replaygain.album_gain).or(file.replaygain.track_gain),
+        album_peak: sheet.album_peak.or(file.replaygain.album_peak).or(file.replaygain.track_peak),
+    };
+    let duration = match track.end {
+        Some(end) => end.saturating_sub(track.start),
+        None => file.duration.saturating_sub(track.start),
+    };
+    Some(TrackMetadata {
+        title: if title.is_empty() { format!("Track {}", track.number) } else { title },
+        artist: first_given([track.performer.as_str(), &sheet.performer, &file.artist]),
+        album_artist: first_given([sheet.performer.as_str(), &file.album_artist]),
+        album: first_given([sheet.title.as_str(), &file.album]),
+        track_number: Some(track.number),
+        disc_number: file.disc_number,
+        date: first_given([sheet.date.as_str(), &file.date]),
+        genre: first_given([sheet.genre.as_str(), &file.genre]),
+        composer: first_given([track.songwriter.as_str(), &sheet.songwriter, &file.composer]),
+        bpm: None,
+        duration,
+        replaygain,
+        ..file
+    })
 }
 
 #[cfg(test)]
