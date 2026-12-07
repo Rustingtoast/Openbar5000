@@ -13,7 +13,7 @@ use crate::shuffle::{random_track, ShuffleOrder};
 use crate::{EngineCommand, EngineEvent, PlaybackMode};
 use crossbeam_channel::{Receiver, Sender};
 use plugin_api::{DecodeError, OutputError, OutputSink};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -166,6 +166,23 @@ struct EngineState {
     /// then Stopped -- so the end isn't cut short in the UI, nor the clock
     /// stopped before the music is.
     draining: Option<Instant>,
+    /// How songs are evened out in loudness.
+    loudness_mode: crate::LoudnessMode,
+    /// Songs' measured loudness, by file (see `KnownLoudness`).
+    loudness_known: HashMap<std::path::PathBuf, crate::KnownLoudness>,
+    /// The song being measured (one at a time, see `measure_ahead`).
+    loudness_measuring: Option<std::path::PathBuf>,
+    /// Songs that couldn't be measured (they don't decode), not tried
+    /// again.
+    loudness_unmeasurable: HashSet<std::path::PathBuf>,
+    /// Where the measuring thread sends what it measured.
+    measured_tx: Sender<Measured>,
+}
+
+/// A song measured on the measuring thread: what it measured, if it could.
+struct Measured {
+    path: std::path::PathBuf,
+    known: Option<crate::KnownLoudness>,
 }
 
 struct Unstartable {
@@ -202,6 +219,7 @@ fn run(
         }
     };
 
+    let (measured_tx, measured_rx) = crossbeam_channel::unbounded();
     let mut state = EngineState {
         playlist: Playlist::new(),
         pipeline: Pipeline::new(sink),
@@ -224,6 +242,11 @@ fn run(
         unstartable: None,
         underruns_seen: 0,
         draining: None,
+        loudness_mode: crate::LoudnessMode::default(),
+        loudness_known: HashMap::new(),
+        loudness_measuring: None,
+        loudness_unmeasurable: HashSet::new(),
+        measured_tx,
     };
     let output_checks = OutputChecks::new();
 
@@ -248,7 +271,7 @@ fn run(
             PlaybackState::Paused | PlaybackState::Stopped => None,
         };
 
-        let wake = wait(&command_rx, output_checks.due(), timeout);
+        let wake = wait(&command_rx, &measured_rx, output_checks.due(), timeout);
         if matches!(wake, Wake::Closed) {
             break;
         }
@@ -283,6 +306,7 @@ fn run(
                         }
                     }
                 }
+                Wake::Measured(measured) => took_measurement(&mut state, measured, &event_tx),
                 Wake::Timeout | Wake::Closed => {}
             }
 
@@ -332,6 +356,8 @@ fn recover_from_panic(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// What woke the playback thread.
 enum Wake {
     Command(EngineCommand),
+    /// A song measured for evening out loudness.
+    Measured(Measured),
     /// Time to check which output device to play on.
     OutputCheck,
     /// Only time passing: the output to top up, or a spectrum frame due.
@@ -340,18 +366,26 @@ enum Wake {
     Closed,
 }
 
-/// Sleeps until a command comes, an output check is due, or `timeout`
-/// (if any) has passed.
-fn wait(command_rx: &Receiver<EngineCommand>, output_checks: &Receiver<Instant>, timeout: Option<Duration>) -> Wake {
+/// Sleeps until a command comes, a song has been measured, an output check
+/// is due, or `timeout` (if any) has passed.
+fn wait(
+    command_rx: &Receiver<EngineCommand>,
+    measured_rx: &Receiver<Measured>,
+    output_checks: &Receiver<Instant>,
+    timeout: Option<Duration>,
+) -> Wake {
     use crossbeam_channel::select;
+    // (`measured_rx` never closes: the state holds its sender.)
     match timeout {
         Some(timeout) => select! {
             recv(command_rx) -> command => command.map_or(Wake::Closed, Wake::Command),
+            recv(measured_rx) -> measured => measured.map_or(Wake::Timeout, Wake::Measured),
             recv(output_checks) -> _ => Wake::OutputCheck,
             default(timeout) => Wake::Timeout,
         },
         None => select! {
             recv(command_rx) -> command => command.map_or(Wake::Closed, Wake::Command),
+            recv(measured_rx) -> measured => measured.map_or(Wake::Timeout, Wake::Measured),
             recv(output_checks) -> _ => Wake::OutputCheck,
         },
     }
@@ -636,6 +670,8 @@ fn handle_command(
             let metadata = load_metadata_with_progress(&paths, event_tx);
             state.playlist.replace_metadata(metadata);
             send_playlist_update(state, event_tx);
+            // Its ReplayGain tags may have changed.
+            update_loudness(state);
         }
         EngineCommand::EnqueueIndex(index) => {
             if index < state.playlist.len() {
@@ -699,6 +735,16 @@ fn handle_command(
         }
         EngineCommand::SetEqualizer(settings) => {
             state.pipeline.set_equalizer(settings);
+        }
+        EngineCommand::SetLoudnessMode(mode) => {
+            state.loudness_mode = mode;
+            update_loudness(state);
+            measure_ahead(state);
+        }
+        EngineCommand::KnownLoudness(known) => {
+            state.loudness_known.extend(known.into_iter().map(|known| (known.path.clone(), known)));
+            update_loudness(state);
+            measure_ahead(state);
         }
         EngineCommand::SetPlaybackMode(mode) => {
             state.playback_mode = mode;
@@ -952,6 +998,9 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
     state.sample_rate = info.sample_rate;
     state.channels = info.channels;
     state.samples_played = 0;
+    // Its level set before any of it is heard.
+    state.pipeline.set_loudness(loudness_factor(state, index), false);
+    measure_ahead(state);
     if state.waveform_enabled {
         spawn_waveform_computation(state, track.path.clone(), index, event_tx.clone());
     }
@@ -1005,6 +1054,103 @@ fn spawn_waveform_computation(
     if let Err(e) = spawned {
         tracing::warn!("no waveform for this track: couldn't start its thread: {e}");
     }
+}
+
+/// What the song at `index` is multiplied by to even out its loudness:
+/// from its ReplayGain tags, else its measurement (if its file hasn't
+/// changed since), else nothing.
+fn loudness_factor(state: &EngineState, index: usize) -> f32 {
+    let Some(track) = state.playlist.tracks().get(index) else {
+        return 1.0;
+    };
+    crate::gain_factor(state.loudness_mode, &track.metadata.replaygain, valid_measurement(state, &track.path))
+}
+
+/// `path`'s measured loudness, unless its file has changed since.
+fn valid_measurement<'a>(state: &'a EngineState, path: &std::path::Path) -> Option<&'a crate::MeasuredLoudness> {
+    let known = state.loudness_known.get(path)?;
+    (crate::FileStamp::of(path) == Some(known.stamp)).then_some(&known.loudness)
+}
+
+/// The song playing to its level now, gliding (the mode, its tags or its
+/// measurement changed).
+fn update_loudness(state: &mut EngineState) {
+    if let Some(index) = state.playlist.current_index() {
+        let factor = loudness_factor(state, index);
+        state.pipeline.set_loudness(factor, true);
+    }
+}
+
+/// Whether the song at `index` is to be measured: loudness is evened out,
+/// and it has neither the tags the mode goes by nor a measurement.
+fn wants_measuring(state: &EngineState, index: usize) -> bool {
+    let Some(track) = state.playlist.tracks().get(index) else {
+        return false;
+    };
+    let tags = &track.metadata.replaygain;
+    let tagged = match state.loudness_mode {
+        crate::LoudnessMode::Off => return false,
+        crate::LoudnessMode::Track => tags.track_gain.is_some(),
+        crate::LoudnessMode::Album => tags.track_gain.is_some() || tags.album_gain.is_some(),
+    };
+    !tagged
+        && !state.loudness_unmeasurable.contains(&track.path)
+        && valid_measurement(state, &track.path).is_none()
+}
+
+/// Measures, on a thread of its own, the song playing if it wants it, else
+/// the one to play next -- one song at a time, so skipping through songs
+/// doesn't start a pile of them; the next is started as each is done.
+/// While a song plays the next is measured, so it's known before it starts.
+fn measure_ahead(state: &mut EngineState) {
+    if state.loudness_measuring.is_some() {
+        return;
+    }
+    let next = state.queue.front().copied().or_else(|| upcoming(state).first().copied());
+    let Some(index) = state.playlist.current_index().into_iter().chain(next).find(|&i| wants_measuring(state, i)) else {
+        return;
+    };
+    let path = state.playlist.tracks()[index].path.clone();
+    let measured_tx = state.measured_tx.clone();
+    let thread_path = path.clone();
+    let spawned = std::thread::Builder::new().name("openbar5000-loudness".into()).spawn(move || {
+        crate::background::lower_thread_priority();
+        // The file's stamp from before it's read: changed while it's being
+        // measured, it's measured again next time.
+        let stamp = crate::FileStamp::of(&thread_path);
+        let measured = std::panic::catch_unwind(|| crate::measure_loudness(&thread_path, &AtomicBool::new(false)))
+            .ok()
+            .flatten();
+        let known = stamp.zip(measured).map(|(stamp, loudness)| crate::KnownLoudness {
+            path: thread_path.clone(),
+            loudness,
+            stamp,
+        });
+        let _ = measured_tx.send(Measured { path: thread_path, known });
+    });
+    match spawned {
+        Ok(_) => state.loudness_measuring = Some(path),
+        // Short of threads: played as it is.
+        Err(e) => tracing::warn!("loudness not measured: couldn't start its thread: {e}"),
+    }
+}
+
+/// A song measured: kept (and handed to the app to keep), the song playing
+/// brought to its level if it's the one, and the next one measured.
+fn took_measurement(state: &mut EngineState, measured: Measured, event_tx: &Sender<EngineEvent>) {
+    state.loudness_measuring = None;
+    match measured.known {
+        Some(known) => {
+            let _ = event_tx.send(EngineEvent::LoudnessMeasured(known.clone()));
+            state.loudness_known.insert(measured.path, known);
+            update_loudness(state);
+        }
+        None => {
+            tracing::warn!("couldn't measure the loudness of {}", measured.path.display());
+            state.loudness_unmeasurable.insert(measured.path);
+        }
+    }
+    measure_ahead(state);
 }
 
 /// While playing out the end (see `EngineState::draining`): stops once the
@@ -1158,6 +1304,8 @@ fn send_queue_update(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
         let (queued, upcoming) = now.clone();
         state.queue_sent = Some(now);
         let _ = event_tx.send(EngineEvent::QueueUpdated { queued, upcoming });
+        // What's next may be another song: measured before it starts.
+        measure_ahead(state);
     }
 }
 

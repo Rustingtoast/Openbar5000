@@ -771,6 +771,10 @@ export component SettingsWindow inherits Window {
     in property <string> output-status;
     callback output-device-chosen(int);
     callback output-refresh-clicked();
+    // Even loudness: 0 off, 1 per song, 2 per album; bound by index (see
+    // `visualization-fps-index`).
+    in-out property <int> loudness-index: 1;
+    callback loudness-chosen(int);
 
     // Plugins tab, driven by `app::mods`.
     in property <[PluginRow]> plugins;
@@ -1497,6 +1501,22 @@ export component SettingsWindow inherits Window {
                                 Row {
                                     FieldLabel { text: "Status:"; }
                                     UnitText { text: root.output-status; colspan: 2; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                        Section {
+                            title: "Even loudness";
+                            HintText { text: "Songs play about as loud as each other."; more: "Uses the ReplayGain tags that foobar2000, MusicBrainz Picard, beets and other tools write. Songs without them are measured once, in the background, as they come up. Per song brings every song to the same loudness. Per album keeps the songs of an album as loud as each other as on the album, so a quiet intro stays quiet; it needs album ReplayGain tags, and goes per song for songs without them. A song is never turned up so far that it would clip."; }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Even out:"; }
+                                    ComboBox {
+                                        model: ["Off", "Per song", "Per album"];
+                                        current-index <=> root.loudness-index;
+                                        selected => { root.loudness-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                             }
                         }

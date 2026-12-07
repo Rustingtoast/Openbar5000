@@ -103,6 +103,9 @@ impl From<OutputError> for PipelineError {
 pub struct Pipeline {
     decoder: Option<Box<dyn Decoder>>,
     plugin_dsp_chain: Vec<Box<dyn Dsp>>,
+    /// Evens out loudness across songs (see `LoudnessMode`): first, so the
+    /// effects and the equalizer hear every song about as loud.
+    loudness: crate::loudness::LoudnessStage,
     equalizer: EqualizerDsp,
     gain: GainDsp,
     /// Kept to hand to a replacement sink (see `replace_sink`).
@@ -123,6 +126,7 @@ impl Pipeline {
         Self {
             decoder: None,
             plugin_dsp_chain: Vec::new(),
+            loudness: crate::loudness::LoudnessStage::new(),
             equalizer: EqualizerDsp::new(),
             gain: GainDsp::new(1.0),
             volume: 1.0,
@@ -149,6 +153,12 @@ impl Pipeline {
         } else {
             self.gain.set_volume(volume);
         }
+    }
+
+    /// How much the song is turned up or down to even out loudness (see
+    /// [`crate::gain_factor`]): at once, or gliding to it mid-song.
+    pub fn set_loudness(&mut self, factor: f32, glide: bool) {
+        self.loudness.set(factor, glide);
     }
 
     /// Drops the audio queued in the sink but not yet heard.
@@ -285,6 +295,7 @@ impl Pipeline {
         for dsp in self.plugin_dsp_chain.iter_mut() {
             dsp.reset();
         }
+        self.loudness.set_rate(info.sample_rate);
         self.equalizer.set_format(info.sample_rate, info.channels);
         self.equalizer.reset();
         self.gain.reset();
@@ -314,6 +325,7 @@ impl Pipeline {
         }
 
         let chunk = &mut self.buffer[..written];
+        self.loudness.process(chunk, self.channels);
         for dsp in self.plugin_dsp_chain.iter_mut() {
             dsp.process(chunk, self.channels);
         }
@@ -385,6 +397,31 @@ mod tests {
         assert!(pipeline.queued_samples() > 0);
         pipeline.flush();
         assert_eq!(pipeline.queued_samples(), 0);
+    }
+
+    /// The loudness factor is on the samples themselves (the sink's volume
+    /// is the listener's, apart from it), set for a song before any of it
+    /// is written.
+    #[test]
+    fn the_loudness_factor_scales_the_samples_written() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav");
+        let first_chunk = |factor: Option<f32>| {
+            let sink = RecordingSink::default();
+            let queued = sink.queued.clone();
+            let mut pipeline = Pipeline::new(Box::new(sink));
+            pipeline.open_track(Box::new(crate::decoders::SymphoniaDecoder::new()), &fixture).unwrap();
+            if let Some(factor) = factor {
+                pipeline.set_loudness(factor, false);
+            }
+            pipeline.process_chunk().unwrap();
+            let samples = queued.lock().unwrap().clone();
+            samples
+        };
+        let as_is = first_chunk(None);
+        let halved = first_chunk(Some(0.5));
+        assert!(as_is.iter().any(|&s| s != 0.0));
+        assert_eq!(as_is.len(), halved.len());
+        assert!(as_is.iter().zip(&halved).all(|(a, h)| (a * 0.5 - h).abs() < 1e-6));
     }
 
     /// A sink that can't set the volume, so the pipeline scales instead.

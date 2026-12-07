@@ -5,7 +5,7 @@ use crate::artist_info::{LookupOptions, WIKIPEDIA_LANGUAGES};
 use crate::layout::Layout;
 use crate::playlist_rows::{PlaylistGrouping, SortMode};
 use crate::store::Store;
-use engine::{EqualizerSettings, PlaybackMode, SpectrumChannelMode, SpectrumConfig, EQ_MAX_DB};
+use engine::{EqualizerSettings, LoudnessMode, PlaybackMode, SpectrumChannelMode, SpectrumConfig, EQ_MAX_DB};
 use std::path::PathBuf;
 
 /// Persisted, user-facing toggles and preferences. Backed by the `settings`
@@ -32,6 +32,9 @@ pub struct Settings {
     pub theme_id: String,
     pub spectrum: SpectrumConfig,
     pub playback_mode: PlaybackMode,
+    /// Even loudness across songs (Preferences > Output; per song by
+    /// default).
+    pub loudness: LoudnessMode,
     pub playlist_grouping: PlaylistGrouping,
     /// Smart grouping (Preferences > Appearance; off by default): albums
     /// matched loosely and their tracks gathered together (see
@@ -136,6 +139,7 @@ impl Default for Settings {
             theme_id: "dark".to_string(),
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
+            loudness: LoudnessMode::default(),
             playlist_grouping: PlaylistGrouping::default(),
             playlist_list_view: false,
             playlist_sort: SortMode::Manual,
@@ -452,6 +456,9 @@ impl Settings {
         if let Some(v) = get("holiday_logos") {
             settings.holiday_logos = v == "true";
         }
+        if let Some(v) = get("loudness").and_then(|v| LoudnessMode::from_name(&v)) {
+            settings.loudness = v;
+        }
         if let Some(v) = get("dynamic_performance") {
             settings.dynamic_performance = v != "false";
         }
@@ -613,6 +620,7 @@ impl Settings {
             ("playlist_smart_grouping", self.playlist_smart_grouping.to_string()),
             ("holiday_logos", self.holiday_logos.to_string()),
             ("dynamic_performance", self.dynamic_performance.to_string()),
+            ("loudness", self.loudness.as_str().to_string()),
             ("show_visualizations", self.show_visualizations.to_string()),
             ("active_playlist", self.active_playlist.to_string()),
             ("holiday_special_mode", self.holiday_special_mode.to_string()),
@@ -913,6 +921,21 @@ mod spectrum_range_tests {
         let loaded = Settings::load(&store);
         assert!(!loaded.dynamic_performance);
         assert!(!loaded.show_visualizations);
+    }
+
+    #[test]
+    fn even_loudness_defaults_per_song_and_round_trips() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(Settings::load(&store).loudness, LoudnessMode::Track);
+        for mode in [LoudnessMode::Off, LoudnessMode::Album, LoudnessMode::Track] {
+            let mut settings = Settings::load(&store);
+            settings.loudness = mode;
+            settings.save(&store);
+            assert_eq!(Settings::load(&store).loudness, mode);
+        }
+        // A value no release saved: the default.
+        store.set_settings(&[("loudness", "loud".to_string())]);
+        assert_eq!(Settings::load(&store).loudness, LoudnessMode::Track);
     }
 }
 

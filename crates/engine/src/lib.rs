@@ -24,6 +24,7 @@ mod clock;
 mod commands;
 mod events;
 mod library;
+mod loudness;
 mod metadata;
 mod pipeline;
 mod playback_engine;
@@ -42,6 +43,10 @@ pub use dsp::{EqualizerSettings, EQ_BANDS_HZ, EQ_BAND_COUNT, EQ_MAX_DB};
 pub use output::{default_output_device, output_devices, OutputDeviceInfo};
 pub use events::{EngineEvent, PlaybackState, UPCOMING_LIMIT};
 pub use library::{scan_audio_files, AUDIO_EXTENSIONS};
+pub use loudness::{
+    gain_factor, measure as measure_loudness, read_replaygain, FileStamp, KnownLoudness, LoudnessMode, MeasuredLoudness,
+    ReplayGainTags, REFERENCE_LUFS,
+};
 pub use metadata::{
     load_cover_art, load_metadata, read_library_tags, read_lyrics, write_lyrics, LibraryTags,
     COVER_THUMBNAIL_SIZE,

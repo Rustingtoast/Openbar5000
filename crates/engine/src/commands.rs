@@ -197,6 +197,13 @@ pub enum EngineCommand {
     /// -- including when it changes, e.g. headphones plugged in. A chosen
     /// device that's unplugged falls back to the default until it returns.
     SetOutputDevice(Option<String>),
+    /// How songs are evened out in loudness (see [`crate::LoudnessMode`]):
+    /// the song playing follows at once, gliding to its new level.
+    SetLoudnessMode(crate::LoudnessMode),
+    /// Songs' loudness as measured before (the app keeps them, see
+    /// [`crate::EngineEvent::LoudnessMeasured`]), so they aren't measured
+    /// again.
+    KnownLoudness(Vec<crate::KnownLoudness>),
 }
 
 #[cfg(test)]

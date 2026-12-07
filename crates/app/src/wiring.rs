@@ -5601,6 +5601,8 @@ fn apply_event(
             };
             show_loading(window, &title, done, total);
         }
+        // Kept, so it's measured once (see `wire_loudness`).
+        EngineEvent::LoudnessMeasured(known) => store.save_loudness(&known),
         EngineEvent::WaveformReady { index, channels } => {
             if playlist_view_state.borrow().current_index == Some(index) {
                 let paths: Vec<slint::SharedString> =

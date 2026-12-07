@@ -2,10 +2,12 @@
 //! the system's default output (and its changes); picking a device sticks
 //! to it, falling back to the default while it's unplugged. The switching
 //! itself happens in the engine (`EngineCommand::SetOutputDevice`).
+//!
+//! Also even loudness across songs (see [`wire_loudness`]).
 
 use crate::settings::Settings;
 use crate::store::Store;
-use engine::{EngineCommand, OutputDeviceInfo, PlaybackEngine};
+use engine::{EngineCommand, LoudnessMode, OutputDeviceInfo, PlaybackEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -77,6 +79,28 @@ fn list_devices() -> Listing {
     (engine::output_devices(), engine::default_output_device().map(|d| d.name))
 }
 
+/// The modes in Preferences > Output's "Even out" box, in its order.
+const LOUDNESS_MODES: [LoudnessMode; 3] = [LoudnessMode::Off, LoudnessMode::Track, LoudnessMode::Album];
+
+/// Even loudness: the engine told the saved mode and every song measured
+/// before (before any song plays, so the first is already at its level),
+/// and the box in Preferences.
+fn wire_loudness(preferences: &SettingsWindow, engine: &Rc<PlaybackEngine>, store: &Rc<Store>, settings: &Rc<RefCell<Settings>>) {
+    let mode = settings.borrow().loudness;
+    engine.send(EngineCommand::SetLoudnessMode(mode));
+    engine.send(EngineCommand::KnownLoudness(store.known_loudness()));
+    preferences.set_loudness_index(LOUDNESS_MODES.iter().position(|m| *m == mode).unwrap_or(1) as i32);
+    let (engine, store, settings) = (engine.clone(), store.clone(), settings.clone());
+    preferences.on_loudness_chosen(move |index| {
+        let Some(&mode) = usize::try_from(index).ok().and_then(|i| LOUDNESS_MODES.get(i)) else {
+            return;
+        };
+        settings.borrow_mut().loudness = mode;
+        settings.borrow().save(&store);
+        engine.send(EngineCommand::SetLoudnessMode(mode));
+    });
+}
+
 impl AudioOutput {
     pub fn wire(
         preferences: &SettingsWindow,
@@ -97,6 +121,7 @@ impl AudioOutput {
         *output.me.borrow_mut() = Rc::downgrade(&output);
         let saved = output.settings.borrow().output_device.clone();
         output.engine.send(EngineCommand::SetOutputDevice(saved));
+        wire_loudness(preferences, &output.engine, &output.store, &output.settings);
         output.refresh();
 
         let weak = Rc::downgrade(&output);

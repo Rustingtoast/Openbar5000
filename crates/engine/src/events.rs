@@ -62,6 +62,11 @@ pub enum EngineEvent {
         /// One outline per channel.
         channels: Vec<WaveformChannel>,
     },
+    /// A song with no ReplayGain tags measured for evening out loudness
+    /// (see [`crate::LoudnessMode`]): for the app to keep and hand back
+    /// with [`crate::EngineCommand::KnownLoudness`] next time, so each song
+    /// is measured once.
+    LoudnessMeasured(crate::KnownLoudness),
     /// Live spectrum bars (and, if enabled, their falling peak markers) for
     /// the audio currently being written to the output device, sent at the
     /// configured interval while enabled.

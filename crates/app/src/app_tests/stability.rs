@@ -11,7 +11,7 @@ const SETTING_KEYS: &[&str] = &[
     "active_playlist", "artist_wikipedia", "artist_wikipedia_language", "discord_client_id",
     "discord_presence_enabled", "dynamic_performance", "eq_enabled", "eq_gains", "eq_vfd_color",
     "eq_vintage_look", "focus_tab", "holiday_logos", "holiday_special_mode", "last_seen_version", "layout",
-    "layout_chosen", "layout_own", "library_folders", "library_grouping", "logo_icon", "logo_pinned",
+    "layout_chosen", "layout_own", "library_folders", "loudness", "library_grouping", "logo_icon", "logo_pinned",
     "now_playing_file_enabled", "now_playing_file_path", "output_device", "output_device_name",
     "performance_preset", "playback_mode", "playlist_grouping", "playlist_smart_grouping", "playlist_sort",
     "playlist_view", "review_announced", "show_spectrum", "show_visualizations", "show_waveform", "skin",

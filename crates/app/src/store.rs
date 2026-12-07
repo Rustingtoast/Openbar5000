@@ -135,6 +135,18 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX play_log_played_at ON play_log (played_at);
     "#,
+    // v9: songs' measured loudness, for evening it out (see
+    // `engine::LoudnessMode`): integrated LUFS and peak, with the file's
+    // size and change time (nanoseconds since 1970) when it was measured.
+    r#"
+    CREATE TABLE loudness (
+        path     TEXT PRIMARY KEY,
+        lufs     REAL NOT NULL,
+        peak     REAL NOT NULL,
+        size     INTEGER NOT NULL,
+        modified INTEGER NOT NULL
+    );
+    "#,
 ];
 
 /// The playlist every database starts with (migration v1).
@@ -544,6 +556,41 @@ impl Store {
             .unwrap_or(None)
     }
 
+    // --- measured loudness (see `engine::LoudnessMode`) -------------------
+
+    /// Every song's measured loudness, for the engine (see
+    /// `engine::EngineCommand::KnownLoudness`).
+    pub fn known_loudness(&self) -> Vec<engine::KnownLoudness> {
+        let Ok(mut statement) = self.conn.prepare("SELECT path, lufs, peak, size, modified FROM loudness") else {
+            return Vec::new();
+        };
+        let rows = statement.query_map([], |row| {
+            Ok(engine::KnownLoudness {
+                path: PathBuf::from(row.get::<_, String>(0)?),
+                loudness: engine::MeasuredLoudness { lufs: row.get::<_, f64>(1)? as f32, peak: row.get::<_, f64>(2)? as f32 },
+                stamp: engine::FileStamp { size: row.get::<_, i64>(3)? as u64, modified: row.get(4)? },
+            })
+        });
+        // A row that doesn't read (damaged): left out, measured again.
+        rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Keeps a song's measured loudness, in place of any from before.
+    pub fn save_loudness(&self, known: &engine::KnownLoudness) {
+        if let Err(e) = self.conn.execute(
+            "INSERT OR REPLACE INTO loudness (path, lufs, peak, size, modified) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                known.path.to_string_lossy(),
+                f64::from(known.loudness.lufs),
+                f64::from(known.loudness.peak),
+                known.stamp.size as i64,
+                known.stamp.modified
+            ],
+        ) {
+            tracing::warn!("couldn't keep a song's loudness: {e}");
+        }
+    }
+
     // --- record looks for the VNL panel (issue #40) ---------------------
 
     /// The look stored under `key` (see `vinyl_style`).
@@ -843,6 +890,22 @@ mod tests {
         // or duplicating a row.
         store.set_settings(&[("theme_id", "light".to_string())]);
         assert_eq!(store.get_setting("theme_id"), Some("light".to_string()));
+    }
+
+    #[test]
+    fn measured_loudness_round_trips_and_is_replaced() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.known_loudness().is_empty());
+        let known = |lufs: f32, size: u64| engine::KnownLoudness {
+            path: PathBuf::from("/music/song.flac"),
+            loudness: engine::MeasuredLoudness { lufs, peak: 0.75 },
+            stamp: engine::FileStamp { size, modified: -1_234_567_890_123 },
+        };
+        store.save_loudness(&known(-14.5, 1000));
+        assert_eq!(store.known_loudness(), vec![known(-14.5, 1000)]);
+        // Measured again (the file changed): in its place.
+        store.save_loudness(&known(-9.25, 2000));
+        assert_eq!(store.known_loudness(), vec![known(-9.25, 2000)]);
     }
 
     #[test]

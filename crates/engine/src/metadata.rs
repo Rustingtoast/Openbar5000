@@ -570,6 +570,7 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         bitrate_kbps,
         sample_rate,
         bit_depth,
+        replaygain: crate::loudness::replaygain_of(&tagged_file),
     }
 }
 

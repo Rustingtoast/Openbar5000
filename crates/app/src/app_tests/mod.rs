@@ -71,6 +71,18 @@ pub fn silence(path: &Path, seconds: u32) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// A mono 16-bit WAV of a 997 Hz tone at a quarter of full scale: unlike
+/// silence, it has a loudness to measure.
+pub fn tone(path: &Path, seconds: u32) {
+    silence(path, seconds);
+    let mut bytes = std::fs::read(path).unwrap();
+    for (i, sample) in bytes[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let s = 0.25 * (2.0 * std::f32::consts::PI * 997.0 * i as f32 / 8000.0).sin();
+        sample.copy_from_slice(&((s * i16::MAX as f32) as i16).to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
 impl App {
     /// A new app, as on its first start: nothing played, no settings.
     pub fn new() -> Self {

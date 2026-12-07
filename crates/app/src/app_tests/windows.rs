@@ -282,3 +282,29 @@ fn pretend_its_another_day_to_see_its_logo() {
     let expected = crate::holiday::Occasion::on(month, day).map_or("", |o| o.label());
     assert_eq!(settings.get_logo_occasion().as_str(), expected);
 }
+
+/// Even loudness: per song unless chosen otherwise, kept across restarts;
+/// a song without ReplayGain tags is measured before it plays, and the
+/// measurement kept, so it's measured once.
+#[test]
+fn even_loudness_is_a_preference_and_measurements_are_kept() {
+    let app = App::on_disk();
+    app.past_overlays();
+    let settings = &app.handles.settings_window;
+    assert_eq!(settings.get_loudness_index(), 1, "per song by default");
+
+    let song = app.dir.join("music").join("tone.wav");
+    tone(&song, 3);
+    app.open(&[&song]);
+    app.wait_for("its loudness to be kept", |app| app.store.known_loudness().iter().any(|k| k.path == song));
+
+    settings.invoke_loudness_chosen(0);
+    // Not one of the choices: ignored.
+    settings.invoke_loudness_chosen(7);
+    settings.invoke_loudness_chosen(-1);
+    app.tick(20);
+    let app = app.restart();
+    assert_eq!(app.handles.settings_window.get_loudness_index(), 0);
+    assert_eq!(app.saved().loudness, engine::LoudnessMode::Off);
+    assert!(app.store.known_loudness().iter().any(|k| k.path == song), "still kept");
+}

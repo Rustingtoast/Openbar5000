@@ -47,6 +47,8 @@ pub struct TrackMetadata {
     pub sample_rate: Option<u32>,
     /// Bits a sample, for formats that have a fixed depth (not MP3).
     pub bit_depth: Option<u8>,
+    /// Its ReplayGain tags, for evening out loudness (see `LoudnessMode`).
+    pub replaygain: crate::ReplayGainTags,
 }
 
 /// Straight (non-premultiplied) RGBA8 pixels, row-major.
