@@ -656,7 +656,11 @@ FILE "album.flac" WAVE
         std::fs::write(dir.join("converted.flac"), b"").unwrap();
         std::fs::write(dir.join("converted.txt"), b"").unwrap();
         assert_eq!(resolve_file(&dir, "Exact.wav"), dir.join("Exact.wav"));
-        assert_eq!(resolve_file(&dir, "Other Case.flac"), dir.join("other case.FLAC"));
+        // (On Windows and macOS the name as written opens it already: their
+        // file names ignore case.)
+        let other_case = resolve_file(&dir, "Other Case.flac");
+        assert!(other_case.is_file(), "{other_case:?}");
+        assert!(other_case.ends_with("other case.FLAC") || other_case.ends_with("Other Case.flac"), "{other_case:?}");
         assert_eq!(resolve_file(&dir, "converted.wav"), dir.join("converted.flac"));
         assert_eq!(resolve_file(&dir, "missing.wav"), dir.join("missing.wav"));
         std::fs::create_dir_all(dir.join("sub")).unwrap();

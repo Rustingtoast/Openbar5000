@@ -214,9 +214,9 @@ fn an_opened_sheet_plays_its_songs_in_turn() {
     }
     assert_eq!(started, [0, 1, 2]);
     // The album played through once, 5 s -- each song its own part, not
-    // the whole file (15 s).
-    wait_for(&engine, Duration::from_secs(12), |e| matches!(e, EngineEvent::PlaybackStateChanged(engine::PlaybackState::Stopped)));
+    // the whole file each (15 s). (Loose above: a busy machine runs late.)
+    wait_for(&engine, Duration::from_secs(20), |e| matches!(e, EngineEvent::PlaybackStateChanged(engine::PlaybackState::Stopped)));
     let played = play.elapsed();
-    assert!(played > Duration::from_millis(4500) && played < Duration::from_millis(8000), "{played:?}");
+    assert!(played > Duration::from_millis(4500) && played < Duration::from_secs(12), "{played:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -83,19 +83,33 @@ fn wait_for(engine: &PlaybackEngine, timeout: Duration, mut matches: impl FnMut(
     }
 }
 
-/// The songs started, in order, and when -- `count` of them -- with the
-/// errors said on the way.
-fn songs_started(engine: &PlaybackEngine, count: usize) -> (Vec<(usize, Instant)>, Vec<String>) {
+/// The songs started, in order -- `count` of them -- each with how far
+/// the song before it had been heard when it started, and the errors said
+/// on the way.
+///
+/// How far was heard, not how long it took: the engine's clock never runs
+/// ahead of what has been decoded, so a song crossfaded out is heard no
+/// further than where its fade began, however slowly a busy machine runs
+/// the test. (Timed by the wall clock instead, a loaded CI runner made
+/// songs take seconds longer than they last.)
+fn songs_started(engine: &PlaybackEngine, count: usize) -> (Vec<(usize, Duration)>, Vec<String>) {
     let mut started = Vec::new();
     let mut errors = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(8 * count as u64);
+    let mut heard = Duration::ZERO;
+    let deadline = Instant::now() + Duration::from_secs(12 * count as u64);
     while started.len() < count {
         assert!(Instant::now() < deadline, "only {started:?} started; errors: {errors:?}");
         match engine.try_recv_event() {
-            Some(EngineEvent::TrackChanged { index, .. }) => started.push((index, Instant::now())),
+            Some(EngineEvent::TrackChanged { index, .. }) => {
+                started.push((index, heard));
+                heard = Duration::ZERO;
+            }
             Some(EngineEvent::Error(e)) => errors.push(e),
             Some(_) => {}
-            None => std::thread::sleep(Duration::from_millis(2)),
+            None => {
+                heard = heard.max(engine.clock().position());
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
     }
     (started, errors)
@@ -105,17 +119,19 @@ fn crossfade(seconds: f32, within_albums: bool) -> EngineCommand {
     EngineCommand::SetCrossfade(CrossfadeSettings { seconds, within_albums })
 }
 
-/// How long the first song played before the second started.
-fn gap(started: &[(usize, Instant)]) -> Duration {
-    started[1].1 - started[0].1
+/// How far the first song was heard before the second started.
+fn gap(started: &[(usize, Duration)]) -> Duration {
+    started[1].1
 }
 
-/// 3 s songs: the second starts a 1 s fade before the first ends -- about
-/// 2 s in -- and with no fade, at the end, about 3 s in.
-const SONG: f32 = 3.0;
-const FADE: f32 = 1.0;
+/// 5 s songs: the second starts a 2 s fade before the first ends, when 3 s
+/// of it are decoded -- heard no further than that. With no fade it starts
+/// once all 5 s are decoded, the first heard to within the output's buffer
+/// (well under a second) of its end.
+const SONG: f32 = 5.0;
+const FADE: f32 = 2.0;
 /// Between the two: started early enough to be crossfading.
-const FADED_BEFORE: Duration = Duration::from_millis(2500);
+const FADED_BEFORE: Duration = Duration::from_millis(3600);
 
 #[test]
 fn the_next_song_starts_a_fade_before_the_end() {
@@ -125,7 +141,7 @@ fn the_next_song_starts_a_fade_before_the_end() {
     let (started, errors) = songs_started(&engine, 2);
     assert_eq!(started.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
     assert!(gap(&started) < FADED_BEFORE, "{:?}", gap(&started));
-    assert!(gap(&started) > Duration::from_millis(1200), "not straight away: {:?}", gap(&started));
+    assert!(gap(&started) > Duration::from_millis(1000), "not straight away: {:?}", gap(&started));
     assert!(errors.is_empty(), "{errors:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -194,7 +210,7 @@ fn a_queued_song_is_crossfaded_into_and_the_playlist_goes_on_after_it() {
     let (started, errors) = songs_started(&engine, 3);
     assert_eq!(started.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 2, 1]);
     assert!(gap(&started) < FADED_BEFORE, "{:?}", gap(&started));
-    assert!(started[2].1 - started[1].1 < FADED_BEFORE, "{:?}", started[2].1 - started[1].1);
+    assert!(started[2].1 < FADED_BEFORE, "{:?}", started[2].1);
     assert!(errors.is_empty(), "{errors:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -234,8 +250,8 @@ fn shuffle_plays_every_song_once_a_cycle_crossfaded() {
     let mut order: Vec<usize> = started.iter().map(|s| s.0).collect();
     order.sort();
     assert_eq!(order, [0, 1, 2], "{started:?}");
-    for pair in started.windows(2) {
-        assert!(pair[1].1 - pair[0].1 < FADED_BEFORE, "{:?}", pair[1].1 - pair[0].1);
+    for (_, heard) in &started[1..] {
+        assert!(*heard < FADED_BEFORE, "{heard:?}");
     }
     assert!(errors.is_empty(), "{errors:?}");
     let _ = std::fs::remove_dir_all(&dir);
