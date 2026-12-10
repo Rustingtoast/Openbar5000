@@ -1,13 +1,20 @@
 //! Dynamic performance adjustment: the visualizations and the turning
 //! record draw at a frame rate the computer can spare, so Openbar5000 never
 //! competes with a game or a demanding program for the GPU and the CPU --
-//! on an 8th-generation laptop i5 with its integrated graphics as much as
-//! on a gaming PC.
+//! on a thin laptop with integrated graphics and a 60 Hz screen (the
+//! weakest it's tuned on) as much as on a gaming PC.
 //!
-//! It's a small state machine (`Tuner`) over how far below the chosen frame
-//! rates it draws (`Hold`): not at all, one step down the ladder of rates
-//! (`RUNGS`: 120, 60, 30, 15 -- so 120 fps becomes 60), or two (120 becomes
-//! 30). One step at a time, each way, so a change never looks like a fault.
+//! Two things bring the chosen frame rates down:
+//!
+//! - **The screen.** No rate goes above the screen's refresh rate (`top`):
+//!   frames past it are never shown, only paid for. The record's "every
+//!   frame" (120) stays that, as it follows the screen's own clock.
+//! - **The load**, through a small state machine (`Tuner`) over how far
+//!   below those rates it draws (`Hold`): a number of steps down a ladder of
+//!   rates (`RUNGS`: 120, 90, 60, 45, 30, 20, 15), each about a quarter to a
+//!   third slower than the one above, so a change is gentle rather than a
+//!   halving. One step at a time, each way, a few seconds apart.
+//!
 //! Each new sample of the system's load (see `resources`, one every two
 //! seconds) is read as one of three things (`Reading`):
 //!
@@ -15,16 +22,18 @@
 //!   `STRAIN_SAMPLES` samples (the one that matters most, as the GPU is
 //!   what a game and the visualizations share), the CPU at `CPU_BUSY` or
 //!   more, or less than `LOW_MEMORY` of memory free. It steps **down** one
-//!   step, a few seconds after the strain starts. Only **dire** strain --
-//!   the GPU at `GPU_DIRE`, the CPU at `CPU_DIRE`, or under `DIRE_MEMORY`
-//!   free -- takes it the second step down, at least `STEP_DOWN_AFTER`
-//!   after the first: strain the first step relieves enough holds there.
+//!   rung every `STEP_DOWN_AFTER` for as long as the strain lasts, so it
+//!   gives back only as much as it takes, but no further than `BUSY_FLOOR`.
+//!   Only **dire** strain -- the GPU at `GPU_DIRE`, the CPU at `CPU_DIRE`,
+//!   or under `DIRE_MEMORY` free -- steps faster (`DIRE_STEP_DOWN_AFTER`)
+//!   and on below that floor, down to the last rung.
 //! - **Spare** (room to spare): every one of the last `HEADROOM_SAMPLES`
 //!   samples well below the limits (`GPU_SPARE`, `CPU_SPARE`,
 //!   `MEMORY_SPARE`). Once that has held for a while (`STEP_UP_AFTER` at
-//!   first), it steps **up** one step. A step up that strain undoes within
-//!   `UNDONE_WITHIN` doubles the wait for the next one, up to
-//!   `MAX_STEP_UP_AFTER`, so it doesn't keep trying while a game runs.
+//!   first), it steps **up** one rung, and the next waits as long again. A
+//!   step up that strain undoes within `UNDONE_WITHIN` doubles the wait for
+//!   the next one, up to `MAX_STEP_UP_AFTER`, so it doesn't keep trying
+//!   while a game runs.
 //! - **Steady**: in between. It stays where it is, and a wait for a step
 //!   up starts over.
 //!
@@ -32,18 +41,20 @@
 //! sits near one limit doesn't make the frame rate go up and down.
 //!
 //! It **starts** held at `START_FPS` at most (`Hold::Starting`) and goes up
-//! to the chosen frame rates, a step at a time, once the computer has shown
+//! to the chosen frame rates, a rung at a time, once the computer has shown
 //! it has room to spare: while starting up, when the library loads and
 //! other programs may be starting too, it asks for little. A step that
-//! wouldn't change the chosen rates (60 fps is already one step above 30)
-//! is skipped, so going up never waits for nothing. Where the load can't be
-//! measured at all (no sampling thread), it starts with no limit, as it
-//! could never step up. A figure that can't be told (no GPU reading, say)
-//! counts neither way.
+//! wouldn't change the rates (with Normal's 60 and 45, 120 and 90 are the
+//! same) is skipped, so going up never waits for nothing, and a hold that
+//! changes nothing (starting at 60 on a 60 Hz screen) isn't one. Where the
+//! load can't be measured at all (no sampling thread), it starts with no
+//! hold, as it could never step up. A figure that can't be told (no GPU
+//! reading, say) counts neither way.
 //!
-//! It can be switched off (Preferences > Visualizations > Dynamic
-//! performance adjustment): the chosen frame rates then hold whatever the
-//! load. Switched back on, it starts over, as at start.
+//! The adjustment to the load can be switched off (Preferences >
+//! Visualizations > Dynamic performance adjustment): the chosen frame rates
+//! then hold whatever the load (still no faster than the screen). Switched
+//! back on, it starts over, as at start.
 
 use crate::resources::{Sample, Usage};
 use std::cell::{Cell, RefCell};
@@ -52,19 +63,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The frame rates it steps down through, highest first. A rate between
-/// two (45) steps to the one below it; the last is the floor.
-const RUNGS: [u32; 4] = [120, 60, 30, 15];
-/// The most it draws while starting up.
-pub const START_FPS: u32 = 30;
+/// two (75) steps to the one below it; the last is the floor.
+const RUNGS: [u32; 7] = [120, 90, 60, 45, 30, 20, 15];
+/// The most it draws while starting up: what a 60 Hz screen shows.
+pub const START_FPS: u32 = 60;
+/// Strain short of dire doesn't take a rate below this (or below its own
+/// chosen rate, if that's lower).
+const BUSY_FLOOR: u32 = 30;
+/// The rate the record's "every frame the screen shows" is chosen as.
+const DISPLAY_RATE: u32 = 120;
+/// A refresh rate below this isn't believed (a screen reporting 1 Hz):
+/// no cap from it.
+const LEAST_REFRESH: u32 = 24;
 
-/// GPU use (%) counting as strain: one step down.
+/// GPU use (%) counting as strain.
 const GPU_BUSY: f32 = 80.0;
 /// CPU use (%) counting as strain.
 const CPU_BUSY: f32 = 90.0;
 /// Below this share of memory free (%), it's short of memory.
 const LOW_MEMORY: f32 = 6.0;
 
-/// GPU use (%) counting as dire: the second step down.
+/// GPU use (%) counting as dire: past the busy floor, and faster.
 const GPU_DIRE: f32 = 95.0;
 /// CPU use (%) counting as dire.
 const CPU_DIRE: f32 = 97.0;
@@ -84,18 +103,21 @@ const STRAIN_SAMPLES: usize = 2;
 /// How many of the latest samples must all show room to spare.
 const HEADROOM_SAMPLES: usize = 3;
 
-/// Least time between a change and a step down.
+/// Least time between a change and a step down: two samples, so the one
+/// after a step has seen the new rate before the next is weighed.
 const STEP_DOWN_AFTER: Duration = Duration::from_secs(4);
-/// How long there has to be room to spare to step up, at first (see
-/// `UNDONE_WITHIN`).
-const STEP_UP_AFTER: Duration = Duration::from_secs(20);
+/// The same, when the strain is dire: every sample.
+const DIRE_STEP_DOWN_AFTER: Duration = Duration::from_secs(2);
+/// How long there has to be room to spare for each step up, at first
+/// (see `UNDONE_WITHIN`).
+const STEP_UP_AFTER: Duration = Duration::from_secs(12);
 /// The longest wait for a step up.
 const MAX_STEP_UP_AFTER: Duration = Duration::from_secs(300);
 /// A step down this soon after a step up undoes it: the next step up then
 /// waits twice as long.
 const UNDONE_WITHIN: Duration = Duration::from_secs(30);
 
-/// `fps`, `steps` steps down `RUNGS`.
+/// `fps`, `steps` rungs down `RUNGS`.
 fn stepped(fps: u32, steps: u8) -> u32 {
     (0..steps).fold(fps, |fps, _| RUNGS.iter().copied().find(|&rung| rung < fps).unwrap_or(fps))
 }
@@ -105,15 +127,15 @@ fn stepped(fps: u32, steps: u8) -> u32 {
 pub enum Hold {
     /// Starting up: at most `START_FPS`, until there's room to spare.
     Starting,
-    /// This many steps down `RUNGS` from the chosen rates: 0, 1 or 2.
+    /// This many rungs down `RUNGS` from the chosen rates.
     Steps(u8),
 }
 
 impl Hold {
     /// Not held at all: the chosen rates.
     const NONE: Self = Self::Steps(0);
-    /// The furthest down it goes.
-    const LOWEST: u8 = 2;
+    /// The furthest down it goes: enough for 120 to reach the last rung.
+    const LOWEST: u8 = (RUNGS.len() - 1) as u8;
 
     /// What a chosen `fps` comes down to.
     pub fn apply(self, fps: u32) -> u32 {
@@ -123,17 +145,40 @@ impl Hold {
         }
     }
 
-    /// One step up, towards the chosen rates.
-    fn up(self) -> Self {
-        match self {
-            Self::Starting => Self::Steps(Self::LOWEST - 1),
-            Self::Steps(steps) => Self::Steps(steps.saturating_sub(1)),
-        }
-    }
-
     /// Whether `rates` come out the same under `self` and `other`.
     fn same_for(self, other: Self, rates: &[u32]) -> bool {
         rates.iter().all(|&fps| self.apply(fps) == other.apply(fps))
+    }
+
+    /// The nearest hold `direction` of this one for `rates`: every rate at
+    /// least as high (going up) or as low (going down), one of them not
+    /// the same. Going down, none takes a rate below `floor` (or its own
+    /// chosen rate, if that's lower). `None`: there's none.
+    fn next(self, direction: Direction, rates: &[u32], floor: u32) -> Option<Self> {
+        let now: Vec<u32> = rates.iter().map(|&fps| self.apply(fps)).collect();
+        let beyond = |hold: Self| {
+            let then = rates.iter().map(|&fps| hold.apply(fps));
+            let mut changed = false;
+            for (then, &now) in then.zip(&now) {
+                let ok = match direction {
+                    Direction::Up => then >= now,
+                    Direction::Down => then <= now,
+                };
+                if !ok {
+                    return false;
+                }
+                changed |= then != now;
+            }
+            changed
+        };
+        let above_floor = |hold: Self| rates.iter().all(|&fps| hold.apply(fps) >= fps.min(floor));
+        // Fewer steps is higher: the nearest above is found from the
+        // bottom, the nearest below from the top.
+        let mut candidates = (0..=Self::LOWEST).map(Self::Steps);
+        match direction {
+            Direction::Up => candidates.rev().find(|&hold| beyond(hold)),
+            Direction::Down => candidates.find(|&hold| beyond(hold)).filter(|&hold| above_floor(hold)),
+        }
     }
 }
 
@@ -163,16 +208,16 @@ enum Reading {
 pub enum Cause {
     /// Starting up, until the computer shows it has room to spare.
     Starting,
-    /// The computer was at its limit: one step down.
+    /// The computer was at its limit: down to `BUSY_FLOOR` at most.
     Busy,
-    /// The computer was far past its limit: two steps down.
+    /// The computer was far past its limit: below that.
     VeryBusy,
 }
 
 /// The state machine itself: it takes in samples, with the time they were
-/// taken and the chosen frame rates, and says when the hold changes. It
-/// has no clock and reads no system of its own, so the tests drive it with
-/// made-up samples and times.
+/// taken and the frame rates to hold down, and says when the hold changes.
+/// It has no clock and reads no system of its own, so the tests drive it
+/// with made-up samples and times.
 #[derive(Debug)]
 struct Tuner {
     /// The latest samples, newest last.
@@ -201,24 +246,25 @@ impl Tuner {
         }
     }
 
-    /// Takes in `sample`, taken at `now`, with the chosen frame `rates`;
-    /// whether the hold changed.
+    /// Takes in `sample`, taken at `now`, with the frame `rates` to hold
+    /// down; whether the rates they come to changed.
     fn take(&mut self, sample: Sample, now: Instant, rates: &[u32]) -> bool {
         if self.samples.len() == HEADROOM_SAMPLES {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
+        // A hold that changes nothing for these rates (starting at 60 on a
+        // 60 Hz screen) isn't one: it would only wait to step up to them.
+        if self.hold != Hold::NONE && self.hold.same_for(Hold::NONE, rates) {
+            self.hold = Hold::NONE;
+        }
         let since_change = now.saturating_duration_since(self.last_change);
         match self.reading() {
             Reading::Strained { reasons, dire } => {
                 self.spare_since = None;
-                // One step down for strain; the second only when it's dire.
-                let down = match self.hold {
-                    Hold::Steps(0) => Some(Hold::Steps(1)),
-                    Hold::Starting | Hold::Steps(1) if dire => Some(Hold::Steps(Hold::LOWEST)),
-                    _ => None,
-                };
-                if let Some(down) = down.filter(|_| since_change >= STEP_DOWN_AFTER) {
+                let (wait, floor) = if dire { (DIRE_STEP_DOWN_AFTER, 0) } else { (STEP_DOWN_AFTER, BUSY_FLOOR) };
+                let down = self.hold.next(Direction::Down, rates, floor).filter(|_| since_change >= wait);
+                if let Some(down) = down {
                     if self.stepped_up && since_change < UNDONE_WITHIN {
                         self.spare_needed = (self.spare_needed * 2).min(MAX_STEP_UP_AFTER);
                     }
@@ -231,17 +277,14 @@ impl Tuner {
             Reading::Steady => self.spare_since = None,
             Reading::Spare => {
                 let spare_for = now.saturating_duration_since(*self.spare_since.get_or_insert(now));
-                if self.hold != Hold::NONE && spare_for >= self.spare_needed {
-                    // A step that changes nothing for these rates isn't one.
-                    let mut up = self.hold.up();
-                    while up != Hold::NONE && up.same_for(self.hold, rates) {
-                        up = up.up();
+                if spare_for >= self.spare_needed {
+                    if let Some(up) = self.hold.next(Direction::Up, rates, 0) {
+                        // The next step up waits its own while.
+                        self.spare_since = Some(now);
+                        self.stepped_up = true;
+                        self.set_hold(up, Direction::Up, now, rates);
+                        return true;
                     }
-                    // The next step up waits its own while.
-                    self.spare_since = Some(now);
-                    self.stepped_up = true;
-                    self.set_hold(up, Direction::Up, now, rates);
-                    return true;
                 }
                 if self.hold == Hold::NONE && spare_for >= MAX_STEP_UP_AFTER {
                     // Long calm at full speed: the patience needed starts over.
@@ -307,55 +350,95 @@ impl Tuner {
         self.hold = hold;
         self.last_change = now;
         let shown = rates.iter().map(|&fps| format!("{} fps", hold.apply(fps))).collect::<Vec<_>>().join(" / ");
-        match hold {
-            Hold::NONE => tracing::info!("the system has room to spare: drawing at the chosen frame rates"),
+        if hold.same_for(Hold::NONE, rates) {
+            tracing::info!("the system has room to spare: drawing at the chosen frame rates");
+        } else if direction == Direction::Up {
             // A step back up is no new strain: not a warning.
-            _ if direction == Direction::Up => tracing::info!("the system has room to spare: drawing at {shown} for now"),
-            _ => tracing::warn!("drawing at {shown} for now"),
+            tracing::info!("the system has room to spare: drawing at {shown} for now");
+        } else {
+            tracing::warn!("drawing at {shown} for now");
         }
     }
 
-    /// Why the frame rates are held down, if they are.
-    fn cause(&self) -> Option<Cause> {
+    /// Why `rates` are held down, if they are.
+    fn cause(&self, rates: &[u32]) -> Option<Cause> {
+        if self.hold.same_for(Hold::NONE, rates) {
+            return None;
+        }
         match self.hold {
             Hold::Starting => Some(Cause::Starting),
-            Hold::Steps(0) => None,
-            Hold::Steps(1) => Some(Cause::Busy),
-            Hold::Steps(_) => Some(Cause::VeryBusy),
+            Hold::Steps(_) if rates.iter().any(|&fps| self.hold.apply(fps) < fps.min(BUSY_FLOOR)) => Some(Cause::VeryBusy),
+            Hold::Steps(_) => Some(Cause::Busy),
         }
     }
+}
+
+/// The screen's refresh rate in whole frames a second, from winit's
+/// millihertz (59.94 Hz is 60); `None` for none, or one not to believe.
+pub fn refresh_rate(millihertz: Option<u32>) -> Option<u32> {
+    let hz = millihertz?.saturating_add(500) / 1000;
+    (hz >= LEAST_REFRESH).then_some(hz)
 }
 
 /// The tuner, fed with the system's samples, for the event poll.
 pub struct LoadGuard {
     usage: Option<Arc<Usage>>,
-    /// Whether it adjusts at all.
+    /// Whether it adjusts to the load at all.
     enabled: Cell<bool>,
     /// The number of the last sample taken in.
     seen: Cell<u64>,
+    /// The screen's refresh rate, where it's known: no rate goes above it.
+    refresh: Cell<Option<u32>>,
     tuner: RefCell<Tuner>,
 }
 
 impl LoadGuard {
     /// Watching `usage` (sampled by `resources::start`), from `now`; with
-    /// none, it never holds the frame rates down.
+    /// none, it never holds the frame rates down for the load.
     pub fn new(usage: Option<Arc<Usage>>, now: Instant) -> Self {
         let start = if usage.is_some() { Hold::Starting } else { Hold::NONE };
-        Self { usage, enabled: Cell::new(true), seen: Cell::new(0), tuner: RefCell::new(Tuner::new(start, now)) }
+        Self {
+            usage,
+            enabled: Cell::new(true),
+            seen: Cell::new(0),
+            refresh: Cell::new(None),
+            tuner: RefCell::new(Tuner::new(start, now)),
+        }
     }
 
-    /// Takes in a new sample if there is one, with the chosen frame `rates`;
-    /// whether the hold changed.
-    pub fn evaluate(&self, now: Instant, rates: &[u32]) -> bool {
-        if !self.enabled.get() {
-            return false;
-        }
+    /// A chosen `fps`, no faster than the screen.
+    fn top(&self, fps: u32) -> u32 {
+        self.refresh.get().map_or(fps, |hz| fps.min(hz))
+    }
+
+    /// The chosen `rates`, no faster than the screen.
+    fn tops(&self, rates: &[u32]) -> Vec<u32> {
+        rates.iter().map(|&fps| self.top(fps)).collect()
+    }
+
+    /// Sets the screen's refresh rate (see [`refresh_rate`]); whether it
+    /// changed.
+    pub fn set_refresh(&self, hz: Option<u32>) -> bool {
+        self.refresh.replace(hz) != hz
+    }
+
+    /// Takes in a new sample if there is one, with the chosen frame `rates`,
+    /// asking `refresh` for the screen's refresh rate when there is; whether
+    /// what the rates come to changed.
+    pub fn evaluate(&self, now: Instant, rates: &[u32], refresh: impl FnOnce() -> Option<u32>) -> bool {
         let Some(usage) = self.usage.as_ref() else { return false };
         let (count, sample) = usage.latest();
         if count == 0 || count == self.seen.replace(count) {
             return false;
         }
-        self.tuner.borrow_mut().take(sample, now, rates)
+        // Read with each sample, not each frame: the window may have moved
+        // to another screen.
+        let moved = self.set_refresh(refresh());
+        if !self.enabled.get() {
+            return moved;
+        }
+        let rates = self.tops(rates);
+        self.tuner.borrow_mut().take(sample, now, &rates) || moved
     }
 
     /// Switches the adjustment on or off, at `now`: off, any hold is lifted
@@ -373,14 +456,27 @@ impl LoadGuard {
         hold != before
     }
 
-    /// Why the frame rates are held down, if they are.
-    pub fn hold(&self) -> Option<Cause> {
-        self.tuner.borrow().cause()
+    /// Why the chosen `rates` are held down, if they are (not counting the
+    /// screen's limit, which never changes what's seen).
+    pub fn hold(&self, rates: &[u32]) -> Option<Cause> {
+        self.tuner.borrow().cause(&self.tops(rates))
     }
 
-    /// What a chosen `fps` comes down to under the hold in force.
+    /// What a chosen `fps` comes down to, now.
     pub fn capped(&self, fps: u32) -> u32 {
-        self.tuner.borrow().hold.apply(fps)
+        self.tuner.borrow().hold.apply(self.top(fps))
+    }
+
+    /// What the record's chosen `fps` comes down to, now: as `capped`, but
+    /// "every frame" (`DISPLAY_RATE`) stays that while nothing holds it
+    /// below the screen's rate, as it follows the screen's own clock.
+    pub fn capped_vinyl(&self, fps: u32) -> u32 {
+        let capped = self.capped(fps);
+        if fps >= DISPLAY_RATE && capped == self.top(fps) {
+            fps
+        } else {
+            capped
+        }
     }
 }
 
@@ -393,9 +489,9 @@ mod tests {
     }
 
     const CALM: Sample = Sample { gpu_busy: Some(20.0), cpu_busy: Some(15.0), memory_free: Some(50.0) };
-    /// At its limit, not past it: one step down.
+    /// At its limit, not past it.
     const BUSY: Sample = Sample { gpu_busy: Some(85.0), cpu_busy: Some(15.0), memory_free: Some(50.0) };
-    /// Almost all of the GPU: two steps down.
+    /// Almost all of the GPU.
     const DIRE: Sample = Sample { gpu_busy: Some(99.0), cpu_busy: Some(15.0), memory_free: Some(50.0) };
     /// Between the two sets of limits: neither strain nor room to spare.
     const MIDDLING: Sample = Sample { gpu_busy: Some(65.0), cpu_busy: Some(15.0), memory_free: Some(50.0) };
@@ -416,49 +512,76 @@ mod tests {
             .collect()
     }
 
+    /// The rates at each change, for one rate per change.
+    fn single(changes: Vec<Vec<u32>>) -> Vec<u32> {
+        changes.into_iter().map(|rates| rates[0]).collect()
+    }
+
     /// A tuner already at full speed (as after a calm start).
     fn at_full_speed(now: Instant) -> Tuner {
         Tuner::new(Hold::NONE, now)
     }
 
     #[test]
-    fn the_ladder_halves_down_to_fifteen() {
-        assert_eq!(stepped(120, 1), 60);
-        assert_eq!(stepped(120, 2), 30);
-        assert_eq!(stepped(60, 1), 30);
-        assert_eq!(stepped(60, 2), 15);
-        // Between two rungs: the one below.
+    fn the_ladder_comes_down_a_quarter_or_a_third_at_a_time() {
+        assert_eq!(stepped(120, 1), 90);
+        assert_eq!(stepped(120, 2), 60);
+        assert_eq!(stepped(120, 4), 30);
+        assert_eq!(stepped(60, 1), 45);
         assert_eq!(stepped(45, 1), 30);
-        assert_eq!(stepped(30, 1), 15);
-        // Fifteen is the floor.
+        assert_eq!(stepped(30, 1), 20);
+        // Between two rungs: the one below.
+        assert_eq!(stepped(75, 1), 60);
+        // Fifteen is the floor, and the lowest hold reaches it from 120.
         assert_eq!(stepped(15, 2), 15);
+        assert_eq!(stepped(120, Hold::LOWEST), 15);
         assert_eq!(stepped(90, 0), 90);
+        // No step is more than a third.
+        for pair in RUNGS.windows(2) {
+            assert!(pair[1] * 3 >= pair[0] * 2, "{pair:?}");
+        }
     }
 
     #[test]
-    fn it_starts_held_and_steps_up_a_step_at_a_time_after_sustained_room_to_spare() {
+    fn it_starts_held_and_steps_up_a_rung_at_a_time_after_sustained_room_to_spare() {
         let mut now = Instant::now();
         let mut tuner = Tuner::new(Hold::Starting, now);
-        assert_eq!(tuner.cause(), Some(Cause::Starting));
-        assert_eq!(tuner.hold.apply(120), 30);
+        assert_eq!(tuner.cause(HIGH), Some(Cause::Starting));
+        assert_eq!(tuner.hold.apply(120), 60);
         // Room to spare from the third sample (six seconds in), but not
-        // for twenty seconds yet.
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 12, HIGH), Vec::<Vec<u32>>::new());
-        // Then up a step: 30 to 60, not straight to 120.
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 1, HIGH), vec![vec![60, 60]]);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 10, HIGH), vec![vec![120, 120]]);
-        assert_eq!(tuner.cause(), None);
+        // for twelve seconds yet.
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 8, HIGH), Vec::<Vec<u32>>::new());
+        // Then up a rung: 60 to 90, not straight to 120.
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 1, HIGH), vec![vec![90, 90]]);
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 6, HIGH), vec![vec![120, 120]]);
+        assert_eq!(tuner.cause(HIGH), None);
         assert_eq!(feed(&mut tuner, &mut now, CALM, 100, HIGH), Vec::<Vec<u32>>::new());
     }
 
     #[test]
+    fn starting_on_a_sixty_hertz_screen_holds_nothing() {
+        // On a 60 Hz screen the rates top out at 60: the start's hold
+        // changes nothing, so it's neither noted nor waited on.
+        let now = Instant::now();
+        let mut tuner = Tuner::new(Hold::Starting, now);
+        assert_eq!(tuner.cause(&[60, 60]), None);
+        assert!(!tuner.take(MIDDLING, now, &[60, 60]));
+        assert_eq!(tuner.hold, Hold::NONE);
+    }
+
+    #[test]
     fn a_step_up_that_changes_nothing_is_skipped() {
-        // Normal's rates are already one step above the start's 30: from
-        // there, the first step up is straight to them.
+        // Normal's rates are already at or under the start's 60: nothing
+        // to step up to.
         let mut now = Instant::now();
         let mut tuner = Tuner::new(Hold::Starting, now);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 13, NORMAL), vec![vec![60, 45]]);
+        assert_eq!(tuner.cause(NORMAL), None);
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 20, NORMAL), Vec::<Vec<u32>>::new());
         assert_eq!(tuner.hold, Hold::NONE);
+        // Two steps down, 60 / 45 are 30 / 20; one up is 45 / 30, and none
+        // is skipped where one rate still changes.
+        let mut tuner = Tuner::new(Hold::Steps(2), now);
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 9, NORMAL), vec![vec![45, 30]]);
     }
 
     #[test]
@@ -473,60 +596,83 @@ mod tests {
     fn a_break_in_the_room_to_spare_starts_the_wait_over() {
         let mut now = Instant::now();
         let mut tuner = Tuner::new(Hold::Starting, now);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 10, HIGH), Vec::<Vec<u32>>::new());
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 7, HIGH), Vec::<Vec<u32>>::new());
         assert_eq!(feed(&mut tuner, &mut now, MIDDLING, 1, HIGH), Vec::<Vec<u32>>::new());
         // The middling sample stays among the latest three for two more;
         // then the whole wait runs again.
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 12, HIGH), Vec::<Vec<u32>>::new());
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 1, HIGH), vec![vec![60, 60]]);
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 8, HIGH), Vec::<Vec<u32>>::new());
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 1, HIGH), vec![vec![90, 90]]);
     }
 
     #[test]
-    fn busy_steps_down_once_and_holds_there() {
+    fn busy_comes_down_a_rung_every_four_seconds_to_thirty() {
         let mut now = Instant::now();
         let mut tuner = at_full_speed(now);
         // A moment's spike isn't strain.
         assert_eq!(feed(&mut tuner, &mut now, CALM, 3, HIGH), Vec::<Vec<u32>>::new());
         assert_eq!(feed(&mut tuner, &mut now, BUSY, 1, HIGH), Vec::<Vec<u32>>::new());
-        // Two samples in a row are: 120 down to 60.
-        assert_eq!(feed(&mut tuner, &mut now, BUSY, 1, HIGH), vec![vec![60, 60]]);
-        assert_eq!(tuner.cause(), Some(Cause::Busy));
-        // Busy, not dire: it stays at 60.
+        // Two samples in a row are: 120 to 90, then a rung each four
+        // seconds while it lasts -- never a halving at once.
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 1, HIGH), vec![vec![90, 90]]);
+        assert_eq!(tuner.cause(HIGH), Some(Cause::Busy));
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 1, HIGH), Vec::<Vec<u32>>::new());
+        assert_eq!(single(feed(&mut tuner, &mut now, BUSY, 6, HIGH)), vec![60, 45, 30]);
+        // Busy, not dire: it stays at 30.
         assert_eq!(feed(&mut tuner, &mut now, BUSY, 30, HIGH), Vec::<Vec<u32>>::new());
+        assert_eq!(tuner.cause(HIGH), Some(Cause::Busy));
     }
 
     #[test]
-    fn dire_takes_the_second_step_a_few_seconds_after_the_first() {
+    fn strain_the_first_steps_relieve_stops_them() {
         let mut now = Instant::now();
         let mut tuner = at_full_speed(now);
-        // Even dire from the start: first one step...
-        assert_eq!(feed(&mut tuner, &mut now, DIRE, 2, HIGH), vec![vec![60, 60]]);
-        // ...then, four seconds on, the second: 30.
-        assert_eq!(feed(&mut tuner, &mut now, DIRE, 2, HIGH), vec![vec![30, 30]]);
-        assert_eq!(tuner.cause(), Some(Cause::VeryBusy));
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![90, 90]]);
+        // Eased to middling: it holds at 90.
+        assert_eq!(feed(&mut tuner, &mut now, MIDDLING, 50, HIGH), Vec::<Vec<u32>>::new());
+        assert_eq!(tuner.hold.apply(120), 90);
+    }
+
+    #[test]
+    fn dire_comes_down_every_two_seconds_to_fifteen() {
+        let mut now = Instant::now();
+        let mut tuner = at_full_speed(now);
+        assert_eq!(single(feed(&mut tuner, &mut now, DIRE, 8, HIGH)), vec![90, 60, 45, 30, 20, 15]);
+        assert_eq!(tuner.cause(HIGH), Some(Cause::VeryBusy));
         // That's as far as it goes.
         assert_eq!(feed(&mut tuner, &mut now, DIRE, 30, HIGH), Vec::<Vec<u32>>::new());
-        // Normal's rates, two steps down: 15 for both.
         assert_eq!(tuner.hold.apply(60), 15);
         assert_eq!(tuner.hold.apply(45), 15);
     }
 
     #[test]
-    fn calm_again_steps_back_up_a_step_at_a_time() {
+    fn busy_stops_where_the_lowest_rate_reaches_thirty() {
+        // Normal's 60 / 45: 45 / 30, and no further while merely busy.
         let mut now = Instant::now();
         let mut tuner = at_full_speed(now);
-        assert_eq!(feed(&mut tuner, &mut now, DIRE, 4, HIGH), vec![vec![60, 60], vec![30, 30]]);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 13, HIGH), vec![vec![60, 60]]);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 11, HIGH), vec![vec![120, 120]]);
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 30, NORMAL), vec![vec![45, 30]]);
+        // A rate chosen under the floor isn't held down by it either.
+        let mut tuner = at_full_speed(now);
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 30, &[15, 15]), Vec::<Vec<u32>>::new());
     }
 
     #[test]
-    fn dire_while_starting_goes_to_the_lowest_step() {
+    fn calm_again_steps_back_up_a_rung_at_a_time() {
+        let mut now = Instant::now();
+        let mut tuner = at_full_speed(now);
+        assert_eq!(single(feed(&mut tuner, &mut now, DIRE, 8, HIGH)), vec![90, 60, 45, 30, 20, 15]);
+        // Twelve seconds of room to spare for each rung (the first also
+        // waits for three calm samples).
+        assert_eq!(single(feed(&mut tuner, &mut now, CALM, 9, HIGH)), vec![20]);
+        assert_eq!(single(feed(&mut tuner, &mut now, CALM, 30, HIGH)), vec![30, 45, 60, 90, 120]);
+    }
+
+    #[test]
+    fn strain_while_starting_steps_down_from_the_start() {
         let mut now = Instant::now();
         let mut tuner = Tuner::new(Hold::Starting, now);
-        // Merely busy: the start's hold is already low enough.
-        assert_eq!(feed(&mut tuner, &mut now, BUSY, 10, NORMAL), Vec::<Vec<u32>>::new());
-        assert_eq!(feed(&mut tuner, &mut now, DIRE, 2, NORMAL), vec![vec![15, 15]]);
+        // Busy from the start: 60 to 45 to 30, and there it stays.
+        assert_eq!(single(feed(&mut tuner, &mut now, BUSY, 30, HIGH)), vec![45, 30]);
+        assert_eq!(single(feed(&mut tuner, &mut now, DIRE, 3, HIGH)), vec![20, 15]);
     }
 
     #[test]
@@ -535,9 +681,9 @@ mod tests {
         let mut tuner = at_full_speed(now);
         assert_eq!(feed(&mut tuner, &mut now, sample(10.0, 85.0), 4, HIGH), Vec::<Vec<u32>>::new());
         // The average of the latest two (85, 95) is ninety.
-        assert_eq!(feed(&mut tuner, &mut now, sample(10.0, 95.0), 1, HIGH), vec![vec![60, 60]]);
-        assert_eq!(feed(&mut tuner, &mut now, sample(10.0, 95.0), 10, HIGH), Vec::<Vec<u32>>::new());
-        assert_eq!(feed(&mut tuner, &mut now, sample(10.0, 99.0), 2, HIGH), vec![vec![30, 30]]);
+        assert_eq!(feed(&mut tuner, &mut now, sample(10.0, 95.0), 1, HIGH), vec![vec![90, 90]]);
+        assert_eq!(single(feed(&mut tuner, &mut now, sample(10.0, 95.0), 20, HIGH)), vec![60, 45, 30]);
+        assert_eq!(single(feed(&mut tuner, &mut now, sample(10.0, 99.0), 3, HIGH)), vec![20, 15]);
     }
 
     #[test]
@@ -545,9 +691,9 @@ mod tests {
         let mut now = Instant::now();
         let mut tuner = at_full_speed(now);
         let short = Sample { memory_free: Some(5.0), ..CALM };
-        assert_eq!(feed(&mut tuner, &mut now, short, 10, HIGH), vec![vec![60, 60]]);
+        assert_eq!(single(feed(&mut tuner, &mut now, short, 20, HIGH)), vec![90, 60, 45, 30]);
         let shorter = Sample { memory_free: Some(2.0), ..CALM };
-        assert_eq!(feed(&mut tuner, &mut now, shorter, 2, HIGH), vec![vec![30, 30]]);
+        assert_eq!(single(feed(&mut tuner, &mut now, shorter, 3, HIGH)), vec![20, 15]);
     }
 
     #[test]
@@ -556,23 +702,23 @@ mod tests {
         let unknown = Sample { gpu_busy: None, cpu_busy: None, memory_free: None };
         // Nothing to tell: never strained, so it doesn't stay held.
         let mut tuner = Tuner::new(Hold::Starting, now);
-        assert_eq!(feed(&mut tuner, &mut now, unknown, 13, NORMAL), vec![vec![60, 45]]);
+        assert_eq!(single(feed(&mut tuner, &mut now, unknown, 20, HIGH)), vec![90, 120]);
         // No GPU figure: the CPU still decides.
         let mut tuner = at_full_speed(now);
         let cpu_busy = Sample { gpu_busy: None, cpu_busy: Some(93.0), memory_free: Some(50.0) };
-        assert_eq!(feed(&mut tuner, &mut now, cpu_busy, 3, HIGH), vec![vec![60, 60]]);
+        assert_eq!(feed(&mut tuner, &mut now, cpu_busy, 3, HIGH), vec![vec![90, 90]]);
     }
 
     #[test]
     fn a_step_up_undone_at_once_makes_the_next_wait_longer() {
         let mut now = Instant::now();
         let mut tuner = at_full_speed(now);
-        assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![60, 60]]);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 13, HIGH), vec![vec![120, 120]]);
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![90, 90]]);
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 9, HIGH), vec![vec![120, 120]]);
         // Busy again right away: back down, and now it waits twice as long.
-        assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![60, 60]]);
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 13, HIGH), Vec::<Vec<u32>>::new());
-        assert_eq!(feed(&mut tuner, &mut now, CALM, 10, HIGH), vec![vec![120, 120]]);
+        assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![90, 90]]);
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 9, HIGH), Vec::<Vec<u32>>::new());
+        assert_eq!(feed(&mut tuner, &mut now, CALM, 6, HIGH), vec![vec![120, 120]]);
     }
 
     #[test]
@@ -580,7 +726,7 @@ mod tests {
         let mut now = Instant::now();
         let mut tuner = at_full_speed(now);
         for _ in 0..10 {
-            assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![60, 60]]);
+            assert_eq!(feed(&mut tuner, &mut now, BUSY, 2, HIGH), vec![vec![90, 90]]);
             let mut waited = 0;
             while feed(&mut tuner, &mut now, CALM, 1, HIGH).is_empty() {
                 waited += 1;
@@ -594,11 +740,52 @@ mod tests {
     }
 
     #[test]
+    fn the_refresh_rate_is_rounded_and_nonsense_ignored() {
+        assert_eq!(refresh_rate(Some(59_940)), Some(60));
+        assert_eq!(refresh_rate(Some(143_856)), Some(144));
+        assert_eq!(refresh_rate(Some(1_000)), None);
+        assert_eq!(refresh_rate(Some(u32::MAX)), Some(4_294_967));
+        assert_eq!(refresh_rate(None), None);
+    }
+
+    #[test]
+    fn nothing_draws_faster_than_the_screen() {
+        let now = Instant::now();
+        let guard = LoadGuard::new(None, now);
+        assert!(guard.set_refresh(Some(60)));
+        assert!(!guard.set_refresh(Some(60)));
+        assert_eq!(guard.capped(120), 60);
+        assert_eq!(guard.capped(45), 45);
+        // The record's "every frame" follows the screen: still that.
+        assert_eq!(guard.capped_vinyl(120), 120);
+        assert_eq!(guard.capped_vinyl(45), 45);
+        // The screen's limit is no hold.
+        assert_eq!(guard.hold(HIGH), None);
+        // Unknown: no limit.
+        guard.set_refresh(None);
+        assert_eq!(guard.capped(120), 120);
+    }
+
+    #[test]
+    fn a_held_record_draws_by_the_tick() {
+        let now = Instant::now();
+        let guard = LoadGuard::new(Some(Arc::new(Usage::default())), now);
+        guard.set_refresh(Some(144));
+        // Held to 60 while starting: below the screen's rate, by the tick.
+        assert_eq!(guard.capped_vinyl(120), 60);
+        assert_eq!(guard.hold(HIGH), Some(Cause::Starting));
+        // On a 60 Hz screen the same start holds nothing back.
+        guard.set_refresh(Some(60));
+        assert_eq!(guard.capped_vinyl(120), 120);
+        assert_eq!(guard.hold(HIGH), None);
+    }
+
+    #[test]
     fn without_measurements_it_never_holds_anything_down() {
         let now = Instant::now();
         let guard = LoadGuard::new(None, now);
-        assert_eq!(guard.hold(), None);
-        assert!(!guard.evaluate(now + Duration::from_secs(60), HIGH));
+        assert_eq!(guard.hold(HIGH), None);
+        assert!(!guard.evaluate(now + Duration::from_secs(60), HIGH, || Some(60)));
         // Switched off and on again: still nothing to measure, no hold.
         assert!(!guard.set_enabled(false, now));
         assert!(!guard.set_enabled(true, now));
@@ -609,18 +796,18 @@ mod tests {
     fn switched_off_it_lifts_the_hold_and_switched_on_starts_over() {
         let now = Instant::now();
         let guard = LoadGuard::new(Some(Arc::new(Usage::default())), now);
-        assert_eq!(guard.hold(), Some(Cause::Starting));
-        assert_eq!(guard.capped(60), 30);
+        assert_eq!(guard.hold(HIGH), Some(Cause::Starting));
+        assert_eq!(guard.capped(120), 60);
         assert_eq!(guard.capped(15), 15);
-        // No sample yet: nothing changes.
-        assert!(!guard.evaluate(now, HIGH));
+        // No sample yet: nothing changes, nor is the screen asked.
+        assert!(!guard.evaluate(now, HIGH, || unreachable!()));
         // Off: the hold goes at once; off again changes nothing.
         assert!(guard.set_enabled(false, now));
-        assert_eq!(guard.hold(), None);
+        assert_eq!(guard.hold(HIGH), None);
         assert_eq!(guard.capped(120), 120);
         assert!(!guard.set_enabled(false, now));
         // On again: held as at start.
         assert!(guard.set_enabled(true, now));
-        assert_eq!(guard.hold(), Some(Cause::Starting));
+        assert_eq!(guard.hold(HIGH), Some(Cause::Starting));
     }
 }

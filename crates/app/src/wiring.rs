@@ -1271,7 +1271,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             let settings = settings.borrow();
             // (The event poll picks its rate from these at its next tick.)
             if let Some(window) = window_weak.upgrade() {
-                let vinyl_fps = load_guard.capped(settings.vinyl_fps) as i32;
+                let vinyl_fps = load_guard.capped_vinyl(settings.vinyl_fps) as i32;
                 if vinyl_fps != window.get_vinyl_fps() {
                     // The record turns by the display's clock at 120 fps,
                     // by `vinyl_clock` below that -- not ticked meanwhile.
@@ -1290,14 +1290,14 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                     load_guard.capped(settings.vinyl_fps)
                 );
                 settings_window.set_performance_note(
-                    match load_guard.hold() {
+                    match load_guard.hold(&[settings.visualization_fps, settings.vinyl_fps]) {
                         Some(crate::load_guard::Cause::Starting) => format!(
                             "Drawing at {} fps at most while starting up, until the computer shows it has room to spare.",
                             crate::load_guard::START_FPS
                         ),
-                        Some(crate::load_guard::Cause::Busy) => format!("The system is busy, so drawing a step slower for now: {held}."),
+                        Some(crate::load_guard::Cause::Busy) => format!("The system is busy, so drawing slower for now: {held}."),
                         Some(crate::load_guard::Cause::VeryBusy) => {
-                            format!("The system is very busy, so drawing two steps slower for now: {held}.")
+                            format!("The system is very busy, so drawing slower still for now: {held}.")
                         }
                         None => String::new(),
                     }
@@ -2561,7 +2561,14 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             let settings = settings.borrow();
             [settings.visualization_fps, settings.vinyl_fps]
         };
-        if load_guard.evaluate(std::time::Instant::now(), &chosen_rates) {
+        // The screen's refresh rate, read with each load sample: no rate
+        // goes above it (frames past it are never shown).
+        let refresh = || {
+            use slint::winit_030::WinitWindowAccessor;
+            let millihertz = window.window().with_winit_window(|winit| winit.current_monitor()?.refresh_rate_millihertz());
+            crate::load_guard::refresh_rate(millihertz.flatten())
+        };
+        if load_guard.evaluate(std::time::Instant::now(), &chosen_rates, refresh) {
             apply_rates();
         }
         // Spectrum updates can arrive several per tick; only the newest is
@@ -2704,7 +2711,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         // one rhythm, so their frames and the record's are the same frames.
         let (visualization_fps, vinyl_fps) = {
             let settings = settings.borrow();
-            (load_guard.capped(settings.visualization_fps), load_guard.capped(settings.vinyl_fps))
+            (load_guard.capped(settings.visualization_fps), load_guard.capped_vinyl(settings.vinyl_fps))
         };
         // The focus view covers the panels (they aren't drawn under it):
         // only what it shows itself counts as on screen.

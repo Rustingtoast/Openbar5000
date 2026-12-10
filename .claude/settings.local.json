@@ -1,0 +1,6 @@
+{
+  "enabledMcpjsonServers": [
+    "openbar5000"
+  ],
+  "enableAllProjectMcpServers": true
+}
