@@ -26,6 +26,8 @@ symphonia = { version = "0.6", features = ["mp3", "mp2", "flac", "wav", "aiff", 
 # Opus, which Symphonia 0.6 has no decoder for: its pure-Rust one,
 # submitted upstream (pdeljanov/Symphonia#398), registered as a fallback.
 symphonia-opus = "0.1.3"
+# FLAC encoding for the converter: pure Rust, so no C toolchain needed.
+flacenc = "0.5.1"
 cpal = "0.18"
 lofty = "0.25"
 libloading = "0.8"
@@ -86,6 +88,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # a 4-minute MP3's waveform take 1.4 s to show instead of 0.5 s. The app's
 # own code stays unoptimized, to debug.
 [profile.dev.package.symphonia]
+opt-level = 3
+[profile.dev.package.flacenc]
 opt-level = 3
 [profile.dev.package.symphonia-bundle-flac]
 opt-level = 3

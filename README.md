@@ -12,6 +12,7 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet (a `.cue` next to it, or inside the FLAC), editable in Properties
 - Covers from the folder (`cover.jpg`, `folder.jpg`...) and lyrics from `.lrc` files for songs without their own
 - Playlist import and export as M3U/M3U8 and PLS files
+- A converter to FLAC or WAV (lossless, tags and cover kept; a CUE album split into its songs)
 - Auto-playlists: a playlist that's a search of the library (most played, not heard for a year, a genre and decade...), kept up to date
 - Stop after current, and shuffle by album (whole albums in a random order)
 - Last.fm scrobbling, on top of the built-in statistics, with plays made offline sent later

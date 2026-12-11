@@ -472,3 +472,25 @@ fn replaygain_tags_are_written_and_removed() {
     assert_eq!(engine::read_replaygain(&one), engine::ReplayGainTags::default());
     assert_eq!(engine::read_replaygain(&two), engine::ReplayGainTags::default());
 }
+
+/// Convert › to FLAC: the songs chosen written into the folder, progress
+/// then the outcome in the status bar; the songs themselves untouched.
+#[test]
+fn songs_are_converted_into_a_folder() {
+    let app = App::new();
+    app.past_overlays();
+    let (one, two) = (app.dir.join("rip/one.wav"), app.dir.join("rip/two.wav"));
+    tone(&one, 1);
+    tone(&two, 1);
+    let before = std::fs::read(&one).unwrap();
+    app.open(&[&one, &two]);
+    app.wait_for("both songs", |app| app.playlist_len() == 2);
+    let out = app.dir.join("FLAC");
+    app.handles.converter.start(engine::OutputFormat::Flac, vec![one.clone(), two.clone()], out.clone());
+    assert!(app.window.get_status_notice().starts_with("Converting to FLAC"), "{}", app.window.get_status_notice());
+    app.wait_for("the songs converted", |app| !app.handles.converter.running());
+    assert_eq!(app.window.get_status_notice().as_str(), "2 songs converted into FLAC.");
+    assert!(out.join("one.flac").exists() && out.join("two.flac").exists());
+    assert_eq!(std::fs::read(&one).unwrap(), before, "the song itself as it was");
+    assert_eq!(app.handles.converter.suggested_folder(&[one]), Some(out), "the next dialog starts there");
+}

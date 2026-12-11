@@ -69,6 +69,17 @@ The search box above the playlist filters it as you type.
 
 A song without a cover of its own shows the picture in its folder: `cover.jpg`, `folder.jpg`, `front.jpg`, `album.jpg` or `albumart.jpg` (or `.png`, `.jpeg`), as rippers and other players save it. For an album split into disc folders (`CD1`, `Disc 2`), the picture in the folder above is used. A song's own cover always wins.
 
+## Converting songs
+
+Select songs in the playlist, right-click and choose **Convert › to FLAC…** or **Convert › to WAV…**, then pick the folder the new files go into. The songs themselves are left as they are.
+
+- **FLAC** is lossless and about half the size of WAV. **WAV** is plain audio that any program reads.
+- Nothing is lost on the way. A lossless song (FLAC, WAV, AIFF, ALAC...) comes out the same, sample for sample, at its own bit depth (16 or 24 bits). A lossy one (MP3, AAC, Opus...) is written at 16 bits, which holds everything it has. Converting a lossy song to FLAC doesn't bring back what the lossy format left out.
+- Tags, the front cover, lyrics and ReplayGain tags go along.
+- A **CUE album** comes out as one file per song, named by number and title ("03 Song.flac"), with its tags from the sheet. This is how to split an album ripped as one file.
+- A file of the same name already in the folder is never written over: the new one is named "Song (2).flac".
+- Progress shows in the status bar. Quitting stops the conversion; the songs already done are kept.
+
 ## The media library
 
 Add your music folders in **Preferences › Media Library**. Openbar5000 watches them, so new music shows up by itself. In the **Library** panel:

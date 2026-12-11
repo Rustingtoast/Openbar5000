@@ -142,6 +142,8 @@ pub struct UiHandles {
     pub properties_editor: Rc<PropertiesEditor>,
     /// Writes ReplayGain tags (a song's right-click › ReplayGain).
     pub replaygain: Rc<crate::replaygain_tags::ReplayGainWriter>,
+    /// Converts songs (a song's right-click › Convert).
+    pub converter: Rc<crate::converter::Converter>,
     /// The track being listened to (shared with the event poll), and where
     /// its time goes: saved at quitting (see `quit`).
     listening: Rc<RefCell<Option<Listening>>>,
@@ -2021,6 +2023,25 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     }
 
     let replaygain = crate::replaygain_tags::ReplayGainWriter::new(notice.clone(), engine.clone());
+    let converter = crate::converter::Converter::new(notice.clone());
+    {
+        // The selection, if the clicked track is in it; into a folder
+        // asked for.
+        let playlist_view_state = playlist_view_state.clone();
+        let converter = converter.clone();
+        let window_weak = window.as_weak();
+        window.on_row_convert_clicked(move |index, format| {
+            let (Some(format), Some(window)) = (engine::OutputFormat::from_name(&format), window_weak.upgrade()) else { return };
+            let songs = selected_track_paths(&playlist_view_state.borrow(), index as usize);
+            let mut dialog = platform::file_dialog_over(window.window()).set_title(format!("Convert to {} into", format.label()));
+            if let Some(folder) = converter.suggested_folder(&songs) {
+                dialog = dialog.set_directory(folder);
+            }
+            if let Some(folder) = dialog.pick_folder() {
+                converter.start(format, songs, folder);
+            }
+        });
+    }
     {
         // The selection, if the clicked track is in it.
         let playlist_view_state = playlist_view_state.clone();
@@ -2939,6 +2960,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         media_keys_timer,
         properties_editor,
         replaygain,
+        converter,
         listening: listening_at_quit.0,
         store: listening_at_quit.1,
         settings: listening_at_quit.2,

@@ -365,6 +365,7 @@ export component MainWindow inherits Window {
     callback row-clicked(int);
     callback row-properties-clicked(int);
     callback row-replaygain-clicked(int, string);
+    callback row-convert-clicked(int, string);
     callback row-open-folder-clicked(int);
     callback row-remove-clicked(int);
     callback row-cut-clicked(int);
@@ -738,6 +739,7 @@ export component MainWindow inherits Window {
                 row-clicked(i) => { root.row-clicked(i); }
                 row-properties-clicked(i) => { root.row-properties-clicked(i); }
                 row-replaygain-clicked(i, scan) => { root.row-replaygain-clicked(i, scan); }
+                row-convert-clicked(i, format) => { root.row-convert-clicked(i, format); }
                 row-vinyl-clicked(i) => { root.row-vinyl-clicked(i); }
                 row-share-album-clicked(i) => { root.row-share-album-clicked(i); }
                 row-open-folder-clicked(i) => { root.row-open-folder-clicked(i); }

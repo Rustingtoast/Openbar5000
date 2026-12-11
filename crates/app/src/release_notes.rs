@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Convert to FLAC or WAV",
+        text: "Select songs, right-click \u{203a} Convert: they're written anew into a folder you choose, lossless, with their tags and cover. A CUE album comes out as one file per song.",
+        picture: "",
+    },
+    Note {
         title: "Write ReplayGain tags",
         text: "Select songs, right-click \u{203a} ReplayGain: their loudness is measured and written into the files, per song or as albums, for any player to use. CUE albums get it in their sheet.",
         picture: "",

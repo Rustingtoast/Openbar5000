@@ -306,6 +306,18 @@ pub fn read_pictures(path: &Path) -> Vec<PictureInfo> {
         .collect()
 }
 
+/// The front cover's image file, as embedded (a CUE song's: its audio
+/// file's).
+pub(crate) fn front_cover_bytes(path: &Path) -> Option<Vec<u8>> {
+    if let Some((_, track)) = crate::cue::find_cue_track(path) {
+        return front_cover_bytes(&track.file);
+    }
+    let tagged = lofty::read_from_path(path).ok()?;
+    let pictures: Vec<&Picture> = tagged.tags().iter().flat_map(|tag| tag.pictures()).collect();
+    let picture = pictures.iter().find(|p| PictureKind::Front.matches(p.pic_type()))?;
+    Some(picture.data().to_vec())
+}
+
 /// The file's technical details; what can't be read is left unknown.
 pub fn read_details(path: &Path) -> FileDetails {
     // A CUE song: its audio file's, with its own length.

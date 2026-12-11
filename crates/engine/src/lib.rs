@@ -22,6 +22,7 @@ pub mod output;
 mod background;
 mod clock;
 mod commands;
+mod convert;
 mod crossfade;
 mod cue;
 mod cue_edit;
@@ -48,6 +49,7 @@ pub use cue::{
     cue_track, cue_track_path, expand_cue_sheets, find_cue_track, is_cue_sheet, read_cue_sheet, track_exists, track_file, CueSheet,
     CueTrack, TrackDecoder, CUE_ARTWORK_NOTE, CUE_TAGS_NOTE,
 };
+pub use convert::{convert, OutputFormat};
 pub use commands::{EngineCommand, PlaybackMode, PluginEffects, TEMP_PLAYLIST_ID};
 pub use dsp::{EqualizerSettings, EQ_BANDS_HZ, EQ_BAND_COUNT, EQ_MAX_DB};
 pub use output::{default_output_device, output_devices, OutputDeviceInfo};
