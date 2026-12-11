@@ -58,7 +58,7 @@ pub const NOTES: &[Note] = &[
     },
     Note {
         title: "Crossfade",
-        text: "Let the next song fade in as the one playing fades out, for 1 to 12 seconds. Turn it on in Preferences \u{203a} Output. Songs of the same album run straight on unless you choose otherwise.",
+        text: "The next song now fades in as the one playing fades out, over 5 seconds. Make it 1 to 12 seconds, or turn it off, in Preferences \u{203a} Output. Songs of the same album run straight on unless you choose otherwise.",
         picture: "",
     },
     Note {

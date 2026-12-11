@@ -309,7 +309,7 @@ fn even_loudness_is_a_preference_and_measurements_are_kept() {
     assert!(app.store.known_loudness().iter().any(|k| k.path == song), "still kept");
 }
 
-/// Crossfade: off unless turned on, its switch, length and same-album box
+/// Crossfade: on unless turned off, its switch, length and same-album box
 /// kept across restarts, a length typed past the ends kept within them, and
 /// the length kept while it's off.
 #[test]
@@ -317,11 +317,16 @@ fn crossfade_is_a_preference_kept_across_restarts() {
     let app = App::on_disk();
     app.past_overlays();
     let settings = &app.handles.settings_window;
-    assert!(!settings.get_crossfade(), "off by default");
+    assert!(settings.get_crossfade(), "on by default");
     assert_eq!(settings.get_crossfade_seconds(), 5);
     assert!(!settings.get_crossfade_within_albums());
     assert_eq!(settings.get_crossfade_max_seconds(), 12);
 
+    // Turned off, and on again.
+    settings.invoke_crossfade_toggled(false);
+    assert!(!settings.get_crossfade());
+    app.tick(20);
+    assert!(!app.saved().crossfade);
     settings.invoke_crossfade_toggled(true);
     assert!(settings.get_crossfade());
     settings.invoke_crossfade_seconds_changed(40);
@@ -347,7 +352,7 @@ fn crossfade_is_a_preference_kept_across_restarts() {
 
 #[test]
 fn the_engine_is_told_no_fade_while_crossfading_is_off() {
-    let mut settings = crate::settings::Settings { crossfade_seconds: 8, ..Default::default() };
+    let mut settings = crate::settings::Settings { crossfade: false, crossfade_seconds: 8, ..Default::default() };
     assert_eq!(crate::audio_output::crossfade_settings(&settings).fade_seconds(), None);
     settings.crossfade = true;
     assert_eq!(crate::audio_output::crossfade_settings(&settings).fade_seconds(), Some(8.0));

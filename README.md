@@ -8,7 +8,7 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - Album-art, grouped playlist view with search
 - Real waveform seekbar (decoded peak data, not a mockup)
 - Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off
-- Crossfade (equal power, 1-12 s, off by default; songs of one album run straight on unless asked)
+- Crossfade (equal power, 1-12 s, on by default and can be switched off; songs of one album run straight on unless asked)
 - CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet
 - Live spectrum analyzer (real FFT, with channel/amplitude/FFT-size/peak-gravity settings)
 - Dark/Light/One Dark/Dracula themes, plus fully custom user-defined themes

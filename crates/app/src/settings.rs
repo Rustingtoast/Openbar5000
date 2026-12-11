@@ -35,7 +35,8 @@ pub struct Settings {
     /// Even loudness across songs (Preferences > Output; per song by
     /// default).
     pub loudness: LoudnessMode,
-    /// Crossfading songs (Preferences > Output; off by default).
+    /// Crossfading songs (Preferences > Output; on by default, a switch
+    /// there turns it off).
     pub crossfade: bool,
     /// The fade's length in seconds, 1 to `engine::MAX_CROSSFADE_SECONDS`
     /// (5 by default); kept while crossfading is off.
@@ -147,7 +148,7 @@ impl Default for Settings {
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
             loudness: LoudnessMode::default(),
-            crossfade: false,
+            crossfade: true,
             crossfade_seconds: 5,
             crossfade_within_albums: false,
             playlist_grouping: PlaylistGrouping::default(),
@@ -961,19 +962,19 @@ mod spectrum_range_tests {
     }
 
     #[test]
-    fn crossfade_defaults_off_round_trips_and_is_kept_in_range() {
+    fn crossfade_defaults_on_round_trips_and_is_kept_in_range() {
         let store = Store::open_in_memory().unwrap();
         let settings = Settings::load(&store);
-        assert!(!settings.crossfade, "off by default");
+        assert!(settings.crossfade, "on by default");
         assert_eq!(settings.crossfade_seconds, 5);
         assert!(!settings.crossfade_within_albums);
         let mut settings = settings;
-        settings.crossfade = true;
+        settings.crossfade = false;
         settings.crossfade_seconds = 6;
         settings.crossfade_within_albums = true;
         settings.save(&store);
         let loaded = Settings::load(&store);
-        assert!(loaded.crossfade);
+        assert!(!loaded.crossfade, "turned off: kept off");
         assert_eq!(loaded.crossfade_seconds, 6);
         assert!(loaded.crossfade_within_albums);
         // Saved past the ends of what's offered: kept within them.

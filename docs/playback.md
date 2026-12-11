@@ -25,7 +25,7 @@ A song is never turned up so far that it would clip (distort): if its loudest mo
 
 ## Crossfade
 
-With **Crossfade songs** ticked, as a song ends, the next one fades in under it: one fades out while the other fades in, without a gap between them. **Fade** sets how long that takes, from 1 to 12 seconds. It's off by default.
+With **Crossfade songs** ticked, as a song ends, the next one fades in under it: one fades out while the other fades in, without a gap between them. **Fade** sets how long that takes, from 1 to 12 seconds (5 at first). It's on by default: untick **Crossfade songs** to have each song start only once the last has ended.
 
 - The fade keeps the loudness steady all the way through, so there's no dip in the middle.
 - It happens when a song plays to its end. Skipping to another song changes at once.
