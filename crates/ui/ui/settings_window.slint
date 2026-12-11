@@ -95,6 +95,60 @@ component ThemeRow inherits Rectangle {
 /// One part of a Preferences page, as a card: its title, then its
 /// settings. The card's tint and edge come from the theme's text colour,
 /// so they read on light themes as on dark ones.
+/// A global hotkey's row in Integrations (see `app::global_hotkeys`).
+export struct HotkeyRow {
+    label: string,
+    /// "Ctrl+Alt+P", or "" for none.
+    combo: string,
+    /// Why it isn't working, if it isn't.
+    problem: string,
+}
+
+/// Where a hotkey is recorded: click it, press the keys. Esc leaves it as
+/// it was; Backspace on its own clears it.
+component HotkeyField inherits Rectangle {
+    in property <string> combo;
+    /// A key pressed in it: its text and the modifiers down.
+    callback pressed(string, bool, bool, bool, bool);
+    callback cleared();
+    height: 28px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: keys.has-focus ? Theme.accent.transparentize(0.8) : Theme.bg-base;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : Theme.text-muted.transparentize(0.6);
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 12px;
+        text: keys.has-focus ? "Press the keys\u{2026}" : root.combo == "" ? "None" : root.combo;
+        color: root.combo == "" && !keys.has-focus ? Theme.text-muted : Theme.text-primary;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                self.clear-focus();
+                return accept;
+            }
+            if event.text == Key.Backspace && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                root.cleared();
+                self.clear-focus();
+                return accept;
+            }
+            root.pressed(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+            accept
+        }
+    }
+    /// Recorded: done with it.
+    public function done() { keys.clear-focus(); }
+}
+
 component Section inherits Rectangle {
     in property <string> title;
     border-radius: 10px;
@@ -813,6 +867,15 @@ export component SettingsWindow inherits Window {
     callback plugins-reload-clicked();
     callback plugins-folder-clicked();
     callback plugins-docs-clicked();
+
+    // Global hotkeys, in Integrations (see `app::global_hotkeys`).
+    in property <[HotkeyRow]> hotkeys;
+    /// Whether this system has them at all; what's said when not.
+    in property <bool> hotkeys-available: true;
+    /// What happened to the last key pressed in a field ("" when fine).
+    in property <string> hotkeys-note;
+    callback hotkey-pressed(int, string, bool, bool, bool, bool) -> bool;
+    callback hotkey-cleared(int);
 
     // Media Library tab, driven by `app::media_library`.
     in property <[string]> library-folders: [];
@@ -1661,6 +1724,40 @@ export component SettingsWindow inherits Window {
                                         edited(text) => { root.lastfm-api-secret-edited(text); }
                                     }
                                 }
+                            }
+                        }
+                        Section {
+                            title: "Global hotkeys";
+                            HintText {
+                                text: root.hotkeys-available
+                                    ? "Keys that control the player while another program has the focus. Click one, press the keys; Backspace clears it."
+                                    : "This system doesn't give programs global hotkeys (a Wayland desktop): set a shortcut in its own keyboard settings instead.";
+                                more: "Each needs Ctrl, Alt or Super with it (F13 to F24 and Pause work on their own), so it doesn't take a key from every other program. A combination another program has already taken is said here.";
+                            }
+                            if root.hotkeys-available: GridLayout {
+                                spacing: 8px;
+                                for row[i] in root.hotkeys: Row {
+                                    FieldLabel { text: row.label + ":"; width: 110px; }
+                                    field := HotkeyField {
+                                        combo: row.combo;
+                                        pressed(text, ctrl, alt, shift, meta) => {
+                                            if root.hotkey-pressed(i, text, ctrl, alt, shift, meta) { field.done(); }
+                                        }
+                                        cleared => { root.hotkey-cleared(i); }
+                                    }
+                                    UnitText {
+                                        text: row.problem;
+                                        color: Theme.accent;
+                                        width: 180px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if root.hotkeys-note != "": Text {
+                                text: root.hotkeys-note;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                color: Theme.accent;
                             }
                         }
                         Section {

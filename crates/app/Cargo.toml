@@ -56,6 +56,9 @@ mlua.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Global hotkeys (Preferences > Integrations): shortcuts that work while
+# another program has the focus. Windows, macOS and X11.
+global-hotkey = "0.11"
 
 
 # OS media keys / now-playing integration (issue #17): the System Media

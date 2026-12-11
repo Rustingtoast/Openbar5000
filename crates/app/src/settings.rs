@@ -36,6 +36,8 @@ pub struct Settings {
     pub shuffle_albums: bool,
     /// The last pattern files were renamed by (see `rename_files`).
     pub rename_pattern: String,
+    /// Global hotkeys: `id=combo;...` (see `global_hotkeys`); "" for none.
+    pub global_hotkeys: String,
     /// Even loudness across songs (Preferences > Output; per song by
     /// default).
     pub loudness: LoudnessMode,
@@ -162,6 +164,7 @@ impl Default for Settings {
             playback_mode: PlaybackMode::Normal,
             shuffle_albums: false,
             rename_pattern: crate::rename_files::DEFAULT_PATTERN.to_string(),
+            global_hotkeys: String::new(),
             loudness: LoudnessMode::default(),
             crossfade: true,
             crossfade_seconds: 5,
@@ -498,6 +501,9 @@ impl Settings {
         if let Some(v) = get("rename_pattern").filter(|v| !v.trim().is_empty()) {
             settings.rename_pattern = v;
         }
+        if let Some(v) = get("global_hotkeys") {
+            settings.global_hotkeys = v;
+        }
         if let Some(v) = get("crossfade_seconds").and_then(|v| v.parse::<u32>().ok()) {
             settings.crossfade_seconds = v.clamp(1, engine::MAX_CROSSFADE_SECONDS as u32);
         }
@@ -679,6 +685,7 @@ impl Settings {
             ("crossfade", self.crossfade.to_string()),
             ("shuffle_albums", self.shuffle_albums.to_string()),
             ("rename_pattern", self.rename_pattern.clone()),
+            ("global_hotkeys", self.global_hotkeys.clone()),
             ("crossfade_seconds", self.crossfade_seconds.to_string()),
             ("crossfade_within_albums", self.crossfade_within_albums.to_string()),
             ("show_visualizations", self.show_visualizations.to_string()),

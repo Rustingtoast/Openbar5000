@@ -398,3 +398,31 @@ fn lastfm_is_connected_from_preferences() {
     assert!(app.saved().lastfm_session.is_empty() && app.saved().lastfm_user.is_empty());
     assert_eq!(app.saved().lastfm_api_key, "KEY", "the API account is kept");
 }
+
+/// Preferences > Integrations > Global hotkeys: a combination pressed in an
+/// action's field is recorded, shown and kept; a letter on its own is
+/// refused (it would be taken from every program); Backspace clears it.
+#[test]
+fn global_hotkeys_are_recorded_and_kept() {
+    let app = App::new();
+    let preferences = &app.handles.settings_window;
+    let combo_of = |row: usize| preferences.get_hotkeys().row_data(row).unwrap().combo.to_string();
+    assert_eq!(preferences.get_hotkeys().row_count(), crate::global_hotkeys::ACTIONS.len());
+    assert_eq!(combo_of(0), "", "none at first");
+
+    // Ctrl down first: still listening.
+    assert!(!preferences.invoke_hotkey_pressed(0, "\u{0011}".into(), true, false, false, false));
+    assert!(preferences.invoke_hotkey_pressed(0, "p".into(), true, true, false, false));
+    assert_eq!(combo_of(0), "Ctrl+Alt+P");
+    assert!(preferences.invoke_hotkey_pressed(2, "\u{F703}".into(), true, true, false, false));
+    assert_eq!(app.saved().global_hotkeys, "play_pause=Ctrl+Alt+P;next=Ctrl+Alt+Right");
+
+    assert!(!preferences.invoke_hotkey_pressed(1, "s".into(), false, false, false, false));
+    assert!(preferences.get_hotkeys_note().contains("on its own"), "{}", preferences.get_hotkeys_note());
+    assert_eq!(combo_of(1), "", "not taken");
+
+    preferences.invoke_hotkey_cleared(0);
+    assert_eq!(combo_of(0), "");
+    assert_eq!(app.saved().global_hotkeys, "next=Ctrl+Alt+Right");
+    assert_eq!(preferences.get_hotkeys_note().as_str(), "", "the refusal said once");
+}

@@ -15,6 +15,7 @@ mod discord_presence;
 mod demo;
 mod docs;
 mod display_power;
+mod global_hotkeys;
 mod equalizer;
 mod holiday;
 mod logo_files;

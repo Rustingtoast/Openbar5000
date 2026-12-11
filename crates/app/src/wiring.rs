@@ -144,6 +144,8 @@ pub struct UiHandles {
     pub replaygain: Rc<crate::replaygain_tags::ReplayGainWriter>,
     /// Converts songs (a song's right-click › Convert).
     pub converter: Rc<crate::converter::Converter>,
+    /// Kept for as long as the app runs: dropped, its hotkeys go.
+    pub global_hotkeys: Rc<crate::global_hotkeys::GlobalHotkeys>,
     /// The track being listened to (shared with the event poll), and where
     /// its time goes: saved at quitting (see `quit`).
     listening: Rc<RefCell<Option<Listening>>>,
@@ -2630,6 +2632,14 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let audio_output_events = audio_output.clone();
     let stop_after_current_for_poll = stop_after_current.clone();
     let window_weak_for_stop = window.as_weak();
+    // Global hotkeys (Preferences > Integrations). Tests never take keys
+    // from the desktop they run on.
+    #[cfg(not(test))]
+    let global_hotkeys = Rc::new(crate::global_hotkeys::GlobalHotkeys::new());
+    #[cfg(test)]
+    let global_hotkeys = Rc::new(crate::global_hotkeys::GlobalHotkeys::without_system());
+    crate::global_hotkeys::wire(&settings_window, &settings, &store, global_hotkeys.clone());
+    let hotkeys_for_poll = global_hotkeys.clone();
 
     // Minimized, entirely covered or on displays that are off, nothing is
     // seen: stop the spectrum's FFT, don't push visualization frames (some
@@ -2902,11 +2912,12 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         }
         track_panels.poll(&window);
         lyrics_editor.poll(&window, &track_panels, position);
-        let actions: Vec<MediaAction> = media_keys
+        let mut actions: Vec<MediaAction> = media_keys
             .borrow()
             .as_ref()
             .map(|media| std::iter::from_fn(|| media.try_recv()).collect())
             .unwrap_or_default();
+        actions.extend(std::iter::from_fn(|| hotkeys_for_poll.try_recv()));
         for action in actions {
             let shown = skin.as_ref().map_or(window.window(), |skin| skin.window());
             apply_media_action(&window, shown, &clock, action);
@@ -2962,6 +2973,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         properties_editor,
         replaygain,
         converter,
+        global_hotkeys,
         listening: listening_at_quit.0,
         store: listening_at_quit.1,
         settings: listening_at_quit.2,
@@ -3898,6 +3910,11 @@ fn apply_media_action(window: &MainWindow, shown: &slint::Window, clock: &Playba
         }
         MediaAction::SeekTo(position) => window.invoke_seek_requested(position.as_secs_f32()),
         MediaAction::SetVolume(volume) => {
+            window.set_volume(volume);
+            window.invoke_volume_changed(volume);
+        }
+        MediaAction::ChangeVolume(by) => {
+            let volume = (window.get_volume() + by).clamp(0.0, 1.0);
             window.set_volume(volume);
             window.invoke_volume_changed(volume);
         }

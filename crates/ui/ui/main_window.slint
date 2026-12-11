@@ -10,7 +10,7 @@ import { NowPlayingBar, AlbumArtView } from "now_playing.slint";
 import { VinylView } from "vinyl_view.slint";
 import { PropertiesWindow, PropertyField, DetailRow, ArtworkRow } from "properties_window.slint";
 import { AboutWindow } from "about_window.slint";
-import { SettingsWindow, PluginRow, ThemeListEntry, LogoOption } from "settings_window.slint";
+import { SettingsWindow, PluginRow, ThemeListEntry, LogoOption, HotkeyRow } from "settings_window.slint";
 import { LogoPreviewWindow, LogoVersion } from "logo_preview_window.slint";
 import { ThemeEditorWindow } from "theme_editor_window.slint";
 import { LyricsEditorWindow } from "lyrics_editor_window.slint";
@@ -105,7 +105,7 @@ export struct PanelChoice {
     label: string,
 }
 
-export { SegmentText, PluginPanelData, PluginPart, QueueRow, Vfd, PropertyField, DetailRow, ArtworkRow, LibraryRow, PlaylistManagerWindow, PlaylistManagerRow, PlaylistRow, PropertiesWindow, AboutWindow, SettingsWindow, ThemeListEntry, PluginRow, ThemeEditorWindow, LyricsEditorWindow, CrashReportWindow, ColorPickerWindow, LogoPreviewWindow, LogoVersion, LogoOption, StatsWindow, StatRow, StatBar, YearReview, WhatsNewItem, DocsWindow, DocBlock, Theme }
+export { SegmentText, PluginPanelData, PluginPart, QueueRow, Vfd, PropertyField, DetailRow, ArtworkRow, LibraryRow, PlaylistManagerWindow, PlaylistManagerRow, PlaylistRow, PropertiesWindow, AboutWindow, SettingsWindow, ThemeListEntry, PluginRow, HotkeyRow, ThemeEditorWindow, LyricsEditorWindow, CrashReportWindow, ColorPickerWindow, LogoPreviewWindow, LogoVersion, LogoOption, StatsWindow, StatRow, StatBar, YearReview, WhatsNewItem, DocsWindow, DocBlock, Theme }
 
 export component MainWindow inherits Window {
     // Set from Cargo.toml's version at startup (see `app::wiring`).

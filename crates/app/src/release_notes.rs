@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Global hotkeys",
+        text: "Preferences \u{203a} Integrations \u{203a} Global hotkeys: play, pause, skip, seek and change the volume from any program, a game included. Click a field and press the keys.",
+        picture: "",
+    },
+    Note {
         title: "Rename files by their tags",
         text: "Select songs, right-click \u{203a} Rename by Tags: a pattern like %tracknumber% - %title% names the files, with a preview. Playlists, play counts and history follow them.",
         picture: "",

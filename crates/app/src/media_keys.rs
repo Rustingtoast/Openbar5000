@@ -41,6 +41,8 @@ pub enum MediaAction {
     SeekTo(Duration),
     /// 0.0 to 1.0.
     SetVolume(f32),
+    /// Up (or down, negative) by this much of the whole range.
+    ChangeVolume(f32),
     Raise,
     Quit,
 }
