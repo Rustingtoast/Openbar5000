@@ -231,7 +231,7 @@ impl FileDetails {
 pub fn read_tag_fields(path: &Path) -> Result<Vec<(TagField, String)>, String> {
     // A CUE song: its tags as the sheet gives them (shown, not edited).
     if crate::cue::cue_track(path).is_some() {
-        let (sheet, _) = crate::cue::find_cue_track(path).ok_or("the CUE sheet or its song isn't there")?;
+        let (sheet, track) = crate::cue::find_cue_track(path).ok_or("the CUE sheet or its song isn't there")?;
         let m = crate::load_metadata(path);
         let total = sheet.tracks.len().to_string();
         return Ok(TagField::ALL
@@ -247,9 +247,11 @@ pub fn read_tag_fields(path: &Path) -> Result<Vec<(TagField, String)>, String> {
                     TagField::AlbumArtist => m.album_artist.clone(),
                     TagField::TrackNumber => m.track_number.map(|n| n.to_string()).unwrap_or_default(),
                     TagField::TrackTotal => total.clone(),
-                    TagField::Performer | TagField::DiscNumber | TagField::DiscTotal | TagField::Comment | TagField::Year => {
-                        String::new()
-                    }
+                    TagField::Performer => track.performer.clone(),
+                    TagField::DiscNumber => m.disc_number.map(|n| n.to_string()).unwrap_or_default(),
+                    TagField::DiscTotal => sheet.total_discs.map(|n| n.to_string()).unwrap_or_default(),
+                    TagField::Comment => sheet.comment.clone(),
+                    TagField::Year => String::new(),
                 };
                 (field, value)
             })

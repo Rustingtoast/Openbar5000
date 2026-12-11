@@ -30,6 +30,16 @@ pub struct CueSheet {
     pub date: String,
     /// `REM GENRE`.
     pub genre: String,
+    /// `REM COMPOSER` before the first track.
+    pub composer: String,
+    /// `REM COMMENT`.
+    pub comment: String,
+    /// `REM DISCNUMBER` and `REM TOTALDISCS`: which disc of an album
+    /// ripped one sheet a disc this is.
+    pub disc_number: Option<u32>,
+    pub total_discs: Option<u32>,
+    /// `CATALOG`: the disc's barcode (UPC/EAN).
+    pub catalog: String,
     /// `REM REPLAYGAIN_ALBUM_GAIN`, in dB.
     pub album_gain: Option<f32>,
     /// `REM REPLAYGAIN_ALBUM_PEAK`.
@@ -51,6 +61,10 @@ pub struct CueTrack {
     pub performer: String,
     /// `SONGWRITER`.
     pub songwriter: String,
+    /// `REM COMPOSER` within the track.
+    pub composer: String,
+    /// `ISRC`: the recording's international code.
+    pub isrc: String,
     /// Where it starts in the file: its `INDEX 01`.
     pub start: Duration,
     /// Where it ends: the next song's `INDEX 01` in the same file (its
@@ -299,6 +313,11 @@ fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
                 match (key.as_str(), current.as_mut()) {
                     ("DATE", None) => sheet.date = value,
                     ("GENRE", None) => sheet.genre = value,
+                    ("COMMENT", None) => sheet.comment = value,
+                    ("COMPOSER", None) => sheet.composer = value,
+                    ("COMPOSER", Some((t, _))) => t.composer = value,
+                    ("DISCNUMBER", _) => sheet.disc_number = value.trim().parse().ok().filter(|n| *n > 0),
+                    ("TOTALDISCS", _) => sheet.total_discs = value.trim().parse().ok().filter(|n| *n > 0),
                     ("REPLAYGAIN_ALBUM_GAIN", _) => sheet.album_gain = number(&value),
                     ("REPLAYGAIN_ALBUM_PEAK", _) => sheet.album_peak = number(&value),
                     ("REPLAYGAIN_TRACK_GAIN", Some((t, _))) => t.track_gain = number(&value),
@@ -306,8 +325,13 @@ fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
                     _ => {}
                 }
             }
-            // FLAGS, ISRC, CATALOG, PREGAP, POSTGAP, CDTEXTFILE: nothing
-            // to play by.
+            "ISRC" => {
+                if let Some((track, _)) = current.as_mut() {
+                    track.isrc = arg(1);
+                }
+            }
+            "CATALOG" => sheet.catalog = arg(1),
+            // FLAGS, PREGAP, POSTGAP, CDTEXTFILE: nothing to play by.
             _ => {}
         }
     }
@@ -555,6 +579,28 @@ FILE "album.flac" WAVE
         assert!((third.start.as_secs_f64() - (450.0 + 37.0 / 75.0)).abs() < 1e-6);
         assert_eq!(third.end, None, "plays to the file's end");
         assert_eq!(third.performer, "", "not given: the album's, where it's used");
+    }
+
+    /// The rest of what sheets say: the disc of a set, the composer, the
+    /// barcode and each recording's code.
+    #[test]
+    fn discs_composers_and_codes_are_read() {
+        let text = "REM DISCNUMBER 2\nREM TOTALDISCS 3\nREM COMPOSER \"J. S. Bach\"\nREM COMMENT \"ExactAudioCopy v1.6\"\n\
+                    CATALOG 0602537000000\nFILE \"cd2.flac\" WAVE\n\
+                    TRACK 01 AUDIO\n  ISRC DEA123456789\n  REM COMPOSER \"Someone Else\"\n  INDEX 01 00:00:00\n\
+                    TRACK 02 AUDIO\n  INDEX 01 01:00:00\n";
+        let sheet = parse_cue(text, Path::new("/m")).unwrap();
+        assert_eq!((sheet.disc_number, sheet.total_discs), (Some(2), Some(3)));
+        assert_eq!(sheet.composer, "J. S. Bach");
+        assert_eq!(sheet.comment, "ExactAudioCopy v1.6");
+        assert_eq!(sheet.catalog, "0602537000000");
+        assert_eq!(sheet.tracks[0].isrc, "DEA123456789");
+        assert_eq!(sheet.tracks[0].composer, "Someone Else");
+        assert_eq!(sheet.tracks[1].composer, "", "the album's, where it's used");
+        // Nonsense numbers: none.
+        let odd = parse_cue("REM DISCNUMBER zero\nREM TOTALDISCS 0\nFILE a.wav WAVE\nTRACK 1 AUDIO\nINDEX 01 00:00:00\n", Path::new("/m"));
+        let odd = odd.unwrap();
+        assert_eq!((odd.disc_number, odd.total_discs), (None, None));
     }
 
     /// Two files: each song ends at the next in its own file; the last of

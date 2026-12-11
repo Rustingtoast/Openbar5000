@@ -468,9 +468,15 @@ impl PropertiesEditor {
             row("Folder name", file.parent().map(|p| p.display().to_string()).unwrap_or_default()),
             row("File path", file.display().to_string()),
         ];
-        if let Some((_, track)) = &cue {
+        if let Some((sheet, track)) = &cue {
             rows.push(row("CUE sheet", engine::track_file(path).display().to_string()));
             rows.push(row("Track", track.number.to_string()));
+            if !track.isrc.is_empty() {
+                rows.push(row("ISRC", track.isrc.clone()));
+            }
+            if !sheet.catalog.is_empty() {
+                rows.push(row("Catalog number", sheet.catalog.clone()));
+            }
         }
         rows.extend([
             row("File size", format_size(details.size)),

@@ -102,6 +102,19 @@ fn a_cue_songs_tags_come_from_its_sheet() {
     assert_eq!(songs[0].replaygain.track_gain, Some(6.0));
     assert_eq!(songs[1].replaygain.track_gain, None);
 
+    // Two discs, a sheet each: told apart by their disc numbers, with the
+    // composer from the sheet.
+    let disc2 = dir.join("disc2.cue");
+    std::fs::write(&disc2, format!("REM DISCNUMBER 2\nREM TOTALDISCS 2\nREM COMPOSER \"Composer\"\n{SHEET}")).unwrap();
+    let second_disc = load_metadata(&cue_track_path(&disc2, 1));
+    assert_eq!((second_disc.disc_number, second_disc.track_number), (Some(2), Some(1)));
+    assert_eq!(second_disc.composer, "Composer");
+    assert_eq!(songs[0].disc_number, None, "a sheet without: the file's (none)");
+    let fields = read_tag_fields(&cue_track_path(&disc2, 2)).unwrap();
+    let field = |f: TagField| fields.iter().find(|(k, _)| *k == f).unwrap().1.clone();
+    assert_eq!((field(TagField::DiscNumber).as_str(), field(TagField::DiscTotal).as_str()), ("2", "2"));
+    assert_eq!(field(TagField::Performer), "A Guest");
+
     // The library's and the Properties window's view agree.
     let library = read_library_tags(&cue_track_path(&sheet, 2));
     assert_eq!((library.title.as_str(), library.album.as_str(), library.track_number), ("Middle", "One File", Some(2)));
