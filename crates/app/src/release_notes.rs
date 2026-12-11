@@ -63,7 +63,12 @@ pub const NOTES: &[Note] = &[
     },
     Note {
         title: "CUE sheets",
-        text: "Albums ripped as one big file with a .cue sheet now play as their songs: each with its own title, length, waveform and loudness, one after the other with no gap. Open the .cue file, or add its folder.",
+        text: "Albums ripped as one big file with a .cue sheet now play as their songs: each with its own title, length, waveform and loudness, one after the other with no gap. Open the .cue file, or add its folder. A FLAC with its sheet inside works too, and a song's tags can be changed in Properties: they're saved into the sheet.",
+        picture: "",
+    },
+    Note {
+        title: "Covers and lyrics from files",
+        text: "A song without a cover of its own shows the cover.jpg or folder.jpg in its folder, and one without lyrics shows the .lrc file next to it. A CUE song's lyrics are saved in an .lrc file of their own.",
         picture: "",
     },
     Note {

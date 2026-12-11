@@ -1,6 +1,6 @@
 //! Albums ripped as one file with a CUE sheet, in the app: opened as their
 //! songs, kept in the playlist across a restart, their lyrics in `.lrc`
-//! files, and shown -- not edited -- in Properties.
+//! files, and their tags edited into their sheets from Properties.
 
 use super::*;
 use slint::Model;
@@ -57,7 +57,7 @@ fn a_sheet_opens_as_its_songs_and_is_kept_across_a_restart() {
 }
 
 #[test]
-fn a_cue_songs_properties_are_shown_but_not_edited() {
+fn a_cue_songs_tags_are_edited_into_its_sheet() {
     let app = App::new();
     app.past_overlays();
     let sheet = album(&app);
@@ -65,18 +65,27 @@ fn a_cue_songs_properties_are_shown_but_not_edited() {
     app.window.invoke_row_properties_clicked(1);
     let properties = &app.handles.properties_window;
     assert!(properties.window().is_visible());
-    assert!(properties.get_tags_locked().contains("CUE sheet"), "{}", properties.get_tags_locked());
+    assert_eq!(properties.get_tags_locked().as_str(), "");
+    assert!(properties.get_artwork_locked().contains("CUE sheet"), "{}", properties.get_artwork_locked());
     let fields: Vec<_> = properties.get_fields().iter().collect();
+    let index = |label: &str| fields.iter().position(|f| f.label == label).unwrap() as i32;
     let value = |label: &str| fields.iter().find(|f| f.label == label).map(|f| f.value.to_string()).unwrap_or_default();
     assert_eq!(value("Track Title"), "The Hit");
     assert_eq!(value("Album Title"), "Live Album");
     assert_eq!(value("Album Artist"), "The Band");
 
-    // Edits are refused: nothing to save.
-    properties.invoke_field_edited(1, "Changed".into());
-    assert!(!properties.get_dirty());
+    // Its artwork is the album file's: not changed here.
     properties.invoke_artwork_remove(0);
     assert!(!properties.get_dirty());
+    // Its title and genre: saved into the sheet, shown in the playlist.
+    properties.invoke_field_edited(index("Track Title"), "The Big Hit".into());
+    properties.invoke_field_edited(index("Genre"), "Live".into());
+    properties.invoke_apply_clicked();
+    app.wait_for("saved", |app| !app.handles.properties_window.get_busy() && !app.handles.properties_window.get_dirty());
+    let text = std::fs::read_to_string(&sheet).unwrap();
+    assert!(text.contains("TITLE \"The Big Hit\"") && text.contains("REM GENRE \"Live\""), "{text}");
+    app.wait_for("the new title", |app| app.titles().get(1).map(String::as_str) == Some("The Big Hit"));
+    assert_eq!(app.titles()[2], "Encore", "the other songs untouched");
 
     // Details: the audio file it's in, and the sheet.
     let details: Vec<_> = properties.get_details().iter().collect();

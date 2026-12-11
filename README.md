@@ -9,7 +9,8 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - Real waveform seekbar (decoded peak data, not a mockup)
 - Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off
 - Crossfade (equal power, 1-12 s, on by default and can be switched off; songs of one album run straight on unless asked)
-- CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet
+- CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet (a `.cue` next to it, or inside the FLAC), editable in Properties
+- Covers from the folder (`cover.jpg`, `folder.jpg`...) and lyrics from `.lrc` files for songs without their own
 - Playlist import and export as M3U/M3U8 and PLS files
 - Last.fm scrobbling, on top of the built-in statistics, with plays made offline sent later
 - Live spectrum analyzer (real FFT, with channel/amplitude/FFT-size/peak-gravity settings)

@@ -39,13 +39,17 @@ With **Crossfade songs** ticked, as a song ends, the next one fades in under it:
 Some albums are ripped as **one audio file**, with a small text file next to it, a **CUE sheet** (`.cue`), saying where each song starts and what it's called. Openbar5000 plays such an album as its separate songs.
 
 - **Open the `.cue` file** (File › Open), or add the folder it's in. The album shows up as its songs, each with its own title, number and length. The big audio file itself isn't added a second time.
+- A `.flac` file with its sheet **inside** (a `CUESHEET` tag, or FLAC's own cue sheet) plays as its songs too: open the `.flac`. If there's also a `.cue` next to it, the `.cue` is used.
 - The media library finds CUE albums in your music folders the same way.
 - Each song plays just its own part of the file: its own progress bar, waveform, loudness and play count.
 - Songs follow on without a gap, as on the disc.
-- The tags come from the sheet: the album, artist, date, genre and each song's title and performer. The cover is the audio file's.
+- The tags come from the sheet: the album, artist, date, genre, comment, disc number, composer and each song's title and performer. Two discs of an album (`REM DISCNUMBER 1` and `2`) are told apart. Properties › Details shows a song's ISRC and the album's catalog number when the sheet has them.
+- The cover is the audio file's, or, when it has none, the image in its folder (see [Covers from the folder](playlists-and-library.md#covers-from-the-folder)).
 - A sheet that names a `.wav` file whose album was converted to `.flac` since still works: Openbar5000 looks for the same name with another audio extension.
 
-A CUE song's tags can't be changed in **Properties**, and lyrics can't be saved into it: all its songs share one audio file, and their tags are the sheet's. Edit the `.cue` file in a text editor instead. **Properties › Details** shows which audio file and sheet the song comes from.
+A CUE song's tags can be changed in **Properties**: they're saved into the `.cue` file. The title, artist and composer are the song's; the album, album artist, date, genre, comment and disc are the whole album's, so changing them for one song changes them for all its songs. Everything else in the sheet stays as it was. The track number can't be changed (it's the song's place in the sheet), and neither can the artwork (it's the album file's). A sheet inside a `.flac` is shown but not changed.
+
+A CUE song's lyrics are saved in a file of their own next to the sheet: song 3 of `Album.cue` gets `Album.03.lrc`. **Properties › Details** shows which audio file and sheet the song comes from.
 
 ## Next
 

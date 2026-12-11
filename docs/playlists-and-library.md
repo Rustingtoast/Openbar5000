@@ -40,6 +40,10 @@ The search box above the playlist filters it as you type.
 
 **Properties** (right-click a song, or **Edit › Properties**) shows a song's tags and technical details, and lets you edit the tags.
 
+## Covers from the folder
+
+A song without a cover of its own shows the picture in its folder: `cover.jpg`, `folder.jpg`, `front.jpg`, `album.jpg` or `albumart.jpg` (or `.png`, `.jpeg`), as rippers and other players save it. For an album split into disc folders (`CD1`, `Disc 2`), the picture in the folder above is used. A song's own cover always wins.
+
 ## The media library
 
 Add your music folders in **Preferences › Media Library**. Openbar5000 watches them, so new music shows up by itself. In the **Library** panel:

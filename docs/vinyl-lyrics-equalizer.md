@@ -44,6 +44,8 @@ To add or fix lyrics, click **Add lyrics** or **Edit lyrics** in the panel. In t
 - **Alt+Left / Alt+Right** skip back and forward.
 - All the timestamps can be shifted by a tenth of a second at a time.
 
+Lyrics are saved into the song file. A song with an `.lrc` file of the same name next to it (`Song.lrc` beside `Song.flac`, as lyrics downloaders save them) shows that file's lyrics when the song has none of its own, and edits to them are saved back to that file. Songs whose files can't hold lyrics, and the songs of a [CUE sheet](playback.md#cue-sheets), keep theirs in an `.lrc` file. A `.txt` file of the same name works too.
+
 ## The equalizer
 
 **Playback › Equalizer › Enable Equalizer** turns it on, and **Equalizer Settings** opens its bands and presets. The **Vintage equalizer** panel shows it as a hardware unit. Its defaults are in **Preferences › Equalizer**.

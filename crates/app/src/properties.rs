@@ -304,22 +304,22 @@ impl PropertiesEditor {
 
         let weak = Rc::downgrade(&editor);
         window.on_field_edited(move |index, text| {
-            // Shown read-only (a CUE sheet's songs): nothing to change.
+            // Shown read-only (a sheet inside a FLAC): nothing to change.
             if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
                 editor.field_edited(index, &text);
             }
         });
         let weak = Rc::downgrade(&editor);
         window.on_artwork_add(move |index| {
-            // Shown read-only (a CUE sheet's songs): nothing to change.
-            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
+            // A CUE sheet's songs: their artwork is the album file's.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty() && editor.window.get_artwork_locked().is_empty()) {
                 editor.add_picture(index);
             }
         });
         let weak = Rc::downgrade(&editor);
         window.on_artwork_remove(move |index| {
-            // Shown read-only (a CUE sheet's songs): nothing to change.
-            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
+            // A CUE sheet's songs: their artwork is the album file's.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty() && editor.window.get_artwork_locked().is_empty()) {
                 editor.remove_picture(index);
             }
         });
@@ -439,9 +439,12 @@ impl PropertiesEditor {
 
         self.show_details(&first, paths.len());
         self.show_pictures(&first);
-        // Songs of a CUE sheet: their tags are the sheet's, not the file's.
-        let locked = paths.iter().any(|path| engine::cue_track(path).is_some());
-        self.window.set_tags_locked(if locked { engine::CUE_TAGS_NOTE } else { "" }.into());
+        // Songs of a CUE sheet: their tags are saved into the sheet (one
+        // inside a FLAC can't be), their artwork is the album file's.
+        let cue_songs: Vec<_> = paths.iter().filter_map(|path| engine::cue_track(path)).collect();
+        let tags_locked = cue_songs.iter().any(|(sheet, _)| !engine::is_cue_sheet(sheet));
+        self.window.set_tags_locked(if tags_locked { engine::CUE_TAGS_NOTE } else { "" }.into());
+        self.window.set_artwork_locked(if cue_songs.is_empty() { "" } else { engine::CUE_ARTWORK_NOTE }.into());
         let status = if per_file.len() < paths.len() {
             "Some files' tags couldn't be read.".to_string()
         } else if paths.len() > 1 {

@@ -229,7 +229,7 @@ impl FileDetails {
 
 /// Every field's current value ("" when unset).
 pub fn read_tag_fields(path: &Path) -> Result<Vec<(TagField, String)>, String> {
-    // A CUE song: its tags as the sheet gives them (shown, not edited).
+    // A CUE song: its tags as the sheet gives them.
     if crate::cue::cue_track(path).is_some() {
         let (sheet, track) = crate::cue::find_cue_track(path).ok_or("the CUE sheet or its song isn't there")?;
         let m = crate::load_metadata(path);
@@ -396,8 +396,12 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
     if edit.is_empty() {
         return Ok(());
     }
+    // A CUE song: its fields go into its sheet; it has no pictures of its own.
     if crate::cue::cue_track(path).is_some() {
-        return Err(crate::cue::CUE_TAGS_NOTE.into());
+        if !edit.pictures.is_empty() {
+            return Err(crate::cue::CUE_ARTWORK_NOTE.into());
+        }
+        return crate::cue_edit::edit_cue_song(path, &edit.fields);
     }
     let kind = file_type(path).ok_or("not a recognised audio file")?;
     if !matches!(kind, FileType::Flac | FileType::Mpeg | FileType::Wav | FileType::Aiff | FileType::Mp4) {

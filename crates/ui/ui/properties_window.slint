@@ -271,6 +271,9 @@ export component PropertiesWindow inherits Window {
     /// Why the tags and artwork can't be changed (songs of a CUE sheet,
     /// whose tags are the sheet's) -- or "" when they can.
     in property <string> tags-locked;
+    // Why the artwork can't be changed ("" when it can): a CUE sheet's
+    // songs share their album file's.
+    in property <string> artwork-locked;
 
     // The Vinyl tab (issue #40, see `app::vinyl_style`): the record's look
     // on the VNL panel, for the album or just this song.
@@ -440,63 +443,78 @@ export component PropertiesWindow inherits Window {
 
             Tab {
                 title: "Artwork";
-                ListView {
-                    for slot[i] in root.artwork: Rectangle {
-                        height: 96px;
-                        background: Math.mod(i, 2) == 1 ? Theme.bg-sunken.transparentize(0.5) : transparent;
-                        HorizontalLayout {
-                            padding: 8px;
-                            spacing: 12px;
-                            Text {
-                                text: slot.label;
-                                width: 100px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                color: Theme.text-primary;
-                            }
-                            Rectangle {
-                                width: 80px;
-                                border-radius: 4px;
-                                background: Theme.bg-sunken;
-                                clip: true;
-                                if slot.present: Image {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    source: slot.picture;
-                                    image-fit: contain;
-                                }
-                                if !slot.present: Text {
-                                    text: "+";
-                                    font-size: 28px;
-                                    horizontal-alignment: center;
+                VerticalLayout {
+                    if root.artwork-locked != "" && root.tags-locked == "": Text {
+                        text: root.artwork-locked;
+                        wrap: word-wrap;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                    if root.tags-locked != "": Text {
+                        text: root.tags-locked;
+                        wrap: word-wrap;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for slot[i] in root.artwork: Rectangle {
+                            height: 96px;
+                            background: Math.mod(i, 2) == 1 ? Theme.bg-sunken.transparentize(0.5) : transparent;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 12px;
+                                Text {
+                                    text: slot.label;
+                                    width: 100px;
+                                    font-weight: 600;
                                     vertical-alignment: center;
-                                    color: Theme.text-muted;
+                                    color: Theme.text-primary;
                                 }
-                                TouchArea {
-                                    enabled: root.tags-locked == "";
-                                    mouse-cursor: self.enabled ? pointer : default;
-                                    clicked => { root.artwork-add(i); }
-                                }
-                            }
-                            Text {
-                                horizontal-stretch: 1;
-                                text: slot.info;
-                                vertical-alignment: center;
-                                color: slot.present ? Theme.text-primary : Theme.text-muted;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Button {
-                                        text: slot.present ? "Replace\u{2026}" : "Add\u{2026}";
-                                        enabled: root.tags-locked == "";
+                                Rectangle {
+                                    width: 80px;
+                                    border-radius: 4px;
+                                    background: Theme.bg-sunken;
+                                    clip: true;
+                                    if slot.present: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: slot.picture;
+                                        image-fit: contain;
+                                    }
+                                    if !slot.present: Text {
+                                        text: "+";
+                                        font-size: 28px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        color: Theme.text-muted;
+                                    }
+                                    TouchArea {
+                                        enabled: root.tags-locked == "" && root.artwork-locked == "";
+                                        mouse-cursor: self.enabled ? pointer : default;
                                         clicked => { root.artwork-add(i); }
                                     }
-                                    Button {
-                                        text: "\u{00d7}";
-                                        enabled: slot.present && root.tags-locked == "";
-                                        clicked => { root.artwork-remove(i); }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: slot.info;
+                                    vertical-alignment: center;
+                                    color: slot.present ? Theme.text-primary : Theme.text-muted;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Button {
+                                            text: slot.present ? "Replace\u{2026}" : "Add\u{2026}";
+                                            enabled: root.tags-locked == "" && root.artwork-locked == "";
+                                            clicked => { root.artwork-add(i); }
+                                        }
+                                        Button {
+                                            text: "\u{00d7}";
+                                            enabled: slot.present && root.tags-locked == "" && root.artwork-locked == "";
+                                            clicked => { root.artwork-remove(i); }
+                                        }
                                     }
                                 }
                             }

@@ -123,9 +123,14 @@ pub fn track_exists(path: &Path) -> bool {
     }
 }
 
-/// Why a CUE song's tags, lyrics and pictures can't be written: its songs
-/// share one audio file, and its tags are the sheet's.
-pub const CUE_TAGS_NOTE: &str = "This song is part of a CUE sheet: its tags come from the sheet, so change them there.";
+/// Why the tags of a song of a sheet inside a FLAC can't be written: the
+/// sheet is in the album's one file.
+pub const CUE_TAGS_NOTE: &str = "This song's CUE sheet is inside its audio file: its tags are shown, not changed.";
+
+/// Why a CUE song's pictures can't be changed: its songs share one audio
+/// file (and their folder's cover).
+pub const CUE_ARTWORK_NOTE: &str =
+    "This song is part of a CUE sheet: its artwork is the album file's or its folder's, so change it there.";
 
 /// The first of `values` that isn't empty (trimmed), else "".
 pub(crate) fn first_given<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
