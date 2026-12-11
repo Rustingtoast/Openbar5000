@@ -141,7 +141,7 @@ pub fn read_cue_sheet(path: &Path) -> Result<CueSheet, String> {
 /// The sheet's text: UTF-8 (with or without its byte-order mark), else --
 /// as sheets made by older Windows rippers are -- Windows-1252, whose
 /// accented letters are Latin-1's.
-fn decode_text(bytes: &[u8]) -> String {
+pub(crate) fn decode_text(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),

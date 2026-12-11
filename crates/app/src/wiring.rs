@@ -1900,6 +1900,52 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
 
     {
         let window_weak = window.as_weak();
+        let playlists = playlists.clone();
+        let notice = notice.clone();
+        window.on_import_playlist_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let Some(path) = platform::file_dialog_over(window.window())
+                .set_title("Import a playlist")
+                .add_filter("Playlists", engine::PLAYLIST_FILE_EXTENSIONS)
+                .pick_file()
+            else {
+                return;
+            };
+            match playlists.import(&path) {
+                Ok(said) | Err(said) => notice.show(said),
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let playlist_view_state = playlist_view_state.clone();
+        let notice = notice.clone();
+        window.on_export_playlist_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            // What's shown: a named playlist, or the library's songs.
+            let tracks = playlist_view_state.borrow().tracks.clone();
+            if tracks.is_empty() {
+                notice.show("Nothing to export: the playlist is empty.");
+                return;
+            }
+            let Some(path) = platform::file_dialog_over(window.window())
+                .set_title("Export the playlist")
+                .set_file_name(crate::playlists::export_file_name(&window.get_playlist_name()))
+                .add_filter("M3U playlist", &["m3u8", "m3u"])
+                .add_filter("PLS playlist", &["pls"])
+                .save_file()
+            else {
+                return;
+            };
+            match crate::playlists::export(&path, &tracks) {
+                Ok(said) | Err(said) => notice.show(said),
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
         let engine = engine.clone();
         let playlists = playlists.clone();
         window.on_open_folder_clicked(move || {

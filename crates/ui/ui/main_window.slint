@@ -385,6 +385,10 @@ export component MainWindow inherits Window {
     callback playlist-chosen(int);
     callback new-playlist-clicked();
     callback playlist-manager-clicked();
+    /// File > Import Playlist… / Export Playlist… (M3U, M3U8, PLS): a
+    /// playlist file made a playlist, or the one shown saved as one.
+    callback import-playlist-clicked();
+    callback export-playlist-clicked();
     callback send-to-playlist(int, int);
     callback send-to-new-playlist(int);
 
@@ -548,6 +552,8 @@ export component MainWindow inherits Window {
             MenuSeparator {}
             MenuItem { title: "New Playlist"; activated => { root.new-playlist-clicked(); } }
             MenuItem { title: "Playlist Manager..."; activated => { root.playlist-manager-clicked(); } }
+            MenuItem { title: "Import Playlist..."; activated => { root.import-playlist-clicked(); } }
+            MenuItem { title: "Export Playlist..."; activated => { root.export-playlist-clicked(); } }
             MenuSeparator {}
             MenuItem { title: "Preferences..."; activated => { root.settings-clicked(); } }
             MenuSeparator {}
@@ -699,6 +705,8 @@ export component MainWindow inherits Window {
                 playlist-chosen(i) => { root.playlist-chosen(i); }
                 new-playlist-clicked => { root.new-playlist-clicked(); }
                 playlist-manager-clicked => { root.playlist-manager-clicked(); }
+                import-playlist-clicked => { root.import-playlist-clicked(); }
+                export-playlist-clicked => { root.export-playlist-clicked(); }
                 library-has-folders: root.library-has-folders;
                 add-library-folder-clicked => { root.library-add-folder-clicked(); }
                 send-to-playlist(track, playlist) => { root.send-to-playlist(track, playlist); }

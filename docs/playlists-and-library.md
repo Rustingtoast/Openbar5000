@@ -13,6 +13,15 @@ title: Playlists and the library
 - **Edit › Clear Playlist** empties the playlist you're in.
 - **Share Album** copies an album's track list, ready to paste.
 
+## Playlist files
+
+Playlists can be brought in from other players and taken to them, as **M3U** (`.m3u`, `.m3u8`) or **PLS** (`.pls`) files. Nearly every music player, phone and car stereo reads these.
+
+- **File › Import Playlist…** (or the playlist summary's menu) makes a new playlist from one, named after the file, and shows it. Songs the file lists that aren't on this computer any more, and web radio streams, are left out. A notice says how many.
+- **File › Export Playlist…** saves the playlist shown as one, with each song's artist, title and length. Choose the format with the file type in the dialog; M3U8 is the default. Songs in the same folder as the file, or below it, are saved relative to it, so the folder still works when it's copied elsewhere.
+
+Songs from a [CUE sheet](playback.md#cue-sheets) are saved the way Openbar5000 names them (`Album.cue/3`). Openbar5000 reads them back as those songs, but other players can't play them.
+
 ## Grouping and sorting
 
 The playlist can show songs under album headers (**album view**) or one per row (**list view**): **Preferences › Appearance**.

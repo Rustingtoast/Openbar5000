@@ -54,6 +54,9 @@ export component PlaylistView inherits Rectangle {
     callback playlist-chosen(int);
     callback new-playlist-clicked();
     callback playlist-manager-clicked();
+    /// Import Playlist… / Export Playlist… (M3U, M3U8, PLS).
+    callback import-playlist-clicked();
+    callback export-playlist-clicked();
     /// Right-click > Send to Playlist: (track, playlist index), or to a new
     /// playlist.
     callback send-to-playlist(int, int);
@@ -124,6 +127,9 @@ export component PlaylistView inherits Rectangle {
                     MenuSeparator {}
                     MenuItem { title: "New Playlist"; activated => { root.new-playlist-clicked(); } }
                     MenuItem { title: "Playlist Manager..."; activated => { root.playlist-manager-clicked(); } }
+                    MenuSeparator {}
+                    MenuItem { title: "Import Playlist..."; activated => { root.import-playlist-clicked(); } }
+                    MenuItem { title: "Export Playlist..."; activated => { root.export-playlist-clicked(); } }
                 }
                 summary-touch := TouchArea {
                     mouse-cursor: pointer;

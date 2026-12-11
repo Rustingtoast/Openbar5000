@@ -31,6 +31,7 @@ mod metadata;
 mod pipeline;
 mod playback_engine;
 mod playlist;
+mod playlist_file;
 mod shuffle;
 mod spectrum;
 mod tag_editor;
@@ -60,6 +61,9 @@ pub use metadata::{
 };
 pub use playback_engine::PlaybackEngine;
 pub use playlist::{CoverThumbnail, Playlist, Track, TrackMetadata};
+pub use playlist_file::{
+    is_playlist_file, read_playlist_file, write_playlist_file, PlaylistFile, PlaylistFileEntry, PLAYLIST_FILE_EXTENSIONS,
+};
 pub use spectrum::{SpectrumChannelMode, SpectrumConfig};
 pub use tag_editor::{
     edit_tags, read_details, read_pictures, read_tag_fields, FileDetails, PictureInfo, PictureKind, TagEdit,

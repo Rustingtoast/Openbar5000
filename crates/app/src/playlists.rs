@@ -15,7 +15,7 @@ use crate::store::{PlaylistInfo, Store};
 use engine::{EngineCommand, PlaybackEngine, TEMP_PLAYLIST_ID};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use ui::{MainWindow, PlaylistChoice, PlaylistManagerRow, PlaylistManagerWindow};
 
@@ -331,6 +331,52 @@ impl Playlists {
         self.activate(id);
     }
 
+    /// A new playlist from the playlist file at `path` (M3U, M3U8, PLS),
+    /// named after it and shown at once. Its songs that aren't there (moved,
+    /// deleted, on a drive not plugged in) and web streams are left out.
+    /// Returns what to say: what was added and what was left out.
+    pub fn import(&self, path: &Path) -> Result<String, String> {
+        let file = engine::read_playlist_file(path)?;
+        let listed = file.paths.len();
+        let missing = file
+            .paths
+            .iter()
+            .filter(|p| !(engine::is_cue_sheet(p) && p.is_file()) && !(engine::track_exists(p) && is_song(p)))
+            .count();
+        // A CUE sheet listed: its songs.
+        let songs: Vec<PathBuf> = engine::expand_cue_sheets(file.paths)
+            .into_iter()
+            .filter(|song| engine::track_exists(song) && is_song(song))
+            .collect();
+        let name = path.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
+        let name = name.unwrap_or_else(|| "Imported Playlist".into());
+        if songs.is_empty() {
+            return Err(if listed == 0 && file.streams == 0 {
+                format!("\u{201c}{name}\u{201d} lists no songs.")
+            } else {
+                format!("None of the songs \u{201c}{name}\u{201d} lists were found.")
+            });
+        }
+        let name = unique_name(&name, &self.names());
+        let count = songs.len();
+        let id = self.store.create_playlist(&name, &songs);
+        self.refresh();
+        self.activate(id);
+        let mut left_out = Vec::new();
+        if missing > 0 {
+            left_out.push(format!("{missing} not found"));
+        }
+        if file.streams > 0 {
+            left_out.push(format!("{} web stream{} left out", file.streams, plural(file.streams)));
+        }
+        let songs = format!("{count} song{}", plural(count));
+        Ok(if left_out.is_empty() {
+            format!("Imported \u{201c}{name}\u{201d}: {songs}")
+        } else {
+            format!("Imported \u{201c}{name}\u{201d}: {songs} ({})", left_out.join(", "))
+        })
+    }
+
     fn open_manager(&self) {
         self.refresh();
         let active = self.list.borrow().iter().position(|p| p.id == self.active.get());
@@ -338,6 +384,70 @@ impl Playlists {
         self.manager.set_renaming(-1);
         crate::platform::show_in_front(self.manager.window());
     }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+/// A file this player plays, or a CUE sheet's song (a playlist file may
+/// list anything: pictures, text, other playlists).
+fn is_song(path: &Path) -> bool {
+    engine::cue_track(path).is_some()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| engine::AUDIO_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)))
+}
+
+/// The playlist file name offered for a playlist called `name`: what a
+/// file name can't hold made a `-`.
+pub fn export_file_name(name: &str) -> String {
+    let name: String = name
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c })
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    format!("{}.m3u8", if name.is_empty() { "Playlist" } else { name })
+}
+
+/// Saves `tracks` as the playlist file `path` -- an M3U8 unless it's named
+/// `.m3u` or `.pls` (".m3u8" added to a name without one of those).
+/// Returns what to say.
+pub fn export(path: &Path, tracks: &[engine::Track]) -> Result<String, String> {
+    if tracks.is_empty() {
+        return Err("Nothing to export: the playlist is empty.".into());
+    }
+    let path = if engine::is_playlist_file(path) {
+        path.to_path_buf()
+    } else {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".m3u8");
+        PathBuf::from(name)
+    };
+    engine::write_playlist_file(&path, &export_entries(tracks))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(format!("Saved \u{201c}{name}\u{201d}: {} song{}", tracks.len(), plural(tracks.len())))
+}
+
+/// The songs `tracks` as a playlist file lists them: each with its artist
+/// and title, and length.
+pub fn export_entries(tracks: &[engine::Track]) -> Vec<engine::PlaylistFileEntry> {
+    tracks
+        .iter()
+        .map(|track| {
+            let m = &track.metadata;
+            let artist = if m.artist.trim().is_empty() { m.album_artist.trim() } else { m.artist.trim() };
+            let title = match (artist.is_empty(), m.title.trim()) {
+                (_, "") => String::new(),
+                (true, title) => title.to_string(),
+                (false, title) => format!("{artist} - {title}"),
+            };
+            let seconds = (!m.duration.is_zero()).then(|| m.duration.as_secs_f64().round() as u64);
+            engine::PlaylistFileEntry { path: track.path.clone(), title, seconds }
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Playlist files",
+        text: "Bring playlists from other players, and take yours to them: File \u{203a} Import Playlist and Export Playlist read and save M3U and PLS files, the kind nearly every player, phone and car stereo knows.",
+        picture: "",
+    },
+    Note {
         title: "Documentation, built in",
         text: "Help \u{203a} Documentation: the whole guide inside the app, searchable. The tour and what's new are in the View menu again too.",
         picture: "docs",

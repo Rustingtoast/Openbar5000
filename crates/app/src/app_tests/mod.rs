@@ -20,6 +20,7 @@ use ui::MainWindow;
 mod cue_sheets;
 mod editing;
 mod flows;
+mod playlist_files;
 mod plugins_and_more;
 mod queue_and_focus;
 mod records;
