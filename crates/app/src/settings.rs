@@ -32,6 +32,8 @@ pub struct Settings {
     pub theme_id: String,
     pub spectrum: SpectrumConfig,
     pub playback_mode: PlaybackMode,
+    /// Shuffle draws whole albums (Playback > Shuffle by Album).
+    pub shuffle_albums: bool,
     /// Even loudness across songs (Preferences > Output; per song by
     /// default).
     pub loudness: LoudnessMode,
@@ -156,6 +158,7 @@ impl Default for Settings {
             theme_id: "dark".to_string(),
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
+            shuffle_albums: false,
             loudness: LoudnessMode::default(),
             crossfade: true,
             crossfade_seconds: 5,
@@ -486,6 +489,9 @@ impl Settings {
         if let Some(v) = get("crossfade") {
             settings.crossfade = v == "true";
         }
+        if let Some(v) = get("shuffle_albums") {
+            settings.shuffle_albums = v == "true";
+        }
         if let Some(v) = get("crossfade_seconds").and_then(|v| v.parse::<u32>().ok()) {
             settings.crossfade_seconds = v.clamp(1, engine::MAX_CROSSFADE_SECONDS as u32);
         }
@@ -665,6 +671,7 @@ impl Settings {
             ("dynamic_performance", self.dynamic_performance.to_string()),
             ("loudness", self.loudness.as_str().to_string()),
             ("crossfade", self.crossfade.to_string()),
+            ("shuffle_albums", self.shuffle_albums.to_string()),
             ("crossfade_seconds", self.crossfade_seconds.to_string()),
             ("crossfade_within_albums", self.crossfade_within_albums.to_string()),
             ("show_visualizations", self.show_visualizations.to_string()),

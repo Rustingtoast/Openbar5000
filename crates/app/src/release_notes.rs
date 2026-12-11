@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Stop after current, shuffle by album",
+        text: "Playback \u{203a} Stop After Current stops when the song playing ends (right-click a song for it too). Playback \u{203a} Shuffle by Album makes Shuffle play whole albums, each from start to finish, in a random order.",
+        picture: "",
+    },
+    Note {
         title: "Covers and lyrics from files",
         text: "A song without a cover of its own shows the cover.jpg or folder.jpg in its folder, and one without lyrics shows the .lrc file next to it. A CUE song's lyrics are saved in an .lrc file of their own.",
         picture: "",

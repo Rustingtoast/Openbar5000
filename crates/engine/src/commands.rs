@@ -207,6 +207,13 @@ pub enum EngineCommand {
     /// How songs crossfade (see [`crate::CrossfadeSettings`]): from the
     /// next song's start on.
     SetCrossfade(crate::CrossfadeSettings),
+    /// Whether shuffle draws whole albums (each played through in the
+    /// playlist's order) rather than single songs.
+    SetShuffleAlbums(bool),
+    /// Whether playback stops when the song playing ends, rather than going
+    /// on: once it has, this turns itself off (see
+    /// [`crate::EngineEvent::StopAfterCurrentChanged`]).
+    SetStopAfterCurrent(bool),
 }
 
 #[cfg(test)]

@@ -350,6 +350,12 @@ export component MainWindow inherits Window {
     callback next-clicked();
     callback previous-clicked();
     callback random-clicked();
+    // Playback > Stop After Current and Shuffle by Album (both ways: a
+    // checkable item flips its own check, and the app sets them too).
+    in-out property <bool> stop-after-current;
+    callback stop-after-current-toggled();
+    in-out property <bool> shuffle-albums;
+    callback shuffle-albums-toggled();
     callback seek-requested(float);
     callback volume-changed(float);
     callback volume-mute-clicked();
@@ -576,6 +582,19 @@ export component MainWindow inherits Window {
             MenuItem { title: "Random"; activated => { root.random-clicked(); } }
             MenuSeparator {}
             MenuItem {
+                title: "Stop After Current";
+                checkable: true;
+                checked <=> root.stop-after-current;
+                activated => { root.stop-after-current-toggled(); }
+            }
+            MenuItem {
+                title: "Shuffle by Album";
+                checkable: true;
+                checked <=> root.shuffle-albums;
+                activated => { root.shuffle-albums-toggled(); }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: root.sleep-timer-left != "" ? "Sleep Timer (" + root.sleep-timer-left + " left)..." : "Sleep Timer...";
                 activated => { root.sleep-timer-clicked(); }
             }
@@ -723,6 +742,8 @@ export component MainWindow inherits Window {
                 row-copy-clicked(i) => { root.row-copy-clicked(i); }
                 row-enqueue-clicked(i) => { root.row-enqueue-clicked(i); }
                 row-play-next-clicked(i) => { root.row-play-next-clicked(i); }
+                stop-after-current <=> root.stop-after-current;
+                stop-after-current-toggled => { root.stop-after-current-toggled(); }
                 group-toggle-clicked(key) => { root.group-toggle-clicked(key); }
                 collapse-all-clicked => { root.collapse-all-clicked(); }
                 expand-all-clicked => { root.expand-all-clicked(); }

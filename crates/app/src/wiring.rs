@@ -1079,6 +1079,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
 
     let initial_playback_mode = settings.borrow().playback_mode;
     sync_playback_mode_window(window, initial_playback_mode);
+    // (Before the mode: shuffling starts by album straight away.)
+    window.set_shuffle_albums(settings.borrow().shuffle_albums);
+    engine.send(EngineCommand::SetShuffleAlbums(settings.borrow().shuffle_albums));
     engine.send(EngineCommand::SetPlaybackMode(initial_playback_mode));
 
     engine.send(EngineCommand::SetSpectrumConfig(settings.borrow().spectrum));
@@ -2504,6 +2507,40 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
 
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        window.on_shuffle_albums_toggled(move || {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let albums = !settings.borrow().shuffle_albums;
+            settings.borrow_mut().shuffle_albums = albums;
+            settings.borrow().save(&store);
+            window.set_shuffle_albums(albums);
+            engine.send(EngineCommand::SetShuffleAlbums(albums));
+        });
+    }
+    // Whether "stop after current" is on: the app's, not the menu item's
+    // check (which flips itself, maybe before or after this hears of it).
+    // The engine turns it off once playback has stopped.
+    let stop_after_current = Rc::new(Cell::new(false));
+    {
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        let stop_after_current = stop_after_current.clone();
+        window.on_stop_after_current_toggled(move || {
+            let stop = !stop_after_current.get();
+            stop_after_current.set(stop);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_stop_after_current(stop);
+            }
+            engine.send(EngineCommand::SetStopAfterCurrent(stop));
+        });
+    }
+
     let spectrum = Rc::new(SpectrumDisplay::new(window));
     {
         let spectrum = spectrum.clone();
@@ -2553,6 +2590,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // Which files are in the playlist, to tell additions from reorders.
     let playlist_fingerprint = Cell::new(0u64);
     let audio_output_events = audio_output.clone();
+    let stop_after_current_for_poll = stop_after_current.clone();
+    let window_weak_for_stop = window.as_weak();
 
     // Minimized, entirely covered or on displays that are off, nothing is
     // seen: stop the spectrum's FFT, don't push visualization frames (some
@@ -2638,6 +2677,12 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                 }
                 EngineEvent::OutputDeviceChanged { name, fallback } => {
                     audio_output_events.device_changed(&name, fallback);
+                }
+                EngineEvent::StopAfterCurrentChanged(stop) => {
+                    stop_after_current_for_poll.set(stop);
+                    if let Some(window) = window_weak_for_stop.upgrade() {
+                        window.set_stop_after_current(stop);
+                    }
                 }
                 event => {
                     playlist_changed |= matches!(event, EngineEvent::PlaylistUpdated { .. });
@@ -5791,6 +5836,7 @@ fn apply_event(
         }
         // Coalesced and applied by the poll timer instead (see `wire`).
         EngineEvent::SpectrumUpdate { .. }
+        | EngineEvent::StopAfterCurrentChanged(_)
         | EngineEvent::OutputDeviceChanged { .. }
         | EngineEvent::QueueUpdated { .. } => {}
     }

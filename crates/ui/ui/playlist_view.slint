@@ -72,6 +72,11 @@ export component PlaylistView inherits Rectangle {
     callback row-copy-clicked(int);
     callback row-enqueue-clicked(int);
     callback row-play-next-clicked(int);
+    // Playback stops when the song playing ends (see the Playback menu).
+    // Both ways: the menu item flips it itself, and the app clears it once
+    // playback has stopped.
+    in-out property <bool> stop-after-current;
+    callback stop-after-current-toggled();
     callback group-toggle-clicked(string);
     callback collapse-all-clicked();
     callback expand-all-clicked();
@@ -208,6 +213,12 @@ export component PlaylistView inherits Rectangle {
                         MenuSeparator {}
                         if !row.is-header: MenuItem { title: "Play Next"; activated => { root.row-play-next-clicked(row.track-index); } }
                         if !row.is-header: MenuItem { title: "Add to Queue"; activated => { root.row-enqueue-clicked(row.track-index); } }
+                        MenuItem {
+                            title: "Stop After Current";
+                            checkable: true;
+                            checked <=> root.stop-after-current;
+                            activated => { root.stop-after-current-toggled(); }
+                        }
                         MenuItem { title: "Play"; activated => { root.row-clicked(row.track-index); } }
                         MenuItem { title: "Open containing folder"; activated => { root.row-open-folder-clicked(row.track-index); } }
                         Menu {

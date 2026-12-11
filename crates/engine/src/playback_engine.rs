@@ -124,6 +124,10 @@ struct EngineState {
     /// `Some` only while `playback_mode == Shuffle`; rebuilt whenever the
     /// playlist's contents or length change so its indices never go stale.
     shuffle: Option<ShuffleOrder>,
+    /// Shuffle draws whole albums (see [`ShuffleOrder::by_album`]).
+    shuffle_albums: bool,
+    /// Playback stops when the song playing ends (then this turns off).
+    stop_after_current: bool,
     /// Playlist indices queued via `EnqueueIndex`, consumed front-first by
     /// the next advance; kept pointing at the same tracks across
     /// removals/reorders.
@@ -239,6 +243,8 @@ fn run(
         waveform_enabled: false,
         playback_mode: PlaybackMode::Normal,
         shuffle: None,
+        shuffle_albums: false,
+        stop_after_current: false,
         queue: VecDeque::new(),
         context: None,
         queue_sent: None,
@@ -774,6 +780,14 @@ fn handle_command(
                 state.shuffle = None;
             }
         }
+        EngineCommand::SetShuffleAlbums(albums) => {
+            if state.shuffle_albums != albums {
+                state.shuffle_albums = albums;
+                rebuild_shuffle_order(state, state.playlist.current_index());
+                send_queue_update(state, event_tx);
+            }
+        }
+        EngineCommand::SetStopAfterCurrent(stop) => set_stop_after_current(state, stop, event_tx),
     }
     true
 }
@@ -974,7 +988,9 @@ fn load_metadata_with_progress(
 /// unless shuffle is the active mode. `anchor`, if given, is kept as the
 /// cycle's first entry so rebuilding doesn't interrupt what's playing.
 fn rebuild_shuffle_order(state: &mut EngineState, anchor: Option<usize>) {
-    if state.playback_mode == PlaybackMode::Shuffle {
+    if state.playback_mode == PlaybackMode::Shuffle && state.shuffle_albums {
+        state.shuffle = Some(ShuffleOrder::by_album(albums_of(state.playlist.tracks()), anchor));
+    } else if state.playback_mode == PlaybackMode::Shuffle {
         state.shuffle = Some(ShuffleOrder::new(state.playlist.len(), anchor));
     }
 }
@@ -1205,6 +1221,13 @@ fn finish_draining(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// Next/Previous command) -- the one place RepeatOne applies, replaying the
 /// same track instead of moving on.
 fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    // Asked to stop here: what the output holds plays out, then it stops.
+    // Play then goes on with what follows.
+    if state.stop_after_current {
+        set_stop_after_current(state, false, event_tx);
+        stop_once_played_out(state, event_tx);
+        return;
+    }
     // A queued track always wins, even over RepeatOne -- the user asked for
     // it explicitly.
     if state.playback_mode == PlaybackMode::RepeatOne && state.queue.is_empty() {
@@ -1236,7 +1259,8 @@ fn maybe_start_crossfade(state: &mut EngineState, event_tx: &Sender<EngineEvent>
     let Some(seconds) = state.crossfade.fade_seconds() else {
         return;
     };
-    if state.crossfade_decided || state.pipeline.crossfading() {
+    // Stopping after this song: nothing to fade into.
+    if state.crossfade_decided || state.pipeline.crossfading() || state.stop_after_current {
         return;
     }
     let Some(total) = state.track_frames else {
@@ -1349,19 +1373,51 @@ fn advance_to_next_track(state: &mut EngineState, event_tx: &Sender<EngineEvent>
         }
     };
     if !opened {
-        // Nothing follows: what the output still holds plays to its end,
-        // and playback stops once it has (see `EngineState::draining`).
-        state.pipeline.finish_output();
-        if state.playback_state == PlaybackState::Playing && state.pipeline.queued_samples() > 0 {
-            state.draining = Some(Instant::now() + state.pipeline.time_until_empty() + DRAIN_GRACE);
-        } else {
-            set_playback_state(state, PlaybackState::Stopped, event_tx);
-        }
+        stop_once_played_out(state, event_tx);
     }
     // After the track change, so the status bar ends on what was skipped.
     for e in skipped {
         report(event_tx, e);
     }
+}
+
+/// Nothing follows: what the output still holds plays to its end, and
+/// playback stops once it has (see `EngineState::draining`).
+fn stop_once_played_out(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    state.pipeline.finish_output();
+    if state.playback_state == PlaybackState::Playing && state.pipeline.queued_samples() > 0 {
+        state.draining = Some(Instant::now() + state.pipeline.time_until_empty() + DRAIN_GRACE);
+    } else {
+        set_playback_state(state, PlaybackState::Stopped, event_tx);
+    }
+}
+
+/// Turns "stop after current" on or off, telling the app.
+fn set_stop_after_current(state: &mut EngineState, stop: bool, event_tx: &Sender<EngineEvent>) {
+    state.stop_after_current = stop;
+    let _ = event_tx.send(EngineEvent::StopAfterCurrentChanged(stop));
+}
+
+/// The playlist's albums for shuffling by album, each its songs' indices
+/// in the playlist's order: the songs of one album (see [`same_album`]),
+/// or, untagged, of one folder.
+fn albums_of(tracks: &[crate::Track]) -> Vec<Vec<usize>> {
+    let mut keys: HashMap<(String, String), usize> = HashMap::new();
+    let mut albums: Vec<Vec<usize>> = Vec::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let metadata = &track.metadata;
+        let key = if metadata.album.trim().is_empty() {
+            (String::new(), crate::track_file(&track.path).parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default())
+        } else {
+            (metadata.album.trim().to_lowercase(), album_artist(metadata).trim().to_lowercase())
+        };
+        let at = *keys.entry(key).or_insert_with(|| {
+            albums.push(Vec::new());
+            albums.len() - 1
+        });
+        albums[at].push(index);
+    }
+    albums
 }
 
 /// Plays `index`, taken out of the queue, now: a detour, so the playlist

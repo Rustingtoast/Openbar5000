@@ -39,6 +39,8 @@ These three words come up everywhere, so here is what each one means.
 
 - **Double-click** a song to play it. The buttons at the bottom play, pause, and go to the next or previous song. The media keys on your keyboard work too.
 - **Shuffle** plays the playlist in a random order, every song once before any plays again.
+- **Playback › Shuffle by Album** makes Shuffle pick whole albums instead of single songs: a random album plays from start to finish, then another. Songs without an album tag go together by folder. It stays on until you turn it off.
+- **Playback › Stop After Current** (also in a song's right-click menu) stops when the song playing ends, instead of going on. It then turns itself off; press Play to go on with the next song.
 - **Repeat** has three settings, changed by clicking it: off (stop at the end of the playlist), repeat the whole playlist, and repeat one song (shown with a small "1").
 - The **seek bar** shows how far into the song you are. Click anywhere on it to jump there.
 - **Playback › Sleep Timer** fades the music out and pauses it after a while: pick 15 minutes to 2 hours, or enter any time up to 12 hours. While it runs, the menu item shows the time left; open it again to set a new time or turn it off. The volume is back where it was for the next time you play.

@@ -317,3 +317,38 @@ fn preferences_opens_on_a_tab_by_name_or_number() {
     app.window.invoke_plugins_clicked();
     assert_eq!(app.handles.settings_window.get_current_tab(), PrefsTab::Plugins.index());
 }
+
+/// Playback > Shuffle by Album is kept across a restart; Stop After
+/// Current stops at the end of the song and its check goes again.
+#[test]
+fn shuffle_by_album_is_kept_and_stop_after_current_unchecks_itself() {
+    let app = App::on_disk();
+    app.past_overlays();
+    assert!(!app.window.get_shuffle_albums());
+    app.window.invoke_shuffle_albums_toggled();
+    assert!(app.window.get_shuffle_albums());
+    assert!(app.saved().shuffle_albums);
+    let app = app.restart();
+    assert!(app.window.get_shuffle_albums(), "kept");
+    app.window.invoke_shuffle_albums_toggled();
+    assert!(!app.saved().shuffle_albums);
+
+    let folder = app.dir.join("music");
+    for name in ["a.wav", "b.wav"] {
+        tone(&folder.join(name), 1);
+    }
+    app.open(&[&folder.join("a.wav"), &folder.join("b.wav")]);
+    app.window.invoke_stop_after_current_toggled();
+    assert!(app.window.get_stop_after_current());
+    // Twice is off, and on again.
+    app.window.invoke_stop_after_current_toggled();
+    assert!(!app.window.get_stop_after_current());
+    app.window.invoke_stop_after_current_toggled();
+    app.window.invoke_row_clicked(0);
+    app.wait_playing(true);
+    app.wait_playing(false);
+    app.wait_for("the check gone", |app| !app.window.get_stop_after_current());
+    let current: Vec<String> =
+        app.window.get_playlist_rows().iter().filter(|r| r.is_current && !r.is_header).map(|r| r.title.to_string()).collect();
+    assert_eq!(current, ["a"], "still on the first song");
+}

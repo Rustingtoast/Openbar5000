@@ -96,6 +96,10 @@ pub enum EngineEvent {
         /// The default device, standing in for the one chosen.
         fallback: bool,
     },
+    /// "Stop after current" turned on or off: by
+    /// [`crate::EngineCommand::SetStopAfterCurrent`], or off by the song
+    /// ending and playback stopping.
+    StopAfterCurrentChanged(bool),
 }
 
 /// Whether the engine is playing.
