@@ -9,6 +9,7 @@ description = "Openbar5000 playback engine: decode -> DSP -> output pipeline and
 [dependencies]
 plugin-api.workspace = true
 symphonia.workspace = true
+symphonia-opus.workspace = true
 lofty.workspace = true
 cpal.workspace = true
 ringbuf.workspace = true

@@ -137,18 +137,22 @@ fn a_cue_songs_tags_come_from_its_sheet() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Its tags, lyrics and pictures aren't written: they'd be the whole
-/// album's file's, and its tags are the sheet's.
+/// Its tags go into the sheet and its lyrics into an `.lrc` of its own:
+/// never into the album's one audio file, whose pictures it can't change.
 #[test]
-fn a_cue_songs_tags_and_lyrics_arent_written() {
+fn a_cue_songs_tags_and_lyrics_go_to_the_sheet_and_an_lrc_not_the_audio() {
     let dir = scratch("readonly");
     let (sheet, audio) = album(&dir);
     let song = cue_track_path(&sheet, 2);
     let before = std::fs::read(&audio).unwrap();
     let edit = TagEdit { fields: vec![(TagField::Title, "Changed".into())], pictures: Vec::new() };
-    assert!(edit_tags(&song, &edit).unwrap_err().contains("CUE sheet"));
-    assert!(write_lyrics(&song, "words").unwrap_err().contains("CUE sheet"));
-    assert_eq!(read_lyrics(&song), None);
+    edit_tags(&song, &edit).unwrap();
+    assert_eq!(load_metadata(&song).title, "Changed");
+    write_lyrics(&song, "words").unwrap();
+    assert_eq!(read_lyrics(&song).as_deref(), Some("words\n"));
+    assert!(sheet.with_file_name("album.02.lrc").is_file());
+    let picture = TagEdit { fields: Vec::new(), pictures: vec![(engine::PictureKind::Front, None)] };
+    assert!(edit_tags(&song, &picture).unwrap_err().contains("CUE sheet"));
     assert_eq!(std::fs::read(&audio).unwrap(), before, "the audio file untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }

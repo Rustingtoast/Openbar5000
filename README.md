@@ -4,7 +4,7 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 
 ## Features
 
-- Cross-platform audio playback (FLAC, MP3, WAV, Ogg Vorbis, AAC, ALAC, and more via [Symphonia](https://github.com/pdeljanov/Symphonia))
+- Cross-platform audio playback (FLAC, MP3, WAV, AIFF, CAF, Ogg Vorbis, Opus, AAC, ALAC, MP2, Matroska/WebM audio, via [Symphonia](https://github.com/pdeljanov/Symphonia) and its pure-Rust Opus decoder); encoder delay and padding left out for gapless playback
 - Album-art, grouped playlist view with search
 - Real waveform seekbar (decoded peak data, not a mockup)
 - Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off

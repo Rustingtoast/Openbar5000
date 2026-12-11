@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Opus, AIFF and more",
+        text: "Opus (.opus), AIFF (.aiff), CAF (.caf), MP2 and Matroska/WebM audio files now play, and show their length and format in the playlist. A song is no longer cut short when the next one has another sample rate.",
+        picture: "",
+    },
+    Note {
         title: "Stop after current, shuffle by album",
         text: "Playback \u{203a} Stop After Current stops when the song playing ends (right-click a song for it too). Playback \u{203a} Shuffle by Album makes Shuffle play whole albums, each from start to finish, in a random order.",
         picture: "",

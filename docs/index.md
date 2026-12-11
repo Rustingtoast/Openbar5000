@@ -4,7 +4,7 @@ title: Openbar5000 documentation
 
 # Openbar5000 documentation
 
-Openbar5000 is a free, open-source music player for your own files, on Windows, macOS and Linux. It plays FLAC, MP3, WAV, Ogg Vorbis, AAC, ALAC and more, and you can arrange it, theme it and make it yours.
+Openbar5000 is a free, open-source music player for your own files, on Windows, macOS and Linux. It plays FLAC, MP3, WAV, AIFF, Ogg Vorbis, Opus, AAC, ALAC and more, and you can arrange it, theme it and make it yours.
 
 This guide is also built into the app: **Help › Documentation**.
 

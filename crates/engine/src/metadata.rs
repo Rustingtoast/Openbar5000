@@ -9,6 +9,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Whether `path` ends in `.extension` (any case).
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
+
 pub(crate) fn format_label(file_type: FileType) -> String {
     match file_type {
         FileType::Aac => "AAC",
@@ -615,8 +620,15 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         .unwrap_or_default();
 
     let Ok(tagged_file) = lofty::read_from_path(path) else {
+        // No tags lofty reads (CAF, Matroska): what the stream says.
+        let stream = crate::decoders::stream_properties(path);
         return TrackMetadata {
             title: fallback_title,
+            file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            duration: stream.as_ref().map_or(Duration::ZERO, |s| s.duration),
+            format_label: stream.as_ref().map(|s| s.format_label.clone()).unwrap_or_default(),
+            sample_rate: stream.as_ref().and_then(|s| s.sample_rate),
+            bit_depth: stream.as_ref().and_then(|s| s.bit_depth),
             ..Default::default()
         };
     };
@@ -626,7 +638,11 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
     let bitrate_kbps = properties.audio_bitrate();
     let sample_rate = properties.sample_rate();
     let bit_depth = properties.bit_depth();
-    let format_label = format_label(tagged_file.file_type());
+    // MPEG audio is MP3 to lofty, layer II too.
+    let format_label = match format_label(tagged_file.file_type()) {
+        label if label == "MP3" && has_extension(path, "mp2") => "MP2".to_string(),
+        label => label,
+    };
 
     let tag = best_tag(&tagged_file);
 

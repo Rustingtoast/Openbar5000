@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 /// File extensions recognized as playable audio, shared between the file
 /// picker's filter and folder scanning so both stay in sync.
-pub const AUDIO_EXTENSIONS: &[&str] = &["flac", "mp3", "wav", "ogg", "oga", "m4a", "aac"];
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "aif", "aiff", "aifc", "caf", "mka", "webm", "mp2",
+];
 
 pub(crate) fn has_audio_extension(path: &Path) -> bool {
     path.extension()
@@ -17,7 +19,9 @@ pub(crate) fn has_audio_extension(path: &Path) -> bool {
 }
 
 /// What File > Open offers: audio files, and CUE sheets (see `crate::cue`).
-pub const OPENABLE_EXTENSIONS: &[&str] = &["flac", "mp3", "wav", "ogg", "oga", "m4a", "aac", "cue"];
+pub const OPENABLE_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "aif", "aiff", "aifc", "caf", "mka", "webm", "mp2", "cue",
+];
 
 /// Recursively collects every audio file under `dir`, sorted so the
 /// resulting playlist order is predictable (alphabetical, depth-first). An
