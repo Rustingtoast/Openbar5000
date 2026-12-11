@@ -469,7 +469,9 @@ impl PropertiesEditor {
             row("File path", file.display().to_string()),
         ];
         if let Some((sheet, track)) = &cue {
-            rows.push(row("CUE sheet", engine::track_file(path).display().to_string()));
+            let sheet_file = engine::track_file(path);
+            let shown = if sheet_file == track.file { "Inside the audio file".to_string() } else { sheet_file.display().to_string() };
+            rows.push(row("CUE sheet", shown));
             rows.push(row("Track", track.number.to_string()));
             if !track.isrc.is_empty() {
                 rows.push(row("ISRC", track.isrc.clone()));

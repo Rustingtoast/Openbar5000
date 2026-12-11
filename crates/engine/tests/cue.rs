@@ -233,3 +233,125 @@ fn an_opened_sheet_plays_its_songs_in_turn() {
     assert!(played > Duration::from_millis(4500) && played < Duration::from_secs(12), "{played:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- a sheet inside a FLAC ----------------------------------------------------
+
+/// CRC-8 (polynomial 0x07) of a FLAC frame header.
+fn crc8(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0u8, |crc, &byte| {
+        (0..8).fold(crc ^ byte, |crc, _| if crc & 0x80 != 0 { (crc << 1) ^ 0x07 } else { crc << 1 })
+    })
+}
+
+/// CRC-16 (polynomial 0x8005) of a FLAC frame.
+fn crc16(bytes: &[u8]) -> u16 {
+    bytes.iter().fold(0u16, |crc, &byte| {
+        (0..8).fold(crc ^ (u16::from(byte) << 8), |crc, _| if crc & 0x8000 != 0 { (crc << 1) ^ 0x8005 } else { crc << 1 })
+    })
+}
+
+/// A mono 16-bit FLAC of `samples` at [`RATE`], uncompressed ("verbatim"
+/// frames, which every decoder reads), with these Vorbis comments.
+fn flac(samples: &[i16], comments: &[&str]) -> Vec<u8> {
+    const BLOCK: usize = 4096;
+    let mut bytes = b"fLaC".to_vec();
+    // STREAMINFO.
+    bytes.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
+    bytes.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    bytes.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    bytes.extend_from_slice(&[0; 6]);
+    let packed: u64 = (u64::from(RATE) << 44) | (15 << 36) | samples.len() as u64;
+    bytes.extend_from_slice(&packed.to_be_bytes());
+    bytes.extend_from_slice(&[0; 16]);
+    // VORBIS_COMMENT, the last metadata block.
+    let mut block = 4u32.to_le_bytes().to_vec();
+    block.extend_from_slice(b"test");
+    block.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for comment in comments {
+        block.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+        block.extend_from_slice(comment.as_bytes());
+    }
+    let len = block.len() as u32;
+    bytes.extend_from_slice(&[0x84, (len >> 16) as u8, (len >> 8) as u8, len as u8]);
+    bytes.extend_from_slice(&block);
+    // The frames.
+    for (number, chunk) in samples.chunks(BLOCK).enumerate() {
+        // Fixed block size, its size after the header; the rate from
+        // STREAMINFO; mono, 16 bits.
+        let mut frame = vec![0xFF, 0xF8, 0x70, 0x08];
+        // The frame number, UTF-8 style.
+        match number {
+            0..0x80 => frame.push(number as u8),
+            _ => frame.extend_from_slice(&[0xC0 | (number >> 6) as u8, 0x80 | (number & 0x3F) as u8]),
+        }
+        frame.extend_from_slice(&(chunk.len() as u16 - 1).to_be_bytes());
+        frame.push(crc8(&frame));
+        frame.push(0x02); // a verbatim subframe
+        for sample in chunk {
+            frame.extend_from_slice(&sample.to_be_bytes());
+        }
+        frame.extend_from_slice(&crc16(&frame).to_be_bytes());
+        bytes.extend_from_slice(&frame);
+    }
+    bytes
+}
+
+/// [`SONGS`] as a FLAC with [`SHEET`] inside (its FILE line naming the
+/// rip's original image, as embedded sheets do).
+fn flac_album(dir: &Path) -> PathBuf {
+    let mut samples = Vec::new();
+    for (seconds, level) in SONGS {
+        samples.extend(std::iter::repeat_n((level * i16::MAX as f32) as i16, (RATE as f32 * seconds) as usize));
+    }
+    let sheet = SHEET.replace("album.wav", "CDImage.wav");
+    let path = dir.join("Album.flac");
+    std::fs::write(&path, flac(&samples, &["ALBUM=From the file", "DATE=1990", &format!("CUESHEET={sheet}")])).unwrap();
+    path
+}
+
+/// An album ripped as one FLAC, its sheet inside: found in its folder as
+/// its songs, each its own part (tags, length, waveform), played in turn.
+#[test]
+fn a_flac_with_its_sheet_inside_plays_as_its_songs() {
+    let dir = scratch("embedded");
+    let path = flac_album(&dir);
+    let songs: Vec<PathBuf> = (1..=3).map(|n| cue_track_path(&path, n)).collect();
+    assert_eq!(scan_audio_files(&dir), songs);
+
+    let tags: Vec<_> = songs.iter().map(|song| load_metadata(song)).collect();
+    assert_eq!(tags.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["Quiet", "Middle", "Loud"]);
+    assert!(tags.iter().all(|m| m.album == "One File" && m.date == "2001" && m.format_label == "FLAC"), "the sheet's, over the file's");
+    assert!((tags[0].duration.as_secs_f32() - second_start()).abs() < 0.01, "{:?}", tags[0].duration);
+    assert!((tags[2].duration.as_secs_f32() - 2.0).abs() < 0.01, "{:?}", tags[2].duration);
+    for (song, (_, level)) in songs.iter().zip(SONGS) {
+        let peaks = compute_peaks(song, 50).unwrap();
+        let highest = peaks[0].max.iter().fold(f32::MIN, |a, &b| a.max(b));
+        assert!((highest - level).abs() < 0.01, "{song:?}: {highest}");
+    }
+    assert!(edit_tags(&songs[0], &TagEdit { fields: vec![(TagField::Title, "x".into())], pictures: Vec::new() }).is_err());
+
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![path]));
+    let EngineEvent::PlaylistUpdated { tracks, .. } =
+        wait_for(&engine, Duration::from_secs(10), |e| matches!(e, EngineEvent::PlaylistUpdated { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(tracks.iter().map(|t| t.path.clone()).collect::<Vec<_>>(), songs);
+    engine.send(EngineCommand::SetVolume(0.0));
+    let play = Instant::now();
+    engine.send(EngineCommand::Play);
+    let mut started = Vec::new();
+    for _ in 0..3 {
+        if let EngineEvent::TrackChanged { index, .. } =
+            wait_for(&engine, Duration::from_secs(6), |e| matches!(e, EngineEvent::TrackChanged { .. }))
+        {
+            started.push(index);
+        }
+    }
+    assert_eq!(started, [0, 1, 2]);
+    wait_for(&engine, Duration::from_secs(20), |e| matches!(e, EngineEvent::PlaybackStateChanged(engine::PlaybackState::Stopped)));
+    let played = play.elapsed();
+    assert!(played > Duration::from_millis(4500) && played < Duration::from_secs(12), "{played:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

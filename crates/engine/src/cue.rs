@@ -37,6 +37,7 @@ pub struct CueSheet {
     /// `REM DISCNUMBER` and `REM TOTALDISCS`: which disc of an album
     /// ripped one sheet a disc this is.
     pub disc_number: Option<u32>,
+    /// `REM TOTALDISCS`.
     pub total_discs: Option<u32>,
     /// `CATALOG`: the disc's barcode (UPC/EAN).
     pub catalog: String,
@@ -98,7 +99,7 @@ pub fn cue_track(path: &Path) -> Option<(PathBuf, u32)> {
         return None;
     }
     let sheet = path.parent()?;
-    if !is_cue_sheet(sheet) {
+    if !is_cue_sheet(sheet) && !can_hold_sheet(sheet) {
         return None;
     }
     Some((sheet.to_path_buf(), number.parse().ok()?))
@@ -143,6 +144,9 @@ pub fn find_cue_track(path: &Path) -> Option<(CueSheet, CueTrack)> {
 /// it.
 pub fn read_cue_sheet(path: &Path) -> Result<CueSheet, String> {
     use std::io::Read;
+    if !is_cue_sheet(path) && can_hold_sheet(path) {
+        return read_embedded_sheet(path);
+    }
     let file = std::fs::File::open(path).map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(MAX_SHEET_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
@@ -257,6 +261,12 @@ fn resolve_file(dir: &Path, name: &str) -> PathBuf {
 
 /// Parses a sheet's text, its files looked for in `dir`.
 fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
+    parse_cue_with(text, &|name| resolve_file(dir, name))
+}
+
+/// Parses a sheet's text, `file` giving the audio file each `FILE` line
+/// names.
+fn parse_cue_with(text: &str, file_named: &dyn Fn(&str) -> PathBuf) -> Result<CueSheet, String> {
     let mut sheet = CueSheet::default();
     let mut file: Option<PathBuf> = None;
     // The track being read, and whether it's an audio one.
@@ -277,7 +287,7 @@ fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
         match command.as_str() {
             "FILE" => {
                 finish(&mut current, &mut tracks);
-                file = Some(resolve_file(dir, &arg(1)));
+                file = Some(file_named(&arg(1)));
             }
             "TRACK" => {
                 finish(&mut current, &mut tracks);
@@ -341,7 +351,14 @@ fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
     if let Some(track) = tracks.iter().find(|t| t.start == Duration::MAX) {
         return Err(format!("track {} has no INDEX 01", track.number));
     }
-    // Each ends where the next in its file starts.
+    sheet.tracks = tracks;
+    link_tracks(&mut sheet.tracks)?;
+    Ok(sheet)
+}
+
+/// Ends each track where the next in its file starts, and checks they're
+/// in order, numbered once each, and that there are any.
+fn link_tracks(tracks: &mut [CueTrack]) -> Result<(), String> {
     for i in 0..tracks.len() {
         let next = tracks.get(i + 1).filter(|next| next.file == tracks[i].file).map(|next| next.start);
         if next.is_some_and(|next| next < tracks[i].start) {
@@ -357,7 +374,164 @@ fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
     if numbers.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err("two tracks have the same number".into());
     }
-    sheet.tracks = tracks;
+    Ok(())
+}
+
+// --- sheets inside FLAC files ---------------------------------------------------
+//
+// An album ripped as one FLAC often carries its sheet inside: as a
+// `CUESHEET` Vorbis comment (the sheet's text, as foobar2000 and EAC write
+// it), or as FLAC's own CUESHEET block (track starts only, as `flac
+// --cuesheet` writes it). Its songs are addressed under the FLAC file
+// (`Album.flac/3`), as a `.cue` sheet's are under the sheet.
+
+/// Whether `path` names a file that can hold a sheet inside (by its
+/// extension): a FLAC.
+pub fn can_hold_sheet(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+}
+
+/// What a FLAC file's metadata says about a sheet: the text one, the
+/// block one, and the sample rate the block's positions count in.
+#[derive(Default)]
+struct FlacSheets {
+    text: Option<String>,
+    block: Option<Vec<u8>>,
+    sample_rate: u32,
+}
+
+/// The largest metadata block read whole; bigger ones (pictures) are
+/// skipped over.
+const MAX_BLOCK_BYTES: u32 = 1 << 20;
+
+/// Reads a FLAC file's metadata blocks -- its first few kilobytes, the
+/// pictures skipped -- for a sheet. Never its audio.
+fn read_flac_sheets(path: &Path) -> Result<FlacSheets, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).map_err(|_| "not a FLAC file".to_string())?;
+    if &magic != b"fLaC" {
+        return Err("not a FLAC file".into());
+    }
+    let mut found = FlacSheets::default();
+    // A real file has a handful of blocks; a damaged one isn't read for ever.
+    for _ in 0..256 {
+        let mut header = [0u8; 4];
+        file.read_exact(&mut header).map_err(|_| "its metadata ends early".to_string())?;
+        let last = header[0] & 0x80 != 0;
+        let kind = header[0] & 0x7f;
+        let len = u32::from_be_bytes([0, header[1], header[2], header[3]]);
+        let wanted = matches!(kind, 0 | 4 | 5) && len <= MAX_BLOCK_BYTES;
+        if wanted {
+            let mut block = vec![0u8; len as usize];
+            file.read_exact(&mut block).map_err(|_| "its metadata ends early".to_string())?;
+            match kind {
+                // STREAMINFO: the sample rate, 20 bits from byte 10.
+                0 if block.len() >= 13 => {
+                    found.sample_rate = (u32::from(block[10]) << 12) | (u32::from(block[11]) << 4) | (u32::from(block[12]) >> 4);
+                }
+                4 => found.text = vorbis_comment(&block, "CUESHEET"),
+                5 => found.block = Some(block),
+                _ => {}
+            }
+        } else {
+            file.seek(SeekFrom::Current(i64::from(len))).map_err(|e| e.to_string())?;
+        }
+        if last {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// The value of Vorbis comment `name` (any case) in a VORBIS_COMMENT
+/// block, if it has one.
+fn vorbis_comment(block: &[u8], name: &str) -> Option<String> {
+    let u32_at = |at: usize| block.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut at = 4 + u32_at(0)?;
+    let count = u32_at(at)?;
+    at += 4;
+    for _ in 0..count {
+        let len = u32_at(at)?;
+        let comment = block.get(at + 4..at + 4 + len)?;
+        at += 4 + len;
+        let text = String::from_utf8_lossy(comment);
+        if let Some((key, value)) = text.split_once('=') {
+            if key.eq_ignore_ascii_case(name) && !value.trim().is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The tracks of FLAC's own CUESHEET block, in `file`: each starts at its
+/// INDEX 01 (counted in samples at `sample_rate`). Data tracks and the
+/// lead-out are left out; the catalog number is the sheet's.
+fn parse_flac_block(block: &[u8], sample_rate: u32, file: &Path) -> Result<CueSheet, String> {
+    let short = || "its CUESHEET block is cut short".to_string();
+    if sample_rate == 0 {
+        return Err("its sample rate isn't known".into());
+    }
+    let catalog = block.get(..128).ok_or_else(short)?;
+    let catalog: String = catalog.iter().take_while(|&&b| b != 0).map(|&b| char::from(b)).collect();
+    let count = *block.get(395).ok_or_else(short)?;
+    let mut at = 396;
+    let mut tracks = Vec::new();
+    for _ in 0..count {
+        let head = block.get(at..at + 36).ok_or_else(short)?;
+        let offset = u64::from_be_bytes(head[..8].try_into().expect("8 bytes"));
+        let number = head[8];
+        let isrc: String = head[9..21].iter().take_while(|&&b| b != 0).map(|&b| char::from(b)).collect();
+        let audio = head[21] & 0x80 == 0;
+        let indices = usize::from(head[35]);
+        at += 36;
+        let mut start = None;
+        for _ in 0..indices {
+            let index = block.get(at..at + 12).ok_or_else(short)?;
+            if index[8] == 1 {
+                start = Some(offset + u64::from_be_bytes(index[..8].try_into().expect("8 bytes")));
+            }
+            at += 12;
+        }
+        // 170 (CDs) and 255: the lead-out, where the last track ends.
+        if !audio || number == 170 || number == 255 {
+            continue;
+        }
+        let start = start.ok_or_else(|| format!("track {number} has no INDEX 01"))?;
+        tracks.push(CueTrack {
+            number: u32::from(number),
+            file: file.to_path_buf(),
+            isrc,
+            start: Duration::from_secs_f64(start as f64 / f64::from(sample_rate)),
+            ..CueTrack::default()
+        });
+    }
+    let mut sheet = CueSheet { catalog, tracks, ..CueSheet::default() };
+    link_tracks(&mut sheet.tracks)?;
+    Ok(sheet)
+}
+
+/// The sheet inside the FLAC file at `path`: its text one if it has one,
+/// else FLAC's own block -- either only with two songs or more (a single
+/// song's FLAC may carry a one-track sheet from its CD). Every song is in
+/// the FLAC itself, whatever file the sheet names.
+pub fn read_embedded_sheet(path: &Path) -> Result<CueSheet, String> {
+    let found = read_flac_sheets(path)?;
+    let sheet = match (found.text, found.block) {
+        (Some(text), _) => {
+            // Embedded sheets may leave out the FILE line: it's this file.
+            let has_file = text.lines().any(|l| words(l).first().is_some_and(|w| w.eq_ignore_ascii_case("FILE")));
+            let text = if has_file { text } else { format!("FILE \"embedded\" WAVE\n{text}") };
+            parse_cue_with(&text, &|_| path.to_path_buf())?
+        }
+        (None, Some(block)) => parse_flac_block(&block, found.sample_rate, path)?,
+        (None, None) => return Err("no sheet inside".into()),
+    };
+    if sheet.tracks.len() < 2 {
+        return Err("a sheet of one song".into());
+    }
     Ok(sheet)
 }
 
@@ -366,9 +540,27 @@ fn parse_cue(text: &str, dir: &Path) -> Result<CueSheet, String> {
 /// the list plays left out -- a folder's album opened whole, `.cue` and
 /// `.flac` both, plays as its songs, once.
 pub fn expand_cue_sheets(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    if !paths.iter().any(|path| is_cue_sheet(path)) {
+    let paths = if paths.iter().any(|path| is_cue_sheet(path)) { expand_sheet_files(paths) } else { paths };
+    expand_embedded_sheets(paths)
+}
+
+/// Each FLAC in `paths` with a sheet inside, its songs in its place (see
+/// [`read_embedded_sheet`]). Only the FLAC's metadata is read.
+fn expand_embedded_sheets(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    if !paths.iter().any(|path| can_hold_sheet(path)) {
         return paths;
     }
+    let mut expanded = Vec::with_capacity(paths.len());
+    for path in paths {
+        match can_hold_sheet(&path).then(|| read_embedded_sheet(&path).ok()).flatten() {
+            Some(sheet) => expanded.extend(sheet.tracks.iter().map(|track| cue_track_path(&path, track.number))),
+            None => expanded.push(path),
+        }
+    }
+    expanded
+}
+
+fn expand_sheet_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut played_by_sheets = std::collections::HashSet::new();
     let mut expanded = Vec::with_capacity(paths.len());
     for path in paths {
@@ -815,6 +1007,140 @@ FILE "album.flac" WAVE
         std::fs::write(&path, vec![b' '; MAX_SHEET_BYTES as usize + 1]).unwrap();
         assert!(read_cue_sheet(&path).unwrap_err().contains("too big"));
         assert!(read_cue_sheet(&dir.join("missing.cue")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `flac` (a FLAC's bytes, its last block a VORBIS_COMMENT) with a
+    /// picture and FLAC's own CUESHEET block after it: the tracks `(number,
+    /// start sample, audio)`, then the lead-out.
+    fn with_block(mut flac: Vec<u8>, tracks: &[(u8, u64, bool)], lead_out: u64) -> Vec<u8> {
+        // The comment block (after "fLaC" and STREAMINFO) is last no more.
+        flac[4 + 4 + 34] &= 0x7f;
+        // A picture, skipped over unread.
+        let picture = vec![0xAB; 5000];
+        flac.extend_from_slice(&[0x06, 0x00, (picture.len() >> 8) as u8, picture.len() as u8]);
+        flac.extend_from_slice(&picture);
+        let mut block = b"0602537000000".to_vec();
+        block.resize(128, 0);
+        block.extend_from_slice(&(88_200u64).to_be_bytes()); // lead-in
+        block.push(0x80); // a CD
+        block.extend_from_slice(&[0; 258]);
+        block.push(tracks.len() as u8 + 1);
+        for &(number, start, audio) in tracks.iter().chain(&[(170u8, lead_out, true)]) {
+            block.extend_from_slice(&start.to_be_bytes());
+            block.push(number);
+            let mut isrc = if number == 2 { b"DEA123456789".to_vec() } else { vec![0; 12] };
+            isrc.resize(12, 0);
+            block.extend_from_slice(&isrc);
+            block.push(if audio { 0 } else { 0x80 });
+            block.extend_from_slice(&[0; 13]);
+            if number == 170 {
+                block.push(0);
+            } else {
+                // One index: INDEX 01, at the track's start.
+                block.push(1);
+                block.extend_from_slice(&0u64.to_be_bytes());
+                block.push(1);
+                block.extend_from_slice(&[0; 3]);
+            }
+        }
+        flac.extend_from_slice(&[0x85, (block.len() >> 16) as u8, (block.len() >> 8) as u8, block.len() as u8]);
+        flac.extend_from_slice(&block);
+        flac
+    }
+
+    #[test]
+    fn a_sheet_inside_a_flac_is_read_from_its_cuesheet_comment() {
+        let dir = scratch("embedded-text");
+        let path = dir.join("Album.flac");
+        let comment = "CUESHEET=PERFORMER \"Band\"\nTITLE \"Inside\"\nFILE \"CDImage.wav\" WAVE\n\
+                       TRACK 01 AUDIO\n  TITLE \"One\"\n  INDEX 01 00:00:00\nTRACK 02 AUDIO\n  TITLE \"Two\"\n  INDEX 01 01:00:00\n";
+        std::fs::write(&path, crate::test_files::flac_with_comments(&["TITLE=Whole album", comment])).unwrap();
+        let sheet = read_cue_sheet(&path).unwrap();
+        assert_eq!(sheet.title, "Inside");
+        assert_eq!(sheet.tracks.len(), 2);
+        assert!(sheet.tracks.iter().all(|t| t.file == path), "the FLAC itself, not CDImage.wav");
+        assert_eq!(sheet.tracks[0].end, Some(secs(60.0)));
+        // Its songs: under the FLAC, as a .cue's are under the sheet.
+        let song = cue_track_path(&path, 2);
+        assert_eq!(cue_track(&song), Some((path.clone(), 2)));
+        assert!(track_exists(&song));
+        assert!(!track_exists(&cue_track_path(&path, 3)));
+        assert_eq!(track_file(&song), path);
+        assert_eq!(find_cue_track(&song).unwrap().1.title, "Two");
+        assert_eq!(expand_cue_sheets(vec![path.clone()]), [cue_track_path(&path, 1), song]);
+
+        // No FILE line: still this file.
+        let bare = dir.join("Bare.flac");
+        let comment = "CUESHEET=TRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:30:00\n";
+        std::fs::write(&bare, crate::test_files::flac_with_comments(&[comment])).unwrap();
+        assert_eq!(read_cue_sheet(&bare).unwrap().tracks[1].file, bare);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sheet_inside_a_flac_is_read_from_its_cuesheet_block() {
+        let dir = scratch("embedded-block");
+        let path = dir.join("Album.flac");
+        // 44.1 kHz: track 2 at 60 s, a data track after it, the lead-out.
+        let flac = with_block(
+            crate::test_files::flac_with_comments(&["ARTIST=Band"]),
+            &[(1, 0, true), (2, 2_646_000, true), (3, 5_000_000, false)],
+            6_000_000,
+        );
+        std::fs::write(&path, flac).unwrap();
+        let sheet = read_cue_sheet(&path).unwrap();
+        assert_eq!(sheet.catalog, "0602537000000");
+        assert_eq!(sheet.tracks.iter().map(|t| t.number).collect::<Vec<_>>(), [1, 2], "no data track or lead-out");
+        assert_eq!(sheet.tracks[1].start, secs(60.0));
+        assert_eq!(sheet.tracks[0].end, Some(secs(60.0)));
+        assert_eq!(sheet.tracks[1].end, None, "to the file's end");
+        assert_eq!(sheet.tracks[1].isrc, "DEA123456789");
+        // Titled by number (the block has no titles); the rest from the file.
+        let song = load_metadata_for_test(&cue_track_path(&path, 2));
+        assert_eq!((song.title.as_str(), song.artist.as_str()), ("Track 2", "Band"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn load_metadata_for_test(path: &Path) -> crate::TrackMetadata {
+        crate::load_metadata(path)
+    }
+
+    /// A FLAC that's one song stays one: no sheet, a sheet of one song, or
+    /// a file that isn't a FLAC at all.
+    #[test]
+    fn a_flac_of_one_song_stays_as_it_is() {
+        let dir = scratch("embedded-none");
+        let plain = dir.join("plain.flac");
+        std::fs::write(&plain, crate::test_files::flac_with_comments(&["TITLE=Song"])).unwrap();
+        let single = dir.join("single.flac");
+        std::fs::write(&single, with_block(crate::test_files::minimal_flac(), &[(1, 0, true)], 1_000_000)).unwrap();
+        let fake = dir.join("fake.flac");
+        std::fs::write(&fake, b"ID3 not a flac").unwrap();
+        let cut = dir.join("cut.flac");
+        let mut bytes = with_block(crate::test_files::minimal_flac(), &[(1, 0, true), (2, 10, true)], 100);
+        bytes.truncate(bytes.len() - 20);
+        std::fs::write(&cut, bytes).unwrap();
+        let paths = vec![plain.clone(), single.clone(), fake.clone(), cut.clone()];
+        assert_eq!(expand_cue_sheets(paths.clone()), paths);
+        assert!(read_embedded_sheet(&plain).unwrap_err().contains("no sheet"));
+        assert!(read_embedded_sheet(&single).unwrap_err().contains("one song"));
+        assert!(read_embedded_sheet(&cut).unwrap_err().contains("ends early"), "{:?}", read_embedded_sheet(&cut).err());
+        assert!(!track_exists(&cue_track_path(&plain, 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A FLAC an external sheet plays isn't also opened by its own sheet.
+    #[test]
+    fn an_external_sheet_wins_over_the_one_inside() {
+        let dir = scratch("embedded-both");
+        let flac = dir.join("album.flac");
+        let comment = "CUESHEET=FILE x WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:10:00\n";
+        std::fs::write(&flac, crate::test_files::flac_with_comments(&[comment])).unwrap();
+        let sheet = dir.join("album.cue");
+        std::fs::write(&sheet, "FILE \"album.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:05:00\nTRACK 03 AUDIO\nINDEX 01 00:20:00\n").unwrap();
+        let expanded = expand_cue_sheets(vec![sheet.clone(), flac]);
+        assert_eq!(expanded, (1..=3).map(|n| cue_track_path(&sheet, n)).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
