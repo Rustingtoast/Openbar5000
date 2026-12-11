@@ -17,7 +17,11 @@ fn scratch(test: &str) -> PathBuf {
 
 /// A 16-bit stereo 44.1 kHz WAV of a quiet tone, `seconds` long.
 fn song(dir: &Path, name: &str, seconds: f32) -> PathBuf {
-    let rate = 44_100u32;
+    song_at(dir, name, seconds, 44_100)
+}
+
+/// [`song`] at another sample rate.
+fn song_at(dir: &Path, name: &str, seconds: f32, rate: u32) -> PathBuf {
     let frames = (rate as f32 * seconds) as u32;
     let mut data = Vec::with_capacity(frames as usize * 4);
     for i in 0..frames {
@@ -280,5 +284,24 @@ fn the_last_song_plays_to_its_end_and_stops() {
         matches!(event, EngineEvent::PlaybackStateChanged(engine::PlaybackState::Stopped))
     });
     assert!(started.elapsed() > Duration::from_millis(1500), "stopped early: {:?}", started.elapsed());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A song followed by one of another sample rate (the output stream is
+/// made anew for it): the first is heard to its end, not cut off by what
+/// the old stream still held being thrown away -- the next starts no
+/// sooner than the first lasts.
+#[test]
+fn a_song_is_heard_to_its_end_before_one_of_another_rate() {
+    let dir = scratch("rates");
+    let songs = vec![song_at(&dir, "a.wav", 2.0, 44_100), song_at(&dir, "b.wav", 1.0, 48_000)];
+    let engine = playing(songs, vec![crossfade(0.0, false)]);
+    wait_for(&engine, Duration::from_secs(10), |event| matches!(event, EngineEvent::TrackChanged { index: 0, .. }));
+    let first = Instant::now();
+    wait_for(&engine, Duration::from_secs(12), |event| matches!(event, EngineEvent::TrackChanged { index: 1, .. }));
+    let heard = first.elapsed();
+    // (The first song's start isn't heard before it's loaded, so this
+    // only errs long.)
+    assert!(heard >= Duration::from_millis(1900), "the next song came after {heard:?} of a 2 s song");
     let _ = std::fs::remove_dir_all(&dir);
 }

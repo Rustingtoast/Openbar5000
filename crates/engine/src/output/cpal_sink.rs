@@ -138,6 +138,12 @@ impl OutputSink for CpalSink {
         {
             return Ok(());
         }
+        // The song before still playing out (a song of another format
+        // follows it): heard to its end first, not cut off with the stream.
+        if self.stream.is_some() {
+            let rate = f64::from(self.configured_rate.max(1)) * f64::from(self.configured_channels.max(1));
+            wait_until_played_out(|| self.queued_samples(), rate, std::thread::sleep);
+        }
         self.flush_requested.store(false, Ordering::Release);
         // The old stream is only replaced once a new one plays: should the
         // track's format fail, the track playing carries on.
@@ -407,9 +413,56 @@ fn ring_capacity(output: Format, track: Format) -> usize {
     usual.max(output_frames * usize::from(output.channels)).max(1024)
 }
 
+/// Waits until `queued` (samples, played at `samples_per_sec`) reaches
+/// nothing, never longer than they take to play and a little more: a
+/// stream that has stopped taking them isn't waited on for ever.
+fn wait_until_played_out(queued: impl Fn() -> usize, samples_per_sec: f64, sleep: impl Fn(std::time::Duration)) {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(5);
+    const MARGIN: std::time::Duration = std::time::Duration::from_millis(200);
+    let left = queued();
+    if left == 0 {
+        return;
+    }
+    let mut budget = std::time::Duration::from_secs_f64(left as f64 / samples_per_sec.max(1.0)) + MARGIN;
+    while queued() > 0 && !budget.is_zero() {
+        sleep(STEP);
+        budget = budget.saturating_sub(STEP);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream playing what it holds: waited on until it's empty. One that
+    /// stopped taking samples: only as long as they'd take, and a little.
+    /// None queued: no wait.
+    #[test]
+    fn a_stream_is_waited_on_until_it_has_played_out() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        // 4800 samples at 48000 a second: 0.1 s, played 240 per 5 ms.
+        let queued = Cell::new(4800usize);
+        let slept = Cell::new(Duration::ZERO);
+        wait_until_played_out(
+            || queued.get(),
+            48_000.0,
+            |step| {
+                slept.set(slept.get() + step);
+                queued.set(queued.get().saturating_sub(240));
+            },
+        );
+        assert_eq!(queued.get(), 0);
+        assert_eq!(slept.get(), Duration::from_millis(100));
+
+        let slept = Cell::new(Duration::ZERO);
+        wait_until_played_out(|| 4800, 48_000.0, |step| slept.set(slept.get() + step));
+        assert_eq!(slept.get(), Duration::from_millis(300), "0.1 s of samples and the 0.2 s margin");
+
+        let slept = Cell::new(Duration::ZERO);
+        wait_until_played_out(|| 0, 48_000.0, |step| slept.set(slept.get() + step));
+        assert_eq!(slept.get(), Duration::ZERO);
+    }
 
     fn room_for_the_track(output: Format, track: Format) -> usize {
         let frames = ring_capacity(output, track) / usize::from(output.channels);
