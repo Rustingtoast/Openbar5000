@@ -16,17 +16,23 @@ pub const TAB_STRIP_HEIGHT: f32 = 22.0;
 /// Smallest default album-art square (px), used when there's little or
 /// nothing beside it to match.
 const DEFAULT_ALBUM_ART_SIZE: f32 = 64.0;
+
+/// What a flexible panel still shown keeps of a row shrunk for hidden
+/// panels (see `needed`).
+const FLEXIBLE_KEPT: f32 = 120.0;
 /// Thickness of a divider's grab area, centered on the boundary.
 pub const DIVIDER_THICKNESS: f32 = 6.0;
 /// Saved with a layout: one saved by an older build is brought up to date
 /// as it's loaded (see `Layout::upgrade`).
-const LAYOUT_VERSION: u32 = 2;
+pub(crate) const LAYOUT_VERSION: u32 = 2;
 
 /// Every panel type the window knows how to draw. This is the panel
-/// registry: a new panel is a new variant here (with its id, label and
-/// default size) plus a matching branch in `main_window.slint`'s slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// registry: a new built-in panel is a new variant here (with its id, label
+/// and default size) plus a matching branch in `main_window.slint`'s slot.
+/// Plugins add panels of their own at runtime: [`PanelKind::Plugin`].
+///
+/// Saved by its id (see [`PanelKind::id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelKind {
     Playlist,
     Waveform,
@@ -59,14 +65,113 @@ pub enum PanelKind {
     Library,
     /// The equalizer as a vintage hardware unit with a VFD (issue #7).
     Equalizer,
+    /// "Up next": the track playing, the queue and where the playlist goes
+    /// on (see `crate::queue`).
+    Queue,
     /// Placeholder left by Split/Remove until the user picks a panel.
     Empty,
+    /// A panel a plugin's script adds (`openbar.panel.add`): drawn from the
+    /// parts the script sets. Kept in the layout while its plugin is off,
+    /// shown as a note saying so.
+    Plugin(PluginPanel),
+}
+
+/// A plugin's panel, by its id `plugin:<plugin id>/<panel id>`: a small
+/// handle, so [`PanelKind`] stays `Copy`. The ids (and their labels) are
+/// kept for the whole run in a table shared by every thread; there are
+/// only ever a few.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PluginPanel(u32);
+
+/// A plugin panel's id, label and tab label, as `&'static str`s like the
+/// built-in panels' (leaked once each: a handful per run).
+#[derive(Clone, Copy)]
+struct PluginPanelNames {
+    id: &'static str,
+    label: &'static str,
+    tab: &'static str,
+}
+
+static PLUGIN_PANELS: std::sync::Mutex<Vec<PluginPanelNames>> = std::sync::Mutex::new(Vec::new());
+
+fn plugin_panels() -> std::sync::MutexGuard<'static, Vec<PluginPanelNames>> {
+    // Nothing that holds the lock can panic midway, but be safe anyway.
+    PLUGIN_PANELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What a plugin panel's id starts with.
+pub const PLUGIN_PANEL_PREFIX: &str = "plugin:";
+
+impl PluginPanel {
+    /// The panel `panel` of plugin `plugin`.
+    pub fn new(plugin: &str, panel: &str) -> Self {
+        Self::intern(&format!("{PLUGIN_PANEL_PREFIX}{plugin}/{panel}"))
+    }
+
+    /// The panel with this full id (`plugin:…/…`), the same handle every
+    /// time.
+    fn intern(id: &str) -> Self {
+        let mut panels = plugin_panels();
+        if let Some(index) = panels.iter().position(|names| names.id == id) {
+            return Self(index as u32);
+        }
+        // Until its plugin names it: the panel's own id.
+        let short = id.rsplit('/').next().unwrap_or(id);
+        let id: &'static str = Box::leak(id.into());
+        let label: &'static str = Box::leak(short.into());
+        panels.push(PluginPanelNames { id, label, tab: tab_from(label) });
+        Self((panels.len() - 1) as u32)
+    }
+
+    fn names(self) -> PluginPanelNames {
+        plugin_panels()[self.0 as usize]
+    }
+
+    /// Names it as its plugin calls it: `label` in menus, `tab` (up to
+    /// three letters, made from the label if empty) on a tab strip. Called
+    /// whenever a panel shows something new, so a name is leaked only when
+    /// it's a new one.
+    pub fn describe(self, label: &str, tab: &str) {
+        let mut panels = plugin_panels();
+        let names = &mut panels[self.0 as usize];
+        if names.label != label {
+            names.label = Box::leak(label.into());
+        }
+        let tab = tab_text(if tab.trim().is_empty() { label } else { tab });
+        if names.tab != tab {
+            names.tab = Box::leak(tab.into());
+        }
+    }
+}
+
+/// A tab label: up to three characters, in capitals.
+fn tab_text(text: &str) -> String {
+    text.trim().chars().take(3).collect::<String>().to_uppercase()
+}
+
+fn tab_from(label: &str) -> &'static str {
+    Box::leak(tab_text(label).into())
+}
+
+impl Serialize for PanelKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for PanelKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::from_id(&id).ok_or_else(|| serde::de::Error::custom(format!("no panel \"{id}\"")))
+    }
 }
 
 impl PanelKind {
-    /// Panels offered in "Replace with…", in menu order.
-    pub const ALL: [PanelKind; 18] = [
+    /// The built-in panels offered in "Replace with…", in menu order (the
+    /// plugins' follow them).
+    pub const ALL: [PanelKind; 19] = [
         PanelKind::Playlist,
+        PanelKind::Queue,
         PanelKind::NowPlaying,
         PanelKind::AlbumArt,
         PanelKind::Vinyl,
@@ -106,11 +211,22 @@ impl PanelKind {
             Self::Biography => "biography",
             Self::Library => "library",
             Self::Equalizer => "equalizer",
+            Self::Queue => "queue",
             Self::Empty => "empty",
+            Self::Plugin(panel) => panel.names().id,
         }
     }
 
+    /// The panel with this id: a built-in one, or any plugin's (loaded or
+    /// not: `plugin:<plugin>/<panel>`).
     pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(rest) = id.strip_prefix(PLUGIN_PANEL_PREFIX) {
+            let (plugin, panel) = rest.split_once('/')?;
+            let valid = |part: &str| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            };
+            return (valid(plugin) && valid(panel)).then(|| Self::Plugin(PluginPanel::new(plugin, panel)));
+        }
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
@@ -133,7 +249,9 @@ impl PanelKind {
             Self::Biography => "Biography",
             Self::Library => "Library",
             Self::Equalizer => "Vintage equalizer",
+            Self::Queue => "Up next (queue)",
             Self::Empty => "Empty panel",
+            Self::Plugin(panel) => panel.names().label,
         }
     }
 
@@ -152,6 +270,7 @@ impl PanelKind {
             Self::Waveform => "WAV",
             Self::Spectrum => "SPC",
             Self::Equalizer => "EQ",
+            Self::Queue => "QUE",
             Self::PlaybackButtons
             | Self::SeekBar
             | Self::SeekSlider
@@ -159,6 +278,7 @@ impl PanelKind {
             | Self::Transport => "CTL",
             Self::StatusBar => "STS",
             Self::Empty => "---",
+            Self::Plugin(panel) => panel.names().tab,
         }
     }
 
@@ -181,7 +301,9 @@ impl PanelKind {
             | Self::Lyrics
             | Self::Biography
             | Self::Library
-            | Self::Empty => None,
+            | Self::Queue
+            | Self::Empty
+            | Self::Plugin(_) => None,
         }
     }
 
@@ -416,6 +538,50 @@ impl Layout {
         }
     }
 
+    /// The layouts View > Layouts offers, besides the plugins': (name,
+    /// layout). The first is the default.
+    pub fn built_in() -> Vec<(&'static str, Layout)> {
+        let fixed = |kind: PanelKind, height: f32| Child { size: Size::Fixed(height), node: Node::Panel(kind) };
+        let weighted = |node: Node| Child { size: Size::Weight(1.0), node };
+        let vertical = |children: Vec<Child>| Node::Split { axis: Axis::Vertical, children };
+        let compact = vertical(vec![
+            fixed(PanelKind::NowPlaying, 28.0),
+            weighted(Node::Panel(PanelKind::Playlist)),
+            fixed(PanelKind::SeekBar, 26.0),
+            fixed(PanelKind::StatusBar, 22.0),
+        ]);
+        let big_cover = vertical(vec![
+            weighted(Node::Split {
+                axis: Axis::Horizontal,
+                children: vec![
+                    weighted(Node::Panel(PanelKind::AlbumArt)),
+                    weighted(Node::Tabs {
+                        tabs: vec![
+                            Node::Panel(PanelKind::Queue),
+                            Node::Panel(PanelKind::Lyrics),
+                            Node::Panel(PanelKind::Playlist),
+                        ],
+                        active: 0,
+                    }),
+                ],
+            }),
+            fixed(PanelKind::NowPlaying, 28.0),
+            fixed(PanelKind::SeekBar, 26.0),
+            fixed(PanelKind::StatusBar, 22.0),
+        ]);
+        vec![
+            ("Standard", Self::default_with(true, true)),
+            ("Compact", Self { root: compact, version: LAYOUT_VERSION }),
+            ("Big Cover", Self { root: big_cover, version: LAYOUT_VERSION }),
+        ]
+    }
+
+    /// Pretty-printed, as View > Layouts > Save Layout to File writes it (to
+    /// read, and to ship in a plugin).
+    pub fn to_pretty_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("layout always serializes")
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("layout always serializes")
     }
@@ -425,6 +591,20 @@ impl Layout {
     /// build is brought up to date.
     pub fn from_json(json: &str) -> Option<Self> {
         let mut layout: Self = serde_json::from_str(json).ok()?;
+        layout.upgrade();
+        Some(layout)
+    }
+
+    /// A layout file someone made (a plugin's, or View > Layouts > Open
+    /// Layout File): as [`Self::from_json`], but one that doesn't say its
+    /// version is taken as made for this build, not upgraded as an old
+    /// build's would be -- it's arranged as its author meant.
+    pub fn from_file_json(json: &str) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+        if let Some(object) = value.as_object_mut() {
+            object.entry("version").or_insert(LAYOUT_VERSION.into());
+        }
+        let mut layout: Self = serde_json::from_value(value).ok()?;
         layout.upgrade();
         Some(layout)
     }
@@ -442,9 +622,48 @@ impl Layout {
         self.version = self.version.max(LAYOUT_VERSION);
     }
 
-    #[cfg(test)]
+    /// Whether `kind` is anywhere in the layout.
     pub fn contains(&self, kind: PanelKind) -> bool {
         self.has(kind)
+    }
+
+    /// Whether `kind` is in a tab group somewhere (where hiding it on its
+    /// own elsewhere leaves it still reachable).
+    pub fn in_tabs(&self, kind: PanelKind) -> bool {
+        fn walk(node: &Node, kind: PanelKind, tabbed: bool) -> bool {
+            match node {
+                Node::Panel(k) => tabbed && *k == kind,
+                Node::Split { children, .. } => children.iter().any(|c| walk(&c.node, kind, tabbed)),
+                Node::Tabs { tabs, .. } => tabs.iter().any(|tab| walk(tab, kind, true)),
+            }
+        }
+        walk(&self.root, kind, false)
+    }
+
+    /// Whether every cover panel outside a tab group shares a row with the
+    /// waveform or spectrum (as the default layout's beside the seek bar):
+    /// covers that go when those are hidden. A cover anywhere else is one
+    /// the user put there to see.
+    pub fn covers_only_beside_visualizations(&self) -> bool {
+        fn has_visualization(node: &Node) -> bool {
+            match node {
+                Node::Panel(k) => matches!(k, PanelKind::Waveform | PanelKind::Spectrum),
+                Node::Split { children, .. } => children.iter().any(|c| has_visualization(&c.node)),
+                Node::Tabs { .. } => false,
+            }
+        }
+        /// `row`: the nearest side-by-side split holding `node`, if any.
+        fn check(node: &Node, row: Option<&Node>) -> bool {
+            match node {
+                Node::Panel(PanelKind::AlbumArt) => row.is_some_and(has_visualization),
+                Node::Panel(_) | Node::Tabs { .. } => true,
+                Node::Split { axis, children } => {
+                    let row = if *axis == Axis::Horizontal { Some(node) } else { row };
+                    children.iter().all(|c| check(&c.node, row))
+                }
+            }
+        }
+        check(&self.root, None)
     }
 
     fn has(&self, kind: PanelKind) -> bool {
@@ -472,9 +691,22 @@ impl Layout {
         placement.bounds(&[])
     }
 
-    /// Places every panel and divider inside a `width` x `height` area.
+    /// Places every panel and divider inside a `width` x `height` area
+    /// (the app itself uses [`Layout::place_hiding`]).
+    #[cfg(test)]
     pub fn place(&self, width: f32, height: f32) -> Placement {
+        self.place_hiding(width, height, &[])
+    }
+
+    /// As `place`, with the panels of `hidden` kinds left out: their room
+    /// goes to their neighbours, though they keep their place in the layout
+    /// (and the paths of everything else stay the same), to come back as
+    /// they were. A tab group shows a hidden kind's tab as it is.
+    pub fn place_hiding(&self, width: f32, height: f32, hidden: &[PanelKind]) -> Placement {
         let mut placement = Placement::default();
+        if is_hidden(&self.root, hidden) {
+            return placement;
+        }
         place_node(
             &self.root,
             Rect {
@@ -485,6 +717,7 @@ impl Layout {
             },
             &mut Vec::new(),
             &mut placement,
+            hidden,
         );
         placement
     }
@@ -1006,7 +1239,79 @@ fn child_rect_extent(placement: &Placement, prefix: &[usize], axis: Axis) -> Opt
     (hi >= lo).then_some(hi - lo)
 }
 
-fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement) {
+/// Whether `node` is only panels of `hidden` kinds, in splits: left out
+/// (see `Layout::place_hiding`).
+fn is_hidden(node: &Node, hidden: &[PanelKind]) -> bool {
+    match node {
+        Node::Panel(kind) => hidden.contains(kind),
+        Node::Split { children, .. } => children.iter().all(|c| is_hidden(&c.node, hidden)),
+        Node::Tabs { .. } => false,
+    }
+}
+
+// --- Hidden panels' room -----------------------------------------------
+//
+// A hidden panel's room goes to a flexible (weighted) neighbour if it has
+// one. If not -- a fixed-height row of fixed panels, like the default
+// layout's seek bar, waveform and spectrum -- the row itself shrinks by
+// what's no longer shown, so its room goes further up, to the panels that
+// can use it. It shrinks only as far as everything still shown in it
+// needs, beside it too.
+
+/// The length along `axis` that `node`'s hidden panels free, which no
+/// flexible child of it takes up.
+fn freed(node: &Node, axis: Axis, hidden: &[PanelKind]) -> f32 {
+    let Node::Split { axis: split_axis, children } = node else { return 0.0 };
+    let shown = children.iter().filter(|c| !is_hidden(&c.node, hidden));
+    if *split_axis == axis {
+        // A flexible child takes up whatever is freed.
+        if children.iter().any(|c| matches!(c.size, Size::Weight(_)) && !is_hidden(&c.node, hidden)) {
+            return 0.0;
+        }
+        children
+            .iter()
+            .map(|c| match c.size {
+                Size::Fixed(px) if is_hidden(&c.node, hidden) => px.max(0.0),
+                _ => shrink(c, axis, hidden),
+            })
+            .sum()
+    } else {
+        // Side by side, each has the same length: as much as the one that
+        // frees most.
+        shown.map(|c| freed(&c.node, axis, hidden)).fold(0.0, f32::max)
+    }
+}
+
+/// The length along `axis` that `node`'s shown panels need at least.
+fn needed(node: &Node, axis: Axis, hidden: &[PanelKind]) -> f32 {
+    let Node::Split { axis: split_axis, children } = node else {
+        // A flexible panel (or tab group) still shown keeps a useful size:
+        // a row isn't shrunk so far that it's squeezed to nothing.
+        return if is_hidden(node, hidden) { 0.0 } else { FLEXIBLE_KEPT };
+    };
+    let shown = children.iter().filter(|c| !is_hidden(&c.node, hidden));
+    if *split_axis == axis {
+        shown
+            .map(|c| match c.size {
+                Size::Fixed(px) => px.max(0.0) - shrink(c, axis, hidden),
+                Size::Weight(_) => needed(&c.node, axis, hidden),
+            })
+            .sum()
+    } else {
+        shown.map(|c| needed(&c.node, axis, hidden)).fold(0.0, f32::max)
+    }
+}
+
+/// How much a fixed-size child shrinks for its hidden panels (0 for a
+/// flexible one).
+fn shrink(child: &Child, axis: Axis, hidden: &[PanelKind]) -> f32 {
+    match child.size {
+        Size::Fixed(px) => freed(&child.node, axis, hidden).min((px.max(0.0) - needed(&child.node, axis, hidden)).max(0.0)),
+        Size::Weight(_) => 0.0,
+    }
+}
+
+fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement, hidden: &[PanelKind]) {
     let (axis, children) = match node {
         Node::Panel(kind) => {
             out.slots.push(Slot {
@@ -1046,6 +1351,8 @@ fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement) {
                     },
                     path,
                     out,
+                    // A hidden kind's tab still shows (it's chosen).
+                    &[],
                 );
                 path.pop();
             }
@@ -1057,15 +1364,22 @@ fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement) {
         Axis::Horizontal => rect.width,
         Axis::Vertical => rect.height,
     };
+    let shown: Vec<bool> = children.iter().map(|c| !is_hidden(&c.node, hidden)).collect();
     let fixed: f32 = children
         .iter()
+        .zip(&shown)
+        .filter(|(_, &shown)| shown)
+        .map(|(c, _)| c)
         .filter_map(|c| match c.size {
-            Size::Fixed(px) => Some(px.max(0.0)),
+            Size::Fixed(px) => Some(px.max(0.0) - shrink(c, axis, hidden)),
             Size::Weight(_) => None,
         })
         .sum();
     let weights: f32 = children
         .iter()
+        .zip(&shown)
+        .filter(|(_, &shown)| shown)
+        .map(|(c, _)| c)
         .filter_map(|c| match c.size {
             Size::Weight(w) => Some(w.max(0.0)),
             Size::Fixed(_) => None,
@@ -1077,8 +1391,11 @@ fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement) {
 
     let mut offset = 0.0;
     for (i, child) in children.iter().enumerate() {
+        if !shown[i] {
+            continue;
+        }
         let extent = match child.size {
-            Size::Fixed(px) => px.max(0.0) * fixed_scale,
+            Size::Fixed(px) => (px.max(0.0) - shrink(child, axis, hidden)) * fixed_scale,
             Size::Weight(w) if weights > 0.0 => flexible * w.max(0.0) / weights,
             Size::Weight(_) => 0.0,
         };
@@ -1095,11 +1412,15 @@ fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement) {
             },
         };
         path.push(i);
-        place_node(&child.node, child_rect, path, out);
+        place_node(&child.node, child_rect, path, out, hidden);
         path.pop();
         offset += extent;
 
-        if i + 1 < children.len() {
+        // A divider drags the children on either side of it: none next to
+        // a hidden one, nor next to one shown smaller for what's hidden in
+        // it (a drag would keep that size, taking its room for good).
+        let shrunk = |c: &Child| shrink(c, axis, hidden) > 0.0;
+        if i + 1 < children.len() && shown[i + 1] && !shrunk(child) && !shrunk(&children[i + 1]) {
             let half = DIVIDER_THICKNESS / 2.0;
             out.dividers.push(Divider {
                 split: path.clone(),
@@ -1123,8 +1444,210 @@ fn place_node(node: &Node, rect: Rect, path: &mut Path, out: &mut Placement) {
 }
 
 #[cfg(test)]
+mod hiding_tests {
+    use super::*;
+
+    fn column(kinds: &[(PanelKind, Size)]) -> Layout {
+        Layout {
+            root: Node::Split {
+                axis: Axis::Vertical,
+                children: kinds.iter().map(|&(kind, size)| Child { size, node: Node::Panel(kind) }).collect(),
+            },
+            version: LAYOUT_VERSION,
+        }
+    }
+
+    #[test]
+    fn a_hidden_panel_gives_its_room_to_the_rest() {
+        let layout = column(&[
+            (PanelKind::Playlist, Size::Weight(1.0)),
+            (PanelKind::Waveform, Size::Fixed(60.0)),
+            (PanelKind::Spectrum, Size::Fixed(100.0)),
+            (PanelKind::StatusBar, Size::Fixed(20.0)),
+        ]);
+        let shown = layout.place(400.0, 600.0);
+        assert_eq!(shown.slots.len(), 4);
+        assert_eq!(shown.slots[0].rect.height, 420.0);
+        let hidden = layout.place_hiding(400.0, 600.0, &[PanelKind::Spectrum]);
+        let kinds: Vec<PanelKind> = hidden.slots.iter().map(|s| s.kind).collect();
+        assert_eq!(kinds, [PanelKind::Playlist, PanelKind::Waveform, PanelKind::StatusBar]);
+        // The playlist takes the spectrum's 100 px; the others keep their
+        // paths, and the status bar sits right under the waveform.
+        assert_eq!(hidden.slots[0].rect.height, 520.0);
+        assert_eq!(hidden.slots[2].path, vec![3]);
+        assert_eq!(hidden.slots[2].rect.y, 580.0);
+        // No divider leads to the hidden panel.
+        assert!(hidden.dividers.iter().all(|d| d.index != 1 && d.index != 2));
+        assert_eq!(hidden.dividers.len(), 1);
+    }
+
+    #[test]
+    fn a_hidden_tab_still_shows_in_its_group() {
+        let layout = Layout {
+            root: Node::Tabs { tabs: vec![Node::Panel(PanelKind::Spectrum), Node::Panel(PanelKind::Lyrics)], active: 0 },
+            version: LAYOUT_VERSION,
+        };
+        let placement = layout.place_hiding(300.0, 300.0, &[PanelKind::Spectrum]);
+        assert_eq!(placement.slots.len(), 1);
+        assert_eq!(placement.slots[0].kind, PanelKind::Spectrum);
+    }
+
+    #[test]
+    fn a_fixed_row_shrinks_by_what_it_no_longer_shows() {
+        // The default layout: its bottom row has the seek slider, waveform
+        // and spectrum (all fixed) beside the playback options and art.
+        let layout = Layout::default_with(true, true);
+        let area = (1100.0, 700.0);
+        let full = layout.place(area.0, area.1);
+        let height_of = |p: &Placement, kind: PanelKind| p.slots.iter().find(|s| s.kind == kind).map(|s| s.rect.height);
+        let top = |p: &Placement| height_of(p, PanelKind::Playlist).unwrap();
+        // Visualizations off, as the app hides them with a seek slider
+        // there and the cover in the ART tab: the row is just the seek slider's, and the panels above
+        // get everything else.
+        let slim = layout.place_hiding(area.0, area.1, &[PanelKind::Spectrum, PanelKind::Waveform, PanelKind::AlbumArt]);
+        let slider = height_of(&slim, PanelKind::SeekSlider).unwrap();
+        assert_eq!(slider, height_of(&full, PanelKind::SeekSlider).unwrap());
+        assert_eq!(height_of(&slim, PanelKind::PlaybackOptions), Some(slider));
+        assert!(top(&slim) > top(&full) + 200.0, "{} vs {}", top(&slim), top(&full));
+        // Nothing left empty: the slots still fill the area's height.
+        let bottom = slim.slots.iter().map(|s| s.rect.y + s.rect.height).fold(0.0, f32::max);
+        assert!((bottom - area.1).abs() < 0.5, "{bottom}");
+        // Only the spectrum hidden: the row keeps the waveform's room.
+        let no_spectrum = layout.place_hiding(area.0, area.1, &[PanelKind::Spectrum]);
+        let waveform = height_of(&no_spectrum, PanelKind::Waveform).unwrap();
+        assert_eq!(waveform, height_of(&full, PanelKind::Waveform).unwrap());
+        assert!(top(&no_spectrum) > top(&full) && top(&no_spectrum) < top(&slim));
+    }
+
+    #[test]
+    fn a_cover_with_nowhere_else_to_be_keeps_its_room() {
+        // The default layout without its ART tab: the cover beside the
+        // seek bar is the only one, so it stays, and keeps a useful size.
+        fn drop_art_tab(node: &mut Node) {
+            match node {
+                Node::Tabs { tabs, active } => {
+                    tabs.retain(|t| !matches!(t, Node::Panel(PanelKind::AlbumArt)));
+                    *active = (*active).min(tabs.len() - 1);
+                }
+                Node::Split { children, .. } => children.iter_mut().for_each(|c| drop_art_tab(&mut c.node)),
+                Node::Panel(_) => {}
+            }
+        }
+        let mut layout = Layout::default_with(true, true);
+        drop_art_tab(&mut layout.root);
+        assert!(!layout.in_tabs(PanelKind::AlbumArt));
+        let slim = layout.place_hiding(1100.0, 700.0, &[PanelKind::Spectrum, PanelKind::Waveform]);
+        let cover = slim.slots.iter().find(|s| s.kind == PanelKind::AlbumArt).unwrap();
+        assert!(cover.rect.height >= FLEXIBLE_KEPT - 0.5, "{:?}", cover.rect);
+        let bottom = slim.slots.iter().map(|s| s.rect.y + s.rect.height).fold(0.0, f32::max);
+        assert!((bottom - 700.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn only_covers_beside_the_visualizations_count_as_theirs() {
+        assert!(Layout::default_with(true, true).covers_only_beside_visualizations());
+        // A big cover of its own, beside the playlist.
+        let layout = Layout {
+            root: Node::Split {
+                axis: Axis::Horizontal,
+                children: vec![
+                    Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::Playlist) },
+                    Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::AlbumArt) },
+                ],
+            },
+            version: LAYOUT_VERSION,
+        };
+        assert!(!layout.covers_only_beside_visualizations());
+    }
+
+    #[test]
+    fn a_shrunk_row_has_no_divider_to_drag() {
+        let layout = Layout::default_with(true, true);
+        let full = layout.place(1100.0, 700.0);
+        let slim = layout.place_hiding(1100.0, 700.0, &[PanelKind::Spectrum, PanelKind::Waveform, PanelKind::AlbumArt]);
+        // The divider over the bottom row (between the panels above and it)
+        // is there with everything shown, and gone while it's shrunk.
+        let over_bottom = |p: &Placement| p.dividers.iter().any(|d| d.split.is_empty() && d.index == 1);
+        assert!(over_bottom(&full));
+        assert!(!over_bottom(&slim));
+    }
+
+    #[test]
+    fn a_row_doesnt_shrink_past_what_beside_it_needs() {
+        // A fixed 200 px row: a column that frees 150 px beside a fixed
+        // 120 px panel: it shrinks to 120, not 50.
+        let layout = Layout {
+            root: Node::Split {
+                axis: Axis::Vertical,
+                children: vec![
+                    Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::Playlist) },
+                    Child {
+                        size: Size::Fixed(200.0),
+                        node: Node::Split {
+                            axis: Axis::Horizontal,
+                            children: vec![
+                                Child {
+                                    size: Size::Weight(1.0),
+                                    node: Node::Split {
+                                        axis: Axis::Vertical,
+                                        children: vec![
+                                            Child { size: Size::Fixed(50.0), node: Node::Panel(PanelKind::SeekSlider) },
+                                            Child { size: Size::Fixed(150.0), node: Node::Panel(PanelKind::Spectrum) },
+                                        ],
+                                    },
+                                },
+                                Child { size: Size::Fixed(120.0), node: Node::Split { axis: Axis::Vertical, children: vec![Child { size: Size::Fixed(120.0), node: Node::Panel(PanelKind::AlbumArt) }] } },
+                            ],
+                        },
+                    },
+                ],
+            },
+            version: LAYOUT_VERSION,
+        };
+        let placed = layout.place_hiding(400.0, 600.0, &[PanelKind::Spectrum]);
+        let playlist = placed.slots.iter().find(|s| s.kind == PanelKind::Playlist).unwrap();
+        assert_eq!(playlist.rect.height, 480.0);
+    }
+
+    #[test]
+    fn nothing_but_hidden_panels_places_nothing() {
+        let layout = column(&[(PanelKind::Spectrum, Size::Weight(1.0))]);
+        assert!(layout.place_hiding(100.0, 100.0, &[PanelKind::Spectrum]).slots.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_panels_names_are_leaked_only_when_new() {
+        let kind = PanelKind::Plugin(PluginPanel::new("leak-test", "clock"));
+        let PanelKind::Plugin(panel) = kind else { unreachable!() };
+        panel.describe("Clock", "");
+        let (label, tab) = (kind.label(), kind.tab_label());
+        assert_eq!((label, tab), ("Clock", "CLO"));
+        for _ in 0..3 {
+            panel.describe("Clock", "");
+        }
+        // The very same strings: nothing new leaked.
+        assert!(std::ptr::eq(label, kind.label()) && std::ptr::eq(tab, kind.tab_label()));
+        panel.describe("Clock", "tik");
+        assert_eq!(kind.tab_label(), "TIK");
+    }
+
+    #[test]
+    fn a_layout_file_without_a_version_is_taken_as_made() {
+        for (name, layout) in Layout::built_in() {
+            let mut value: serde_json::Value = serde_json::from_str(&layout.to_json()).unwrap();
+            value.as_object_mut().unwrap().remove("version");
+            let json = value.to_string();
+            assert_eq!(Layout::from_file_json(&json).as_ref(), Some(&layout), "{name}");
+        }
+        // Saved by an old build (it says so): upgraded as ever.
+        let old = Layout::from_file_json(r#"{"version": 1, "root": {"tabs": {"tabs": [{"panel": "info"}, {"panel": "album-art"}], "active": 0}}}"#).unwrap();
+        assert!(old.contains(PanelKind::Vinyl));
+    }
 
     fn slot_kinds(placement: &Placement) -> Vec<PanelKind> {
         placement.slots.iter().map(|s| s.kind).collect()

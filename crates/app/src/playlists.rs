@@ -15,7 +15,7 @@ use crate::store::{PlaylistInfo, Store};
 use engine::{EngineCommand, PlaybackEngine, TEMP_PLAYLIST_ID};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use ui::{MainWindow, PlaylistChoice, PlaylistManagerRow, PlaylistManagerWindow};
 
@@ -87,6 +87,10 @@ impl Playlists {
         }
         on!(main.on_playlist_chosen, |p, index| p.activate_index(index));
         on!(main.on_new_playlist_clicked, |p| p.new_playlist());
+        on!(main.on_new_auto_playlist_clicked, |p| p.new_auto_playlist());
+        on!(manager.on_create_auto, |p| p.new_auto_playlist());
+        on!(manager.on_query_edited, |p, index, text| p.set_query(index, &text));
+        on!(manager.on_query_shown, |p, index| p.show_query_status(index));
         on!(main.on_playlist_manager_clicked, |p| p.open_manager());
         on!(manager.on_activate, |p, index| p.activate_index(index));
         on!(manager.on_rename, |p, index, name| p.rename(index, &name));
@@ -131,6 +135,8 @@ impl Playlists {
                     name: p.name.as_str().into(),
                     count: p.count.to_string().into(),
                     active: !library && p.id == active,
+                    query: p.query.clone().unwrap_or_default().into(),
+                    auto: p.query.is_some(),
                 })
                 .collect::<Vec<_>>(),
         ))));
@@ -160,12 +166,98 @@ impl Playlists {
         self.active.set(id);
         self.settings.borrow_mut().active_playlist = id;
         self.settings.borrow().save(&self.store);
-        let paths = self.store.playlist_paths(id, false);
+        let paths = self.paths_of(id);
         self.engine.send(EngineCommand::SwitchPlaylist { id, paths });
         // Commands are handled in order: whatever is sent from now on
         // applies to this playlist.
         self.held.set(id);
         self.refresh();
+    }
+
+    /// Playlist `id`'s songs: an auto-playlist's found afresh in the media
+    /// library, another's as saved.
+    fn paths_of(&self, id: i64) -> Vec<PathBuf> {
+        let query = self.list.borrow().iter().find(|p| p.id == id).and_then(|p| p.query.clone());
+        match query.map(|text| crate::auto_playlist::Query::parse(&text)) {
+            Some(Ok(query)) => self.found(&query),
+            // A search that no longer reads (made by a later version, say):
+            // its songs as last found.
+            Some(Err(e)) => {
+                tracing::warn!("auto-playlist {id}: {e}");
+                self.store.playlist_paths(id, false)
+            }
+            None => self.store.playlist_paths(id, false),
+        }
+    }
+
+    /// What `query` finds in the media library now.
+    fn found(&self, query: &crate::auto_playlist::Query) -> Vec<PathBuf> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        crate::auto_playlist::run(query, &self.store.library_tracks(), &self.store.all_play_stats(), now)
+    }
+
+    /// The media library changed: an auto-playlist shown is made anew.
+    pub fn library_changed(&self) {
+        let id = self.active.get();
+        let auto = self.list.borrow().iter().any(|p| p.id == id && p.query.is_some());
+        if auto && id == self.held.get() {
+            self.engine.send(EngineCommand::SwitchPlaylist { id, paths: self.paths_of(id) });
+        }
+    }
+
+    /// A new auto-playlist, starting with the most played songs, shown at
+    /// once and chosen in the Playlist Manager to change its search.
+    pub fn new_auto_playlist(&self) {
+        let name = unique_name("Most Played", &self.names());
+        let id = self.store.create_playlist(&name, &[]);
+        self.store.set_playlist_query(id, Some(crate::auto_playlist::DEFAULT_QUERY));
+        self.refresh();
+        self.activate(id);
+        if let Some(index) = self.list.borrow().iter().position(|p| p.id == id) {
+            self.manager.set_selected(index as i32);
+        }
+        self.manager.set_query_status(self.query_status(crate::auto_playlist::DEFAULT_QUERY).into());
+        self.open_manager();
+    }
+
+    /// What the search `text` finds, or what's wrong with it, said in the
+    /// Playlist Manager.
+    fn query_status(&self, text: &str) -> String {
+        match crate::auto_playlist::Query::parse(text) {
+            Ok(query) => match self.found(&query).len() {
+                0 => "Finds no songs in the media library.".to_string(),
+                1 => "Finds 1 song.".to_string(),
+                n => format!("Finds {n} songs."),
+            },
+            Err(e) => e,
+        }
+    }
+
+    /// The status of the search of the auto-playlist at `index`.
+    fn show_query_status(&self, index: i32) {
+        let query = usize::try_from(index).ok().and_then(|i| self.list.borrow().get(i).and_then(|p| p.query.clone()));
+        if let Some(query) = query {
+            self.manager.set_query_status(self.query_status(&query).into());
+        }
+    }
+
+    /// The auto-playlist at `index` searches for `text` from now on --
+    /// unless it can't be understood, which is said instead.
+    fn set_query(&self, index: i32, text: &str) {
+        let Some(id) = self.id_at(index) else { return };
+        let text = text.trim();
+        let status = self.query_status(text);
+        self.manager.set_query_status(status.into());
+        if crate::auto_playlist::Query::parse(text).is_err() {
+            return;
+        }
+        self.store.set_playlist_query(id, Some(text));
+        self.refresh();
+        if id == self.active.get() && id == self.held.get() {
+            self.engine.send(EngineCommand::SwitchPlaylist { id, paths: self.paths_of(id) });
+        }
     }
 
     /// Plays `paths` from `start` in the throwaway "Library" playlist,
@@ -182,6 +274,13 @@ impl Playlists {
         if self.showing_library() {
             self.activate(self.active.get());
         }
+    }
+
+    /// The named playlist shown (or last shown, while the library's songs
+    /// are).
+    #[cfg(test)]
+    pub fn active_id(&self) -> i64 {
+        self.active.get()
     }
 
     /// The engine says it holds playlist `id` (`PlaylistUpdated`).
@@ -269,6 +368,42 @@ impl Playlists {
         self.append(self.active.get(), paths);
     }
 
+    /// Adds the songs in folder `dir` not in the active playlist yet to its
+    /// end (a music folder just added to the library).
+    pub fn add_folder_to_active(self: &Rc<Self>, dir: PathBuf) {
+        let id = self.active.get();
+        if id == self.held.get() {
+            // Shown: the engine searches the folder, off this thread.
+            self.engine.send(EngineCommand::AppendFolder(dir));
+            return;
+        }
+        // Not shown (the library's songs are): searched on a thread of its
+        // own, since a big folder takes a while, and added once it's done.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("folder search".into())
+            .spawn(move || {
+                let _ = tx.send(engine::scan_audio_files(&dir));
+            });
+        if spawned.is_err() {
+            return;
+        }
+        fn wait(playlists: std::rc::Weak<Playlists>, id: i64, rx: std::sync::mpsc::Receiver<Vec<PathBuf>>) {
+            slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+                let Some(this) = playlists.upgrade() else { return };
+                match rx.try_recv() {
+                    Ok(found) => {
+                        let known: std::collections::HashSet<PathBuf> = this.store.playlist_paths(id, true).into_iter().collect();
+                        this.append(id, found.into_iter().filter(|p| !known.contains(p)).collect());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => wait(playlists, id, rx),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                }
+            });
+        }
+        wait(Rc::downgrade(self), id, rx);
+    }
+
     fn append(&self, id: i64, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -295,13 +430,123 @@ impl Playlists {
         self.activate(id);
     }
 
+    /// A new playlist from the playlist file at `path` (M3U, M3U8, PLS),
+    /// named after it and shown at once. Its songs that aren't there (moved,
+    /// deleted, on a drive not plugged in) and web streams are left out.
+    /// Returns what to say: what was added and what was left out.
+    pub fn import(&self, path: &Path) -> Result<String, String> {
+        let file = engine::read_playlist_file(path)?;
+        let listed = file.paths.len();
+        let missing = file
+            .paths
+            .iter()
+            .filter(|p| !(engine::is_cue_sheet(p) && p.is_file()) && !(engine::track_exists(p) && is_song(p)))
+            .count();
+        // A CUE sheet listed: its songs.
+        let songs: Vec<PathBuf> = engine::expand_cue_sheets(file.paths)
+            .into_iter()
+            .filter(|song| engine::track_exists(song) && is_song(song))
+            .collect();
+        let name = path.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
+        let name = name.unwrap_or_else(|| "Imported Playlist".into());
+        if songs.is_empty() {
+            return Err(if listed == 0 && file.streams == 0 {
+                format!("\u{201c}{name}\u{201d} lists no songs.")
+            } else {
+                format!("None of the songs \u{201c}{name}\u{201d} lists were found.")
+            });
+        }
+        let name = unique_name(&name, &self.names());
+        let count = songs.len();
+        let id = self.store.create_playlist(&name, &songs);
+        self.refresh();
+        self.activate(id);
+        let mut left_out = Vec::new();
+        if missing > 0 {
+            left_out.push(format!("{missing} not found"));
+        }
+        if file.streams > 0 {
+            left_out.push(format!("{} web stream{} left out", file.streams, plural(file.streams)));
+        }
+        let songs = format!("{count} song{}", plural(count));
+        Ok(if left_out.is_empty() {
+            format!("Imported \u{201c}{name}\u{201d}: {songs}")
+        } else {
+            format!("Imported \u{201c}{name}\u{201d}: {songs} ({})", left_out.join(", "))
+        })
+    }
+
     fn open_manager(&self) {
         self.refresh();
         let active = self.list.borrow().iter().position(|p| p.id == self.active.get());
         self.manager.set_selected(active.map_or(-1, |i| i as i32));
         self.manager.set_renaming(-1);
-        let _ = self.manager.show();
+        crate::platform::show_in_front(self.manager.window());
     }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+/// A file this player plays, or a CUE sheet's song (a playlist file may
+/// list anything: pictures, text, other playlists).
+fn is_song(path: &Path) -> bool {
+    engine::cue_track(path).is_some()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| engine::AUDIO_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)))
+}
+
+/// The playlist file name offered for a playlist called `name`: what a
+/// file name can't hold made a `-`.
+pub fn export_file_name(name: &str) -> String {
+    let name: String = name
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c })
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    format!("{}.m3u8", if name.is_empty() { "Playlist" } else { name })
+}
+
+/// Saves `tracks` as the playlist file `path` -- an M3U8 unless it's named
+/// `.m3u` or `.pls` (".m3u8" added to a name without one of those).
+/// Returns what to say.
+pub fn export(path: &Path, tracks: &[engine::Track]) -> Result<String, String> {
+    if tracks.is_empty() {
+        return Err("Nothing to export: the playlist is empty.".into());
+    }
+    let path = if engine::is_playlist_file(path) {
+        path.to_path_buf()
+    } else {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".m3u8");
+        PathBuf::from(name)
+    };
+    engine::write_playlist_file(&path, &export_entries(tracks))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(format!("Saved \u{201c}{name}\u{201d}: {} song{}", tracks.len(), plural(tracks.len())))
+}
+
+/// The songs `tracks` as a playlist file lists them: each with its artist
+/// and title, and length.
+pub fn export_entries(tracks: &[engine::Track]) -> Vec<engine::PlaylistFileEntry> {
+    tracks
+        .iter()
+        .map(|track| {
+            let m = &track.metadata;
+            let artist = if m.artist.trim().is_empty() { m.album_artist.trim() } else { m.artist.trim() };
+            let title = match (artist.is_empty(), m.title.trim()) {
+                (_, "") => String::new(),
+                (true, title) => title.to_string(),
+                (false, title) => format!("{artist} - {title}"),
+            };
+            let seconds = (!m.duration.is_zero()).then(|| m.duration.as_secs_f64().round() as u64);
+            engine::PlaylistFileEntry { path: track.path.clone(), title, seconds }
+        })
+        .collect()
 }
 
 #[cfg(test)]

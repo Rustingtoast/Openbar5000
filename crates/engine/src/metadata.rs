@@ -1,3 +1,6 @@
+//! Reading a song's tags, cover and lyrics (with lofty), and writing its
+//! lyrics.
+
 use crate::playlist::{CoverThumbnail, TrackMetadata};
 use lofty::file::{FileType, TaggedFileExt};
 use lofty::prelude::{Accessor, AudioFile};
@@ -5,6 +8,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Whether `path` ends in `.extension` (any case).
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
 
 pub(crate) fn format_label(file_type: FileType) -> String {
     match file_type {
@@ -54,6 +62,19 @@ fn shared_cover_thumbnail(bytes: &[u8]) -> Option<Arc<CoverThumbnail>> {
         bytes.hash(&mut hasher);
         hasher.finish()
     };
+    shared_thumbnail(key, || cover_thumbnail(bytes))
+}
+
+/// The thumbnail of the cover image in the folder of the song at `path`
+/// (see `folder_art`), made once per image however many songs share it.
+fn folder_thumbnail(path: &Path) -> Option<Arc<CoverThumbnail>> {
+    let image = crate::folder_art::folder_cover(path)?;
+    let (key, bytes) = crate::folder_art::read_image(&image)?;
+    shared_thumbnail(key, || cover_thumbnail(&bytes))
+}
+
+/// The thumbnail cached under `key`, made by `make` the first time.
+fn shared_thumbnail(key: u64, make: impl FnOnce() -> Option<CoverThumbnail>) -> Option<Arc<CoverThumbnail>> {
     let slot = {
         let mut cache = COVER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
@@ -62,7 +83,7 @@ fn shared_cover_thumbnail(bytes: &[u8]) -> Option<Arc<CoverThumbnail>> {
         }
         cache.entry(key).or_default().clone()
     };
-    slot.get_or_init(|| cover_thumbnail(bytes).map(Arc::new)).clone()
+    slot.get_or_init(|| make().map(Arc::new)).clone()
 }
 
 /// Reads `path`'s embedded cover art at up to `max_size` px on its longest
@@ -70,8 +91,16 @@ fn shared_cover_thumbnail(bytes: &[u8]) -> Option<Arc<CoverThumbnail>> {
 /// the playlist thumbnails kept in `TrackMetadata`. Decodes the file's
 /// art, so call it off the UI thread. `None` if there's no usable art.
 pub fn load_cover_art(path: &Path, max_size: u32) -> Option<CoverThumbnail> {
-    let tagged_file = lofty::read_from_path(path).ok()?;
-    scaled_cover(first_picture(&tagged_file)?, max_size)
+    // A CUE song: its audio file's cover.
+    if let Some((_, track)) = crate::cue::find_cue_track(path) {
+        return load_cover_art(&track.file, max_size);
+    }
+    let embedded = lofty::read_from_path(path).ok().and_then(|tagged| scaled_cover(first_picture(&tagged)?, max_size));
+    // None of its own: the folder's.
+    embedded.or_else(|| {
+        let (_, bytes) = crate::folder_art::read_image(&crate::folder_art::folder_cover(path)?)?;
+        scaled_cover(&bytes, max_size)
+    })
 }
 
 /// Field names lyrics are stored under, compared with [`lyrics_key`]
@@ -130,6 +159,68 @@ fn vorbis_lyrics(tag: &lofty::ogg::tag::VorbisComments) -> Option<String> {
 /// fields it has no name for, such as the `UNSYNCED LYRICS` Vorbis comment
 /// foobar2000 and Qobuz write.
 pub fn read_lyrics(path: &Path) -> Option<String> {
+    // A CUE song: lyrics in its audio file would be the whole album's; its
+    // own are in its `.lrc` file.
+    if crate::cue::cue_track(path).is_some() {
+        return read_lyrics_file(path);
+    }
+    embedded_lyrics(path).or_else(|| read_lyrics_file(path))
+}
+
+/// The `.lrc` (or `.txt`) file next to the song at `path` that holds its
+/// lyrics: `Song.lrc` for `Song.flac`, and for song 3 of `Album.cue` (or
+/// of an `Album.flac` with its sheet inside) `Album.03.lrc`.
+pub fn lyrics_file(path: &Path) -> Option<std::path::PathBuf> {
+    match crate::cue::cue_track(path) {
+        Some((sheet, number)) => {
+            let stem = sheet.file_stem()?.to_string_lossy().into_owned();
+            Some(sheet.with_file_name(format!("{stem}.{number:02}.lrc")))
+        }
+        None => Some(path.with_extension("lrc")),
+    }
+}
+
+/// The biggest lyrics file read: far more than any song's words.
+const MAX_LYRICS_FILE_BYTES: u64 = 1024 * 1024;
+
+/// The lyrics in the song's `.lrc` file -- or a `.txt` of the same name --
+/// if there is one (any encoding [`crate::cue::decode_text`] reads).
+fn read_lyrics_file(path: &Path) -> Option<String> {
+    let lrc = lyrics_file(path)?;
+    [lrc.clone(), lrc.with_extension("txt")].into_iter().find_map(|file| {
+        let metadata = std::fs::metadata(&file).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_LYRICS_FILE_BYTES {
+            return None;
+        }
+        let text = crate::cue::decode_text(&std::fs::read(&file).ok()?);
+        let text = text.trim_start_matches('\u{feff}');
+        (!text.trim().is_empty()).then(|| text.to_string())
+    })
+}
+
+/// Writes `lyrics` to the song's `.lrc` file, or removes it when they're
+/// empty.
+fn write_lyrics_file(path: &Path, lyrics: &str) -> Result<(), String> {
+    let file = lyrics_file(path).ok_or("not a file")?;
+    let lyrics = lyrics.trim_end();
+    if lyrics.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("couldn't remove {}: {e}", file.display())),
+            _ => Ok(()),
+        };
+    }
+    let name = file.file_name().ok_or("not a file")?.to_string_lossy().into_owned();
+    let partial = file.with_file_name(format!(".{name}.partial"));
+    std::fs::write(&partial, format!("{lyrics}\n"))
+        .and_then(|()| std::fs::rename(&partial, &file))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            format!("couldn't save {}: {e}", file.display())
+        })
+}
+
+/// The lyrics in the song file's own tags.
+fn embedded_lyrics(path: &Path) -> Option<String> {
     use lofty::config::ParseOptions;
     use lofty::file::{AudioFile, FileType};
 
@@ -224,14 +315,27 @@ fn set_vorbis_lyrics(tag: &mut lofty::ogg::tag::VorbisComments, lyrics: &str) {
 /// rename: a failure can't leave a half-written file, and a track that's
 /// playing keeps reading its old, unchanged data rather than a file being
 /// rewritten underneath it.
+///
+/// A CUE song's lyrics, a song's whose lyrics came from its `.lrc` file,
+/// and a format's whose tags aren't edited here are saved to that `.lrc`
+/// file instead (see [`lyrics_file`]).
 pub fn write_lyrics(path: &Path, lyrics: &str) -> Result<(), String> {
     use lofty::config::{ParseOptions, WriteOptions};
     use lofty::file::{AudioFile, FileType};
     use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
 
+    // A CUE song's lyrics, or a file whose tags can't hold them here: in
+    // its `.lrc` file.
+    if crate::cue::cue_track(path).is_some() {
+        return write_lyrics_file(path, lyrics);
+    }
     let kind = file_type(path).ok_or("not a recognised audio file")?;
     if !matches!(kind, FileType::Flac | FileType::Mpeg | FileType::Wav | FileType::Aiff | FileType::Mp4) {
-        return Err(format!("saving lyrics into {kind:?} files isn't supported yet"));
+        return write_lyrics_file(path, lyrics);
+    }
+    // Its lyrics read from its `.lrc` file (none in its tags): kept there.
+    if embedded_lyrics(path).is_none() && lyrics_file(path).is_some_and(|file| file.is_file()) {
+        return write_lyrics_file(path, lyrics);
     }
     // The copy keeps the real extension: lofty picks the format by it.
     let stem = path.file_stem().ok_or("not a file")?.to_string_lossy();
@@ -421,20 +525,43 @@ pub fn load_metadata_parallel(
 /// [`load_metadata`]: no cover art is loaded, let alone decoded.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LibraryTags {
+    /// See [`crate::TrackMetadata`]'s fields of the same names.
     pub title: String,
+    /// The artist tag.
     pub artist: String,
+    /// The album artist tag ("" when unset).
     pub album_artist: String,
+    /// The album tag.
     pub album: String,
+    /// Its number on the album.
     pub track_number: Option<u32>,
+    /// Which disc of the album it's on.
     pub disc_number: Option<u32>,
+    /// The date as tagged ("2025", "2019-11-15").
     pub date: String,
+    /// The genre tag.
     pub genre: String,
+    /// How long it plays.
     pub duration: Duration,
 }
 
 /// Reads [`LibraryTags`]; like `load_metadata`, an unreadable file still
 /// gets an entry, titled after its file name.
 pub fn read_library_tags(path: &Path) -> LibraryTags {
+    if crate::cue::cue_track(path).is_some() {
+        let metadata = load_metadata(path);
+        return LibraryTags {
+            title: metadata.title,
+            artist: metadata.artist,
+            album_artist: metadata.album_artist,
+            album: metadata.album,
+            track_number: metadata.track_number,
+            disc_number: metadata.disc_number,
+            date: metadata.date,
+            genre: metadata.genre,
+            duration: metadata.duration,
+        };
+    }
     let fallback_title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -481,14 +608,27 @@ pub fn read_library_tags(path: &Path) -> LibraryTags {
 /// lofty can't parse still gets a `TrackMetadata` falling back to its file
 /// name, rather than failing the whole playlist load.
 pub fn load_metadata(path: &Path) -> TrackMetadata {
+    if let Some((_, number)) = crate::cue::cue_track(path) {
+        return cue_metadata(path).unwrap_or_else(|| TrackMetadata {
+            title: format!("Track {number}"),
+            ..Default::default()
+        });
+    }
     let fallback_title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
 
     let Ok(tagged_file) = lofty::read_from_path(path) else {
+        // No tags lofty reads (CAF, Matroska): what the stream says.
+        let stream = crate::decoders::stream_properties(path);
         return TrackMetadata {
             title: fallback_title,
+            file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            duration: stream.as_ref().map_or(Duration::ZERO, |s| s.duration),
+            format_label: stream.as_ref().map(|s| s.format_label.clone()).unwrap_or_default(),
+            sample_rate: stream.as_ref().and_then(|s| s.sample_rate),
+            bit_depth: stream.as_ref().and_then(|s| s.bit_depth),
             ..Default::default()
         };
     };
@@ -498,7 +638,11 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
     let bitrate_kbps = properties.audio_bitrate();
     let sample_rate = properties.sample_rate();
     let bit_depth = properties.bit_depth();
-    let format_label = format_label(tagged_file.file_type());
+    // MPEG audio is MP3 to lofty, layer II too.
+    let format_label = match format_label(tagged_file.file_type()) {
+        label if label == "MP3" && has_extension(path, "mp2") => "MP2".to_string(),
+        label => label,
+    };
 
     let tag = best_tag(&tagged_file);
 
@@ -540,6 +684,8 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         ),
     };
 
+    // None of its own: the folder's (see `folder_art`).
+    let cover_thumbnail = cover_thumbnail.or_else(|| folder_thumbnail(path));
     TrackMetadata {
         title,
         artist,
@@ -558,12 +704,56 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         bitrate_kbps,
         sample_rate,
         bit_depth,
+        replaygain: crate::loudness::replaygain_of(&tagged_file),
     }
+}
+
+/// A CUE song's metadata: its tags from the sheet -- the audio file's own
+/// where the sheet says nothing -- and its length its own; the format and
+/// cover the audio file's. `None` if the sheet or the song isn't there.
+fn cue_metadata(path: &Path) -> Option<TrackMetadata> {
+    use crate::cue::first_given;
+    let (sheet, track) = crate::cue::find_cue_track(path)?;
+    let file = load_metadata(&track.file);
+    let title = first_given([track.title.as_str()]);
+    // The file's own ReplayGain track gain is the whole album's loudness.
+    let replaygain = crate::ReplayGainTags {
+        track_gain: track.track_gain,
+        track_peak: track.track_peak,
+        album_gain: sheet.album_gain.or(file.replaygain.album_gain).or(file.replaygain.track_gain),
+        album_peak: sheet.album_peak.or(file.replaygain.album_peak).or(file.replaygain.track_peak),
+    };
+    let duration = match track.end {
+        Some(end) => end.saturating_sub(track.start),
+        None => file.duration.saturating_sub(track.start),
+    };
+    Some(TrackMetadata {
+        title: if title.is_empty() { format!("Track {}", track.number) } else { title },
+        artist: first_given([track.performer.as_str(), &sheet.performer, &file.artist]),
+        album_artist: first_given([sheet.performer.as_str(), &file.album_artist]),
+        album: first_given([sheet.title.as_str(), &file.album]),
+        track_number: Some(track.number),
+        disc_number: sheet.disc_number.or(file.disc_number),
+        date: first_given([sheet.date.as_str(), &file.date]),
+        genre: first_given([sheet.genre.as_str(), &file.genre]),
+        composer: first_given([
+            track.composer.as_str(),
+            &track.songwriter,
+            &sheet.composer,
+            &sheet.songwriter,
+            &file.composer,
+        ]),
+        bpm: None,
+        duration,
+        replaygain,
+        ..file
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_files::*;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -592,65 +782,6 @@ mod tests {
         assert_eq!((big.width, big.height), (600, 300));
         let small = scaled_cover(&png(200, 100), 600).unwrap();
         assert_eq!((small.width, small.height), (200, 100));
-    }
-
-    /// A minimal FLAC: "fLaC", STREAMINFO, then an empty (last)
-    /// VORBIS_COMMENT block. Tag reading/writing needs no audio frames.
-    fn minimal_flac() -> Vec<u8> {
-        flac_with_comments(&[])
-    }
-
-    /// `minimal_flac` with these Vorbis comments (`NAME=value` fields).
-    fn flac_with_comments(comments: &[&str]) -> Vec<u8> {
-        let mut bytes = b"fLaC".to_vec();
-        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
-        bytes.extend_from_slice(&[0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-        let packed: u64 = (44_100 << 44) | (1 << 41) | (15 << 36);
-        bytes.extend_from_slice(&packed.to_be_bytes());
-        bytes.extend_from_slice(&[0; 16]);
-        let vendor = b"test";
-        let mut block = Vec::new();
-        block.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
-        block.extend_from_slice(vendor);
-        block.extend_from_slice(&(comments.len() as u32).to_le_bytes());
-        for comment in comments {
-            block.extend_from_slice(&(comment.len() as u32).to_le_bytes());
-            block.extend_from_slice(comment.as_bytes());
-        }
-        let len = block.len() as u32;
-        bytes.extend_from_slice(&[0x84, (len >> 16) as u8, (len >> 8) as u8, len as u8]);
-        bytes.extend_from_slice(&block);
-        bytes
-    }
-
-    /// A minimal MP3 with an ID3v2.3 tag holding `frames` (id, body):
-    /// the tag, then a few silent MPEG-1 Layer III frames.
-    fn mp3_with_id3v23(frames: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let mut tag = Vec::new();
-        for (id, body) in frames {
-            tag.extend_from_slice(id.as_bytes());
-            tag.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            tag.extend_from_slice(&[0, 0]);
-            tag.extend_from_slice(body);
-        }
-        let size = tag.len() as u32;
-        let mut bytes = b"ID3\x03\x00\x00".to_vec();
-        bytes.extend_from_slice(&[(size >> 21) as u8 & 0x7f, (size >> 14) as u8 & 0x7f, (size >> 7) as u8 & 0x7f, size as u8 & 0x7f]);
-        bytes.extend_from_slice(&tag);
-        for _ in 0..8 {
-            // 128 kbps, 44.1 kHz, joint stereo: 417-byte frames.
-            bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
-            bytes.extend_from_slice(&[0; 413]);
-        }
-        bytes
-    }
-
-    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("openbar5000-{}-{}", name, std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
     }
 
     /// The real-world case behind "the lyrics should be in the metadata": a
@@ -825,5 +956,193 @@ mod tests {
         // The unreadable file falls back to its file name, in its own slot.
         assert_eq!(metadata[1].title, "b");
         assert_ne!(metadata[0].title, "b");
+    }
+
+    #[test]
+    fn every_format_has_its_label() {
+        let labels = [
+            (FileType::Aac, "AAC"),
+            (FileType::Aiff, "AIFF"),
+            (FileType::Ape, "APE"),
+            (FileType::Flac, "FLAC"),
+            (FileType::Mpeg, "MP3"),
+            (FileType::Mp4, "MP4"),
+            (FileType::Mpc, "MPC"),
+            (FileType::Opus, "Opus"),
+            (FileType::Vorbis, "Vorbis"),
+            (FileType::Speex, "Speex"),
+            (FileType::Wav, "WAV"),
+            (FileType::WavPack, "WavPack"),
+            (FileType::Custom("DSF"), "DSF"),
+        ];
+        for (file_type, label) in labels {
+            assert_eq!(format_label(file_type), label);
+        }
+    }
+
+    /// Songs without art of their own show their folder's `cover.png`,
+    /// decoded once for all of them; a song's own art wins over it.
+    #[test]
+    fn a_folders_cover_is_used_when_a_song_has_none() {
+        let first = temp_file("folder-art-a.wav", &wav(8000, 1, 800, |_, _| 0.0));
+        let dir = first.parent().unwrap().to_path_buf();
+        let second = dir.join("b.wav");
+        std::fs::copy(&first, &second).unwrap();
+        assert!(load_metadata(&first).cover_thumbnail.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("cover.png"), png(200, 100)).unwrap();
+        let (a, b) = (load_metadata(&first), load_metadata(&second));
+        let thumb = a.cover_thumbnail.expect("the folder's cover");
+        assert_eq!((thumb.width, thumb.height), (COVER_THUMBNAIL_SIZE, COVER_THUMBNAIL_SIZE / 2));
+        assert!(Arc::ptr_eq(&thumb, &b.cover_thumbnail.unwrap()), "decoded once");
+        assert_eq!(load_cover_art(&first, 150).map(|c| (c.width, c.height)), Some((150, 75)));
+
+        // A song with its own picture keeps it.
+        let own = dir.join("own.flac");
+        std::fs::write(&own, minimal_flac()).unwrap();
+        let edit = crate::TagEdit { fields: Vec::new(), pictures: vec![(crate::PictureKind::Front, Some(png(50, 50)))] };
+        crate::edit_tags(&own, &edit).unwrap();
+        let mine = load_metadata(&own).cover_thumbnail.unwrap();
+        assert_eq!((mine.width, mine.height), (50, 50));
+        assert_eq!(load_cover_art(&own, 300).map(|c| c.width), Some(50));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An album's covers are decoded once: every track embedding the same
+    /// picture shares one thumbnail.
+    #[test]
+    fn a_cover_is_read_thumbnailed_and_shared() {
+        let path = temp_file("covered.flac", &minimal_flac());
+        let edit = crate::TagEdit { fields: Vec::new(), pictures: vec![(crate::PictureKind::Front, Some(png(400, 200)))] };
+        crate::edit_tags(&path, &edit).unwrap();
+        let twin = path.with_file_name("twin.flac");
+        std::fs::copy(&path, &twin).unwrap();
+
+        let (first, second) = (load_metadata(&path), load_metadata(&twin));
+        let thumb = first.cover_thumbnail.expect("the cover");
+        assert_eq!((thumb.width, thumb.height), (COVER_THUMBNAIL_SIZE, COVER_THUMBNAIL_SIZE / 2));
+        assert!(Arc::ptr_eq(&thumb, &second.cover_thumbnail.unwrap()), "decoded twice");
+        // The panel's bigger one, from the same picture.
+        let big = load_cover_art(&path, 300).unwrap();
+        assert_eq!((big.width, big.height), (300, 150));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn library_tags_are_read_trimmed_and_fall_back_to_the_file_name() {
+        let path = temp_file(
+            "tagged.flac",
+            &flac_with_comments(&[
+                "TITLE= Night Drive ",
+                "ARTIST=Mira Vale",
+                "ALBUMARTIST=Various",
+                "ALBUM=Quiet Hours",
+                "TRACKNUMBER=4",
+                "DISCNUMBER=2",
+                "DATE=2019-11-15",
+                "GENRE=Ambient",
+            ]),
+        );
+        let tags = read_library_tags(&path);
+        assert_eq!(
+            (tags.title.as_str(), tags.artist.as_str(), tags.album_artist.as_str(), tags.album.as_str()),
+            ("Night Drive", "Mira Vale", "Various", "Quiet Hours")
+        );
+        assert_eq!((tags.track_number, tags.disc_number), (Some(4), Some(2)));
+        assert_eq!((tags.date.as_str(), tags.genre.as_str()), ("2019-11-15", "Ambient"));
+
+        // Tags without a title, and a file without tags: named by the file.
+        let untitled = temp_file("untitled.flac", &flac_with_comments(&["ARTIST=Someone"]));
+        assert_eq!(read_library_tags(&untitled).title, "untitled");
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav");
+        let bare = read_library_tags(&fixture);
+        assert_eq!(bare.title, "test_tone");
+        assert!(bare.duration.as_secs_f32() > 1.0, "the length is read even without tags");
+        for path in [path, untitled] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    /// FLAC without a comment block, MP3 without an ID3 tag, AIFF: each
+    /// gets a place for the lyrics made.
+    #[test]
+    fn lyrics_go_into_files_that_had_no_tags_yet() {
+        let mut bare_flac = minimal_flac();
+        // STREAMINFO made the last block, the comments cut off.
+        bare_flac[4] = 0x80;
+        bare_flac.truncate(4 + 4 + 34);
+        let mut bare_mp3 = mp3_with_id3v23(&[]);
+        bare_mp3.drain(..10);
+        for (name, bytes) in [("bare.flac", bare_flac), ("bare.mp3", bare_mp3), ("song.aif", minimal_aiff())] {
+            let path = temp_file(name, &bytes);
+            assert_eq!(read_lyrics(&path), None, "{name}");
+            write_lyrics(&path, "first line\nsecond line\n").unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(read_lyrics(&path).as_deref(), Some("first line\nsecond line"), "{name}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    /// A format whose tags aren't edited here keeps its lyrics in a
+    /// `.lrc` file next to it; a file that isn't music gets none.
+    #[test]
+    fn lyrics_go_into_an_lrc_file_where_tags_cant_take_them() {
+        let ape = temp_file("song.ape", b"MAC \x96\x0f\0\0\0\0\0\0");
+        assert_eq!(read_lyrics(&ape), None);
+        write_lyrics(&ape, "[00:01.00]words\n\n").unwrap();
+        let lrc = ape.with_extension("lrc");
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "[00:01.00]words\n");
+        assert_eq!(read_lyrics(&ape).as_deref(), Some("[00:01.00]words\n"));
+        write_lyrics(&ape, "  ").unwrap();
+        assert!(!lrc.exists(), "blank lyrics remove the file");
+        let text = temp_file("notes.txt", b"just text");
+        assert!(write_lyrics(&text, "x").is_err());
+        for path in [ape, text] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    /// A song's `.lrc` (or `.txt`) file next to it: read when its tags have
+    /// none (in Windows-1252 too), its own winning; edits kept where
+    /// they were read from.
+    #[test]
+    fn lyrics_files_next_to_songs_are_read_and_kept_up() {
+        let song = temp_file("lrc-song.flac", &minimal_flac());
+        let lrc = song.with_extension("lrc");
+        let txt = song.with_extension("txt");
+        std::fs::write(&txt, b"caf\xe9 words").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("café words"));
+        std::fs::write(&lrc, "\u{feff}[00:02.00]synced").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("[00:02.00]synced"), ".lrc before .txt, no BOM");
+        // Edited: saved where it came from, the tags untouched.
+        write_lyrics(&song, "[00:03.00]new").unwrap();
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "[00:03.00]new\n");
+        assert!(embedded_lyrics(&song).is_none());
+        // Its own lyrics win, and are where edits then go.
+        std::fs::remove_file(&lrc).unwrap();
+        std::fs::remove_file(&txt).unwrap();
+        write_lyrics(&song, "tagged").unwrap();
+        std::fs::write(&lrc, "file").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("tagged"));
+        write_lyrics(&song, "tagged again").unwrap();
+        assert_eq!(embedded_lyrics(&song).as_deref(), Some("tagged again"));
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "file");
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// A CUE song's lyrics: `Album.03.lrc`, never the album file's tags.
+    #[test]
+    fn a_cue_songs_lyrics_are_in_a_file_of_its_own() {
+        let audio = temp_file("cue-lyrics.wav", &wav(8000, 1, 8000, |_, _| 0.0));
+        let dir = audio.parent().unwrap().to_path_buf();
+        let sheet = dir.join("Album.cue");
+        std::fs::write(&sheet, "FILE \"cue-lyrics.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 03 AUDIO\nINDEX 01 00:00:40\n").unwrap();
+        let song = crate::cue_track_path(&sheet, 3);
+        assert_eq!(lyrics_file(&song), Some(dir.join("Album.03.lrc")));
+        assert_eq!(read_lyrics(&song), None);
+        write_lyrics(&song, "third").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("third\n"));
+        assert_eq!(read_lyrics(&crate::cue_track_path(&sheet, 1)), None);
+        assert_eq!(embedded_lyrics(&audio), None, "the album's file untouched");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

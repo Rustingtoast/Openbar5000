@@ -1,7 +1,7 @@
 # Build scripts
 
 Per-platform scripts that produce a release build of the `openbar5000` binary
-under `dist/<platform>/`. Each one wraps a plain `cargo build --release -p app`
+under `dist/<platform>/`. Each one wraps a plain `cargo build --release -p app --bin openbar5000`
 and copies the resulting binary to a predictable location — nothing magic.
 
 | Platform | Script | Output |
@@ -172,6 +172,14 @@ on, lets you choose the install folder (`Program Files\Openbar5000` by
 default), adds a Start Menu shortcut and a desktop shortcut, sets the app
 icon, installs `LICENSE.txt` next to the app, and registers a proper
 uninstaller with Windows (Add/Remove Programs).
+
+The app needs nothing else installed. A fresh Windows has no Visual C++
+runtime (`MSVCP140.dll`, `VCRUNTIME140.dll`), so the script asks `dumpbin`
+which of those DLLs `openbar5000.exe` needs, copies them next to it from
+the Visual Studio build tools' redistributable files, and the installer
+puts them in the app's folder ("app-local" deployment). It stops if one
+can't be found. (Linking the runtime in with `+crt-static` would need a
+Skia built for it, which rust-skia doesn't publish for the features used.)
 
 The license agreement is built by the script on every run: the terms and
 privacy statement in `compile\installer-terms.txt`, then the repository's

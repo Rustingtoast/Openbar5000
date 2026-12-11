@@ -1,8 +1,11 @@
+//! The user's preferences ([`Settings`]), saved in the database's
+//! `settings` table, and where the app keeps its files ([`config_dir`]).
+
 use crate::artist_info::{LookupOptions, WIKIPEDIA_LANGUAGES};
 use crate::layout::Layout;
 use crate::playlist_rows::{PlaylistGrouping, SortMode};
 use crate::store::Store;
-use engine::{EqualizerSettings, PlaybackMode, SpectrumChannelMode, SpectrumConfig, EQ_MAX_DB};
+use engine::{EqualizerSettings, LoudnessMode, PlaybackMode, SpectrumChannelMode, SpectrumConfig, EQ_MAX_DB};
 use std::path::PathBuf;
 
 /// Persisted, user-facing toggles and preferences. Backed by the `settings`
@@ -16,9 +19,36 @@ pub struct Settings {
     pub show_spectrum: bool,
     /// The main window's panel arrangement (issue #22).
     pub layout: Layout,
+    /// The user's own arrangement, kept when they chose one of View >
+    /// Layouts to go back to ("My Layout").
+    pub own_layout: Option<Layout>,
+    /// Whether `layout` came from View > Layouts (a layout offered, or a
+    /// file opened), changed since or not: not the user's own, so choosing
+    /// another doesn't put it in `own_layout`'s place.
+    pub layout_chosen: bool,
+    /// The skin shown instead of the classic window (`crate::skins`): its
+    /// id, "" for none.
+    pub skin: String,
     pub theme_id: String,
     pub spectrum: SpectrumConfig,
     pub playback_mode: PlaybackMode,
+    /// Shuffle draws whole albums (Playback > Shuffle by Album).
+    pub shuffle_albums: bool,
+    /// The last pattern files were renamed by (see `rename_files`).
+    pub rename_pattern: String,
+    /// Global hotkeys: `id=combo;...` (see `global_hotkeys`); "" for none.
+    pub global_hotkeys: String,
+    /// Even loudness across songs (Preferences > Output; per song by
+    /// default).
+    pub loudness: LoudnessMode,
+    /// Crossfading songs (Preferences > Output; on by default, a switch
+    /// there turns it off).
+    pub crossfade: bool,
+    /// The fade's length in seconds, 1 to `engine::MAX_CROSSFADE_SECONDS`
+    /// (5 by default); kept while crossfading is off.
+    pub crossfade_seconds: u32,
+    /// Whether songs of the same album crossfade too (off by default).
+    pub crossfade_within_albums: bool,
     pub playlist_grouping: PlaylistGrouping,
     /// Smart grouping (Preferences > Appearance; off by default): albums
     /// matched loosely and their tracks gathered together (see
@@ -26,6 +56,15 @@ pub struct Settings {
     pub playlist_smart_grouping: bool,
     /// Holiday logos (issue #23); Pride Month shows regardless.
     pub holiday_logos: bool,
+    /// Dynamic performance adjustment (Preferences > Visualizations; on by
+    /// default): the frame rates start held at 30 fps, rise once the system
+    /// shows it has room to spare, and back off while it's at its limit
+    /// (see `load_guard`).
+    pub dynamic_performance: bool,
+    /// The waveform and spectrum (Preferences > Visualizations; on by
+    /// default): off, neither is computed or drawn, and the bottom row is
+    /// one slim bar, its room given to the panels above.
+    pub show_visualizations: bool,
     /// Pride flags mode: a different pride flag behind the logo each
     /// month.
     pub holiday_special_mode: bool,
@@ -48,6 +87,15 @@ pub struct Settings {
     /// they can create -- see README for the one-time setup steps.
     pub discord_presence_enabled: bool,
     pub discord_client_id: String,
+    /// Last.fm (see `lastfm`): the account connected ("" for none) and the
+    /// session key Last.fm gave for it, which stands for the user's
+    /// permission -- not their password, which the app never sees.
+    pub lastfm_user: String,
+    pub lastfm_session: String,
+    /// An API account of the user's own, for a build made without one
+    /// (see `lastfm::credentials`).
+    pub lastfm_api_key: String,
+    pub lastfm_api_secret: String,
     /// The now-playing file for stream overlays (issue #2, see
     /// `now_playing_file`): written while on and given a path.
     pub now_playing_file_enabled: bool,
@@ -60,8 +108,16 @@ pub struct Settings {
     /// The VNL panel's record on a 1980s deck, like the Vintage Equalizer
     /// (issue #40); toggled on the panel.
     pub vinyl_vintage: bool,
-    /// The lyrics panel's scroll look.
-    pub lyrics_vintage: bool,
+    /// The lyrics' look (Preferences > Lyrics).
+    pub lyrics: crate::lyrics_look::LyricsLook,
+    /// The focus view's tab last chosen (see `crate::queue::FOCUS_TABS`).
+    pub focus_tab: String,
+    /// The cover, blown up and faded, behind the focus view (Preferences >
+    /// Visualizations). Off by default.
+    pub focus_backdrop: bool,
+    /// How much of that cover shows, in percent: `FOCUS_BACKDROP_OPACITY`'s
+    /// range.
+    pub focus_backdrop_opacity: u32,
     /// The welcome has been shown (once, on the first start; someone who
     /// used the app before this version has had theirs).
     pub welcome_seen: bool,
@@ -100,14 +156,26 @@ impl Default for Settings {
             show_waveform: true,
             show_spectrum: true,
             layout: Layout::default_with(true, true),
+            own_layout: None,
+            layout_chosen: false,
+            skin: String::new(),
             theme_id: "dark".to_string(),
             spectrum: SpectrumConfig::default(),
             playback_mode: PlaybackMode::Normal,
+            shuffle_albums: false,
+            rename_pattern: crate::rename_files::DEFAULT_PATTERN.to_string(),
+            global_hotkeys: String::new(),
+            loudness: LoudnessMode::default(),
+            crossfade: true,
+            crossfade_seconds: 5,
+            crossfade_within_albums: false,
             playlist_grouping: PlaylistGrouping::default(),
             playlist_list_view: false,
             playlist_sort: SortMode::Manual,
             active_playlist: crate::store::DEFAULT_PLAYLIST_ID,
             holiday_logos: true,
+            dynamic_performance: true,
+            show_visualizations: true,
             holiday_special_mode: false,
             logo_icon: crate::logo_files::ICONS[0].id.to_string(),
             logo_pinned: String::new(),
@@ -115,12 +183,19 @@ impl Default for Settings {
             visualization_fps: 60,
             discord_presence_enabled: false,
             discord_client_id: String::new(),
+            lastfm_user: String::new(),
+            lastfm_session: String::new(),
+            lastfm_api_key: String::new(),
+            lastfm_api_secret: String::new(),
             now_playing_file_enabled: false,
             now_playing_file_path: String::new(),
             artist_wikipedia: true,
             artist_wikipedia_language: "en".to_string(),
             vinyl_vintage: false,
-            lyrics_vintage: false,
+            lyrics: crate::lyrics_look::LyricsLook::default(),
+            focus_tab: "album".to_string(),
+            focus_backdrop: false,
+            focus_backdrop_opacity: 22,
             welcome_seen: false,
             last_seen_version: String::new(),
             review_announced: 0,
@@ -186,6 +261,55 @@ pub fn note_from_name(name: &str) -> Option<u8> {
     (LOWEST_NOTE..=HIGHEST_NOTE).find(|&note| note_name(note) == name)
 }
 
+/// Preferences' tabs, in order: the one place their positions are known,
+/// for everything that opens Preferences on a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefsTab {
+    Appearance,
+    Visualizations,
+    Lyrics,
+    SpectrumAnalyzer,
+    Equalizer,
+    MediaLibrary,
+    Output,
+    Integrations,
+    Plugins,
+}
+
+impl PrefsTab {
+    pub const ALL: [PrefsTab; 9] = [
+        Self::Appearance,
+        Self::Visualizations,
+        Self::Lyrics,
+        Self::SpectrumAnalyzer,
+        Self::Equalizer,
+        Self::MediaLibrary,
+        Self::Output,
+        Self::Integrations,
+        Self::Plugins,
+    ];
+
+    /// Its position, as the window's `current-tab`.
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|&tab| tab == self).unwrap_or(0) as i32
+    }
+
+    /// Its title, as the window shows it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Visualizations => "Visualizations",
+            Self::Lyrics => "Lyrics",
+            Self::SpectrumAnalyzer => "Spectrum Analyzer",
+            Self::Equalizer => "Equalizer",
+            Self::MediaLibrary => "Media Library",
+            Self::Output => "Output",
+            Self::Integrations => "Integrations",
+            Self::Plugins => "Plugins",
+        }
+    }
+}
+
 /// The visualization frame rates Preferences offers, in its dropdown's
 /// order.
 pub const FPS_CHOICES: [u32; 4] = [120, 60, 30, 15];
@@ -193,6 +317,9 @@ pub const FPS_CHOICES: [u32; 4] = [120, 60, 30, 15];
 /// The vinyl's frame rates, in Preferences' order. 120 draws it at the
 /// display's own rate.
 pub const VINYL_FPS_CHOICES: [u32; 5] = [120, 60, 45, 30, 15];
+
+/// The focus view's cover behind it: how much may show, in percent.
+pub const FOCUS_BACKDROP_OPACITY: std::ops::RangeInclusive<u32> = 5..=100;
 
 pub fn normalize_vinyl_fps(fps: u32) -> u32 {
     if VINYL_FPS_CHOICES.contains(&fps) {
@@ -362,6 +489,33 @@ impl Settings {
         if let Some(v) = get("holiday_logos") {
             settings.holiday_logos = v == "true";
         }
+        if let Some(v) = get("loudness").and_then(|v| LoudnessMode::from_name(&v)) {
+            settings.loudness = v;
+        }
+        if let Some(v) = get("crossfade") {
+            settings.crossfade = v == "true";
+        }
+        if let Some(v) = get("shuffle_albums") {
+            settings.shuffle_albums = v == "true";
+        }
+        if let Some(v) = get("rename_pattern").filter(|v| !v.trim().is_empty()) {
+            settings.rename_pattern = v;
+        }
+        if let Some(v) = get("global_hotkeys") {
+            settings.global_hotkeys = v;
+        }
+        if let Some(v) = get("crossfade_seconds").and_then(|v| v.parse::<u32>().ok()) {
+            settings.crossfade_seconds = v.clamp(1, engine::MAX_CROSSFADE_SECONDS as u32);
+        }
+        if let Some(v) = get("crossfade_within_albums") {
+            settings.crossfade_within_albums = v == "true";
+        }
+        if let Some(v) = get("dynamic_performance") {
+            settings.dynamic_performance = v != "false";
+        }
+        if let Some(v) = get("show_visualizations") {
+            settings.show_visualizations = v != "false";
+        }
         if let Some(v) = get("holiday_special_mode") {
             settings.holiday_special_mode = v == "true";
         }
@@ -389,6 +543,16 @@ impl Settings {
         if let Some(v) = get("discord_presence_enabled") {
             settings.discord_presence_enabled = v == "true";
         }
+        for (key, field) in [
+            ("lastfm_user", &mut settings.lastfm_user),
+            ("lastfm_session", &mut settings.lastfm_session),
+            ("lastfm_api_key", &mut settings.lastfm_api_key),
+            ("lastfm_api_secret", &mut settings.lastfm_api_secret),
+        ] {
+            if let Some(v) = get(key) {
+                *field = v.trim().to_string();
+            }
+        }
         if let Some(v) = get("discord_client_id") {
             settings.discord_client_id = v;
         }
@@ -401,11 +565,18 @@ impl Settings {
         if let Some(v) = get("artist_wikipedia") {
             settings.artist_wikipedia = v == "true";
         }
-        if let Some(v) = get("lyrics_vintage") {
-            settings.lyrics_vintage = v == "true";
+        settings.lyrics = crate::lyrics_look::LyricsLook::load(get);
+        if let Some(v) = get("focus_tab") {
+            settings.focus_tab = crate::queue::focus_tab(&v).to_string();
         }
         if let Some(v) = get("vinyl_vintage") {
             settings.vinyl_vintage = v == "true";
+        }
+        if let Some(v) = get("focus_backdrop") {
+            settings.focus_backdrop = v == "true";
+        }
+        if let Some(v) = get("focus_backdrop_opacity").and_then(|v| v.parse::<u32>().ok()) {
+            settings.focus_backdrop_opacity = v.clamp(*FOCUS_BACKDROP_OPACITY.start(), *FOCUS_BACKDROP_OPACITY.end());
         }
         match get("performance_preset").and_then(|id| PerformancePreset::from_id(&id)) {
             Some(preset) => {
@@ -464,11 +635,15 @@ impl Settings {
         settings.layout = get("layout")
             .and_then(|json| Layout::from_json(&json))
             .unwrap_or_else(|| Layout::default_with(settings.show_waveform, settings.show_spectrum));
+        settings.own_layout = get("layout_own").and_then(|json| Layout::from_json(&json));
+        settings.layout_chosen = get("layout_chosen").is_some_and(|v| v == "true");
+        settings.skin = get("skin").unwrap_or_default();
         settings
     }
 
     pub fn save(&self, store: &Store) {
-        store.set_settings(&[
+        let lyrics = self.lyrics.entries();
+        let mut pairs = vec![
             ("show_waveform", self.show_waveform.to_string()),
             ("show_spectrum", self.show_spectrum.to_string()),
             ("theme_id", self.theme_id.clone()),
@@ -505,6 +680,15 @@ impl Settings {
             ("playlist_sort", self.playlist_sort.as_str().to_string()),
             ("playlist_smart_grouping", self.playlist_smart_grouping.to_string()),
             ("holiday_logos", self.holiday_logos.to_string()),
+            ("dynamic_performance", self.dynamic_performance.to_string()),
+            ("loudness", self.loudness.as_str().to_string()),
+            ("crossfade", self.crossfade.to_string()),
+            ("shuffle_albums", self.shuffle_albums.to_string()),
+            ("rename_pattern", self.rename_pattern.clone()),
+            ("global_hotkeys", self.global_hotkeys.clone()),
+            ("crossfade_seconds", self.crossfade_seconds.to_string()),
+            ("crossfade_within_albums", self.crossfade_within_albums.to_string()),
+            ("show_visualizations", self.show_visualizations.to_string()),
             ("active_playlist", self.active_playlist.to_string()),
             ("holiday_special_mode", self.holiday_special_mode.to_string()),
             ("logo_icon", self.logo_icon.clone()),
@@ -523,12 +707,18 @@ impl Settings {
                 self.discord_presence_enabled.to_string(),
             ),
             ("discord_client_id", self.discord_client_id.clone()),
+            ("lastfm_user", self.lastfm_user.clone()),
+            ("lastfm_session", self.lastfm_session.clone()),
+            ("lastfm_api_key", self.lastfm_api_key.clone()),
+            ("lastfm_api_secret", self.lastfm_api_secret.clone()),
             ("now_playing_file_enabled", self.now_playing_file_enabled.to_string()),
             ("now_playing_file_path", self.now_playing_file_path.clone()),
             ("artist_wikipedia", self.artist_wikipedia.to_string()),
             ("artist_wikipedia_language", self.artist_wikipedia_language.clone()),
             ("vinyl_vintage", self.vinyl_vintage.to_string()),
-            ("lyrics_vintage", self.lyrics_vintage.to_string()),
+            ("focus_tab", self.focus_tab.clone()),
+            ("focus_backdrop", self.focus_backdrop.to_string()),
+            ("focus_backdrop_opacity", self.focus_backdrop_opacity.to_string()),
             ("welcome_seen", self.welcome_seen.to_string()),
             ("last_seen_version", self.last_seen_version.clone()),
             ("review_announced", self.review_announced.to_string()),
@@ -552,7 +742,12 @@ impl Settings {
                 self.equalizer.gains_db.map(|gain| gain.to_string()).join(","),
             ),
             ("layout", self.layout.to_json()),
-        ]);
+            ("layout_own", self.own_layout.as_ref().map_or(String::new(), Layout::to_json)),
+            ("layout_chosen", self.layout_chosen.to_string()),
+            ("skin", self.skin.clone()),
+        ];
+        pairs.extend(lyrics.iter().map(|(key, value)| (*key, value.clone())));
+        store.set_settings(&pairs);
     }
 }
 
@@ -566,13 +761,52 @@ fn parse_eq_gains(value: &str) -> Option<[i32; engine::EQ_BAND_COUNT]> {
         .ok()
 }
 
-#[cfg(target_os = "macos")]
+/// Where the app keeps its files: [`system_config_dir`], or the folder
+/// given to [`use_config_dir`] (the demo's). In tests, a temporary folder
+/// instead (each test thread's own, see `use_test_config_dir`), so no test
+/// ever touches the real one.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        TEST_CONFIG_DIR.with(|dir| dir.borrow().clone()).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("openbar5000-tests-{}", std::process::id()))
+        })
+    }
+    #[cfg(not(test))]
+    CONFIG_DIR.get().cloned().unwrap_or_else(system_config_dir)
+}
+
+/// See [`use_config_dir`].
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes `dir` the app's [`config_dir`] for as long as it runs: set at
+/// start, before anything is read (the demo's own folder, see `demo`).
+pub fn use_config_dir(dir: PathBuf) {
+    if CONFIG_DIR.set(dir).is_err() {
+        tracing::warn!("the settings folder was already chosen");
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: `dir` as this thread's [`config_dir`].
+#[cfg(test)]
+pub fn use_test_config_dir(dir: PathBuf) {
+    TEST_CONFIG_DIR.with(|d| *d.borrow_mut() = Some(dir));
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     home_dir().join("Library/Application Support/Openbar5000")
 }
 
 #[cfg(target_os = "windows")]
-pub fn config_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
@@ -583,7 +817,8 @@ pub fn config_dir() -> PathBuf {
 /// a Flatpak, XDG_CONFIG_HOME is the app's own private config folder, the
 /// only place there it may write.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn config_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+fn system_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -592,7 +827,8 @@ pub fn config_dir() -> PathBuf {
 }
 
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
-fn home_dir() -> PathBuf {
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default()
@@ -663,6 +899,27 @@ mod fps_tests {
     }
 
     #[test]
+    fn the_focus_views_cover_is_off_at_first_and_its_opacity_kept_in_range() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        assert!(!settings.focus_backdrop);
+        assert_eq!(settings.focus_backdrop_opacity, 22);
+        settings.focus_backdrop = true;
+        settings.focus_backdrop_opacity = 60;
+        settings.save(&store);
+        let loaded = Settings::load(&store);
+        assert!(loaded.focus_backdrop);
+        assert_eq!(loaded.focus_backdrop_opacity, 60);
+        // Edited by hand past either end: kept in range; nonsense: the
+        // default.
+        for (written, read) in [("0", 5), ("250", 100), ("-3", 22), ("half", 22)] {
+            store.set_settings(&[("focus_backdrop_opacity", written.to_string())]);
+            assert_eq!(Settings::load(&store).focus_backdrop_opacity, read, "{written}");
+            settings.save(&store);
+        }
+    }
+
+    #[test]
     fn layout_migrates_old_visibility_toggles_then_round_trips() {
         use crate::layout::PanelKind;
         let store = Store::open_in_memory().unwrap();
@@ -721,5 +978,79 @@ mod spectrum_range_tests {
             (loaded.first_note, loaded.last_note, loaded.a4_hz),
             (defaults.first_note, defaults.last_note, defaults.a4_hz)
         );
+    }
+
+    #[test]
+    fn dynamic_performance_and_visualizations_default_on_and_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        assert!(settings.dynamic_performance);
+        assert!(settings.show_visualizations);
+        settings.dynamic_performance = false;
+        settings.show_visualizations = false;
+        settings.save(&store);
+        let loaded = Settings::load(&store);
+        assert!(!loaded.dynamic_performance);
+        assert!(!loaded.show_visualizations);
+    }
+
+    #[test]
+    fn even_loudness_defaults_per_song_and_round_trips() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(Settings::load(&store).loudness, LoudnessMode::Track);
+        for mode in [LoudnessMode::Off, LoudnessMode::Album, LoudnessMode::Track] {
+            let mut settings = Settings::load(&store);
+            settings.loudness = mode;
+            settings.save(&store);
+            assert_eq!(Settings::load(&store).loudness, mode);
+        }
+        // A value no release saved: the default.
+        store.set_settings(&[("loudness", "loud".to_string())]);
+        assert_eq!(Settings::load(&store).loudness, LoudnessMode::Track);
+    }
+
+    #[test]
+    fn crossfade_defaults_on_round_trips_and_is_kept_in_range() {
+        let store = Store::open_in_memory().unwrap();
+        let settings = Settings::load(&store);
+        assert!(settings.crossfade, "on by default");
+        assert_eq!(settings.crossfade_seconds, 5);
+        assert!(!settings.crossfade_within_albums);
+        let mut settings = settings;
+        settings.crossfade = false;
+        settings.crossfade_seconds = 6;
+        settings.crossfade_within_albums = true;
+        settings.save(&store);
+        let loaded = Settings::load(&store);
+        assert!(!loaded.crossfade, "turned off: kept off");
+        assert_eq!(loaded.crossfade_seconds, 6);
+        assert!(loaded.crossfade_within_albums);
+        // Saved past the ends of what's offered: kept within them.
+        store.set_settings(&[("crossfade_seconds", "600".to_string())]);
+        assert_eq!(Settings::load(&store).crossfade_seconds, 12);
+        store.set_settings(&[("crossfade_seconds", "0".to_string())]);
+        assert_eq!(Settings::load(&store).crossfade_seconds, 1);
+        store.set_settings(&[("crossfade_seconds", "-1".to_string())]);
+        assert_eq!(Settings::load(&store).crossfade_seconds, 5, "not a value: the default");
+    }
+}
+
+#[cfg(test)]
+mod prefs_tab_tests {
+    use super::PrefsTab;
+
+    /// `PrefsTab` is the window's tabs in order: read from the window's
+    /// source, so a tab added there and not here (or moved) fails.
+    #[test]
+    fn prefs_tabs_match_the_window() {
+        let source = include_str!("../../ui/ui/settings_window.slint");
+        let titles: Vec<&str> = source
+            .split("Tab {")
+            .skip(1)
+            .filter_map(|tab| tab.trim_start().strip_prefix("title: \""))
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        let expected: Vec<&str> = PrefsTab::ALL.iter().map(|tab| tab.title()).collect();
+        assert_eq!(titles, expected);
     }
 }

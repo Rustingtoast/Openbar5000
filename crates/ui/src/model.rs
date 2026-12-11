@@ -1,3 +1,5 @@
+//! Helpers turning the app's data into what the windows show.
+
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::time::Duration;
 
@@ -40,4 +42,35 @@ pub fn placeholder_cover_image() -> slint::Image {
         *pixel = Rgba8Pixel::new(r, g, b, 0xff);
     }
     slint::Image::from_rgba8(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_as_minutes_then_hours() {
+        assert_eq!(format_duration(Duration::ZERO), "0:00");
+        assert_eq!(format_duration(Duration::from_millis(59_999)), "0:59");
+        assert_eq!(format_duration(Duration::from_secs(61)), "1:01");
+        assert_eq!(format_duration(Duration::from_secs(3599)), "59:59");
+        assert_eq!(format_duration(Duration::from_secs(3600)), "1:00:00");
+        assert_eq!(format_duration(Duration::from_secs(36_000 + 62)), "10:01:02");
+    }
+
+    #[test]
+    fn a_cover_that_isnt_its_size_shows_the_placeholder() {
+        let cover = cover_image_from_rgba(2, 3, &[0x80; 2 * 3 * 4]);
+        assert_eq!((cover.size().width, cover.size().height), (2, 3));
+        let pixels = cover.to_rgba8().unwrap();
+        assert!(pixels.as_bytes().iter().all(|&b| b == 0x80));
+        for broken in [&[0u8; 5][..], &[], &[0; 2 * 3 * 4 + 4]] {
+            let placeholder = cover_image_from_rgba(2, 3, broken);
+            let size = placeholder.size();
+            assert_eq!((size.width, size.height), (PLACEHOLDER_COVER_SIZE, PLACEHOLDER_COVER_SIZE));
+        }
+        let placeholder = placeholder_cover_image().to_rgba8().unwrap();
+        let [r, g, b] = PLACEHOLDER_COVER_COLOR;
+        assert!(placeholder.as_slice().iter().all(|p| (p.r, p.g, p.b, p.a) == (r, g, b, 0xff)));
+    }
 }

@@ -1,0 +1,8 @@
+id = "now-playing-toast"
+name = "Now Playing Toast"
+version = "1.0.0"
+author = "Openbar5000"
+description = "Says what's playing whenever a new song starts."
+api = 1
+permissions = ["tracks"]
+script = "main.lua"

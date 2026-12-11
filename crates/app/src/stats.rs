@@ -215,15 +215,39 @@ impl Period {
     }
 }
 
-/// The year in review's season: from 20 December to the end of January.
+/// The year in review's season: all of December and January.
 /// `Some(the year reviewed)` in it -- December's own year, or in January
 /// the year just gone.
-pub fn review_year(year: i32, month: u32, day: u32) -> Option<i32> {
-    match (month, day) {
-        (12, 20..) => Some(year),
-        (1, _) => Some(year - 1),
+pub fn review_year(year: i32, month: u32, _day: u32) -> Option<i32> {
+    match month {
+        12 => Some(year),
+        1 => Some(year - 1),
         _ => None,
     }
+}
+
+/// The years View > Year in Review offers at `now`, newest first: of
+/// `played` (the years with plays), each one that's over, and this year
+/// too once it's December.
+pub fn review_years<Tz: TimeZone>(now: i64, played: &[i32], tz: &Tz) -> Vec<i32> {
+    let Some(today) = tz.timestamp_opt(now, 0).single() else { return Vec::new() };
+    let mut years: Vec<i32> = played
+        .iter()
+        .copied()
+        .filter(|&year| year < today.year() || (year == today.year() && today.month() == 12))
+        .collect();
+    years.sort_unstable_by(|a, b| b.cmp(a));
+    years.dedup();
+    years
+}
+
+/// The artists among `plays` not among `before`'s: discovered.
+pub fn new_artists(plays: &[Play], before: &[String]) -> usize {
+    // Untagged songs have no artist to discover: they don't count.
+    let key = |artist: &str| Some(artist.trim().to_lowercase()).filter(|a| !a.is_empty());
+    let known: std::collections::HashSet<String> = before.iter().filter_map(|a| key(a)).collect();
+    let fresh: std::collections::HashSet<String> = plays.iter().filter_map(|p| key(&p.artist)).filter(|a| !known.contains(a)).collect();
+    fresh.len()
 }
 
 /// Whether there's a year in review to offer at `now`: in its season, with
@@ -238,7 +262,7 @@ pub fn review_offered<Tz: TimeZone>(now: i64, since: Option<i64>, tz: &Tz) -> Op
 /// The year `year`, as Unix seconds from its start to the next's.
 pub fn year_range<Tz: TimeZone>(year: i32, tz: &Tz) -> (i64, i64) {
     let start = |year| tz.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single().map_or(0, |t| t.timestamp());
-    (start(year), start(year + 1))
+    (start(year), start(year.saturating_add(1)))
 }
 
 /// A word for when someone listens most, from their plays by hour.
@@ -323,8 +347,9 @@ mod tests {
     }
 
     #[test]
-    fn the_review_season_runs_from_late_december_through_january() {
-        assert_eq!(review_year(2026, 12, 19), None);
+    fn the_review_season_runs_from_december_through_january() {
+        assert_eq!(review_year(2026, 11, 30), None);
+        assert_eq!(review_year(2026, 12, 1), Some(2026));
         assert_eq!(review_year(2026, 12, 20), Some(2026));
         assert_eq!(review_year(2026, 12, 31), Some(2026));
         assert_eq!(review_year(2027, 1, 31), Some(2026));
@@ -333,12 +358,34 @@ mod tests {
 
     #[test]
     fn the_review_needs_over_a_month_of_listening() {
-        let dec_21 = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap().timestamp();
-        assert_eq!(review_offered(dec_21, None, &Utc), None);
-        assert_eq!(review_offered(dec_21, Some(dec_21 - 10 * 86_400), &Utc), None);
-        assert_eq!(review_offered(dec_21, Some(dec_21 - 40 * 86_400), &Utc), Some(2026));
+        let dec_5 = Utc.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap().timestamp();
+        assert_eq!(review_offered(dec_5, None, &Utc), None);
+        assert_eq!(review_offered(dec_5, Some(dec_5 - 10 * 86_400), &Utc), None);
+        assert_eq!(review_offered(dec_5, Some(dec_5 - 40 * 86_400), &Utc), Some(2026));
         let july = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap().timestamp();
         assert_eq!(review_offered(july, Some(0), &Utc), None);
+    }
+
+    #[test]
+    fn the_menu_offers_finished_years_and_this_one_from_december() {
+        let november = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap().timestamp();
+        assert_eq!(review_years(november, &[2024, 2026, 2025], &Utc), [2025, 2024]);
+        let december = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().timestamp();
+        assert_eq!(review_years(december, &[2024, 2026, 2025, 2026], &Utc), [2026, 2025, 2024]);
+        // A clock set wrong: nothing from the future.
+        assert_eq!(review_years(november, &[2030], &Utc), Vec::<i32>::new());
+        assert!(review_years(december, &[], &Utc).is_empty());
+    }
+
+    #[test]
+    fn new_artists_are_those_not_heard_before() {
+        let before = ["Ana".to_string()];
+        let now = [play(1, "A", "ana", "", "", 10), play(2, "B", "Ben", "", "", 10), play(3, "C", "Ben", "", "", 10), play(4, "D", "", "", "", 10)];
+        // Ben is new; Ana was heard before (case aside); the untagged song
+        // has no artist to discover.
+        assert_eq!(new_artists(&now, &before), 1);
+        assert_eq!(new_artists(&now, &[]), 2);
+        assert_eq!(new_artists(&[play(5, "E", "  ", "", "", 10)], &[]), 0);
     }
 
     #[test]

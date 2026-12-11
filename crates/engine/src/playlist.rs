@@ -1,24 +1,37 @@
+//! A playlist and its songs, as the engine plays them.
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What's known about a song: its tags, and its file's format. Tags it
+/// doesn't have are empty (or `None`).
 #[derive(Debug, Clone, Default)]
 pub struct TrackMetadata {
+    /// The title tag; the file's name when it has none.
     pub title: String,
+    /// The artist tag.
     pub artist: String,
     /// The album's artist when tagged (often unset); "" otherwise.
     pub album_artist: String,
+    /// The album tag.
     pub album: String,
+    /// Its number on the album.
     pub track_number: Option<u32>,
+    /// Which disc of the album it's on.
     pub disc_number: Option<u32>,
     /// Release/recording date exactly as tagged (often just a year, e.g.
     /// "2025", sometimes a full "2019-11-15") -- empty if untagged.
     pub date: String,
+    /// The genre tag.
     pub genre: String,
+    /// The composer tag.
     pub composer: String,
+    /// Beats a minute, if tagged.
     pub bpm: Option<u32>,
     /// Size of the file on disk, in bytes.
     pub file_size: u64,
+    /// How long it plays (zero if the file doesn't say).
     pub duration: Duration,
     /// Embedded cover art, already decoded and shrunk to playlist-thumbnail
     /// size at load time (off the UI thread). Full-size art is deliberately
@@ -28,25 +41,37 @@ pub struct TrackMetadata {
     pub cover_thumbnail: Option<Arc<CoverThumbnail>>,
     /// Short codec label for display, e.g. "FLAC", "MP3".
     pub format_label: String,
+    /// The average bitrate, in kilobits a second.
     pub bitrate_kbps: Option<u32>,
+    /// Frames a second, in Hz.
     pub sample_rate: Option<u32>,
+    /// Bits a sample, for formats that have a fixed depth (not MP3).
     pub bit_depth: Option<u8>,
+    /// Its ReplayGain tags, for evening out loudness (see `LoudnessMode`).
+    pub replaygain: crate::ReplayGainTags,
 }
 
 /// Straight (non-premultiplied) RGBA8 pixels, row-major.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverThumbnail {
+    /// In pixels.
     pub width: u32,
+    /// In pixels.
     pub height: u32,
+    /// `width * height * 4` bytes.
     pub rgba: Vec<u8>,
 }
 
+/// A song in a playlist.
 #[derive(Debug, Clone)]
 pub struct Track {
+    /// Its file.
     pub path: PathBuf,
+    /// Its tags and format, as read when it was loaded.
     pub metadata: TrackMetadata,
 }
 
+/// The songs the engine plays, in order, and which one is current.
 #[derive(Debug, Clone, Default)]
 pub struct Playlist {
     tracks: Vec<Track>,
@@ -54,10 +79,12 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    /// An empty playlist.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// `tracks`, none of them current yet.
     pub fn from_tracks(tracks: Vec<Track>) -> Self {
         Self {
             tracks,
@@ -65,26 +92,33 @@ impl Playlist {
         }
     }
 
+    /// Its songs, in order.
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
     }
 
+    /// How many songs it has.
     pub fn len(&self) -> usize {
         self.tracks.len()
     }
 
+    /// Whether it has none.
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
 
+    /// Where the current song is, if one is.
     pub fn current_index(&self) -> Option<usize> {
         self.current_index
     }
 
+    /// The current song, if one is.
     pub fn current(&self) -> Option<&Track> {
         self.current_index.and_then(|i| self.tracks.get(i))
     }
 
+    /// Makes the song at `index` current, and returns it; `None`, changing
+    /// nothing, if there's no song there.
     pub fn set_current_index(&mut self, index: usize) -> Option<&Track> {
         if index < self.tracks.len() {
             self.current_index = Some(index);
@@ -159,6 +193,20 @@ impl Playlist {
         }
     }
 
+    /// Songs whose files were renamed get their new paths (`moves`: old to
+    /// new); `true` if any did.
+    pub fn rename_files(&mut self, moves: &std::collections::HashMap<PathBuf, PathBuf>) -> bool {
+        let mut renamed = false;
+        for track in &mut self.tracks {
+            if let Some(new) = moves.get(&track.path) {
+                track.path = new.clone();
+                renamed = true;
+            }
+        }
+        renamed
+    }
+
+    /// Takes every song out.
     pub fn clear(&mut self) {
         self.tracks.clear();
         self.current_index = None;
@@ -211,5 +259,123 @@ mod tests {
         assert!(!playlist.reorder(&[0]));
         assert!(!playlist.reorder(&[0, 2]));
         assert_eq!(names(&playlist), ["a", "b"]);
+    }
+
+    /// Thousands of random edits, each checked against a plain list of
+    /// names and which one is current: the playlist never loses, doubles or
+    /// misplaces a song, and its current song is always the one it was.
+    #[test]
+    fn any_edits_keep_the_songs_and_the_current_one_straight() {
+        use rand::rngs::StdRng;
+        use rand::seq::SliceRandom;
+        use rand::{RngExt, SeedableRng};
+
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut playlist = Playlist::new();
+        let (mut model, mut current): (Vec<String>, Option<String>) = (Vec::new(), None);
+        let mut next_name = 0;
+        for step in 0..20_000 {
+            let len = model.len();
+            // Indices in range, just past it, and far past it.
+            let index = match rng.random_range(0..5) {
+                0 => usize::MAX,
+                1 => len,
+                _ => rng.random_range(0..len.max(1)),
+            };
+            match rng.random_range(0..9) {
+                0 | 1 => {
+                    let names: Vec<String> = (0..rng.random_range(1..4))
+                        .map(|_| {
+                            next_name += 1;
+                            format!("song-{next_name}")
+                        })
+                        .collect();
+                    let mut tracks = playlist.tracks().to_vec();
+                    tracks.extend(names.iter().map(|name| track(name)));
+                    let keep = playlist.current_index();
+                    playlist = Playlist::from_tracks(tracks);
+                    if let Some(keep) = keep {
+                        playlist.set_current_index(keep);
+                    }
+                    model.extend(names);
+                }
+                2 => {
+                    let found = playlist.set_current_index(index).map(|t| t.path.display().to_string());
+                    if index < len {
+                        current = Some(model[index].clone());
+                        assert_eq!(found, current);
+                    } else {
+                        assert!(found.is_none());
+                    }
+                }
+                3 => {
+                    let found = playlist.advance().map(|t| t.path.display().to_string());
+                    let at = current.as_ref().map_or(0, |c| model.iter().position(|m| m == c).unwrap() + 1);
+                    let expected = model.get(at).cloned();
+                    assert_eq!(found, expected);
+                    if expected.is_some() {
+                        current = expected;
+                    }
+                }
+                4 => {
+                    let found = playlist.retreat().map(|t| t.path.display().to_string());
+                    let at = current.as_ref().and_then(|c| model.iter().position(|m| m == c));
+                    let expected = at.filter(|&at| at > 0).map(|at| model[at - 1].clone());
+                    assert_eq!(found, expected);
+                    if expected.is_some() {
+                        current = expected;
+                    }
+                }
+                5 => {
+                    playlist.remove(index);
+                    if index < len {
+                        let removed = model.remove(index);
+                        if current.as_ref() == Some(&removed) {
+                            current = None;
+                        }
+                    }
+                }
+                6 => {
+                    let mut order: Vec<usize> = (0..len).collect();
+                    order.shuffle(&mut rng);
+                    // Now and then not a permutation: turned down.
+                    let valid = rng.random_range(0..4) != 0 || len == 0;
+                    if !valid {
+                        match rng.random_range(0..3) {
+                            0 => order.push(0),
+                            1 => order[0] = len,
+                            _ => {
+                                order.pop();
+                            }
+                        }
+                    }
+                    assert_eq!(playlist.reorder(&order), valid, "step {step}");
+                    if valid {
+                        model = order.iter().map(|&i| model[i].clone()).collect();
+                    }
+                }
+                7 => {
+                    // The wrong number of entries is ignored.
+                    let count = if rng.random() { len } else { len + 1 };
+                    playlist.replace_metadata(vec![TrackMetadata { title: "t".into(), ..Default::default() }; count]);
+                    if count == len {
+                        assert!(playlist.tracks().iter().all(|t| t.metadata.title == "t"));
+                    }
+                }
+                _ => {
+                    if rng.random_range(0..20) == 0 {
+                        playlist.clear();
+                        model.clear();
+                        current = None;
+                    }
+                }
+            }
+            assert_eq!(names(&playlist), model, "step {step}");
+            assert_eq!(playlist.len(), model.len());
+            assert_eq!(playlist.is_empty(), model.is_empty());
+            let now = playlist.current().map(|t| t.path.display().to_string());
+            assert_eq!(now, current, "step {step}");
+            assert!(playlist.current_index().is_none_or(|i| i < playlist.len()));
+        }
     }
 }

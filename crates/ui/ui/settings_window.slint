@@ -1,6 +1,57 @@
-import { Button, CheckBox, ComboBox, GroupBox, LineEdit, Palette, ScrollView, SpinBox, TabWidget } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, SpinBox, TabWidget } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+// A plugin's log, in the built-in code font (see docs_window.slint).
+import "assets/fonts/DejaVuSansMono.ttf";
 import { EqualizerSettingsPage } from "equalizer_settings.slint";
+import { LyricsView, LyricLine, LyricsLooks } from "lyrics_view.slint";
+
+/// One of the lyrics looks to choose from: its icon, name and what it is.
+component LookCard inherits Rectangle {
+    in property <string> style;
+    in property <string> description;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 76px;
+    border-radius: 8px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.text-muted.transparentize(0.7);
+    background: touch.has-hover ? Theme.text-primary.transparentize(0.95) : Theme.bg-raised;
+    accessible-role: radio-button;
+    accessible-label: LyricsLooks.name(root.style);
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: LyricsLooks.icon(root.style);
+                colorize: root.selected ? Theme.accent : Theme.text-primary;
+            }
+            Text {
+                text: LyricsLooks.name(root.style);
+                color: Theme.text-primary;
+                font-weight: 700;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.description;
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+}
 
 export struct ThemeListEntry {
     id: string,
@@ -41,10 +92,81 @@ component ThemeRow inherits Rectangle {
     }
 }
 
-component SectionHeading inherits Text {
-    font-size: 16px;
-    font-weight: 700;
-    color: Theme.text-primary;
+/// One part of a Preferences page, as a card: its title, then its
+/// settings. The card's tint and edge come from the theme's text colour,
+/// so they read on light themes as on dark ones.
+/// A global hotkey's row in Integrations (see `app::global_hotkeys`).
+export struct HotkeyRow {
+    label: string,
+    /// "Ctrl+Alt+P", or "" for none.
+    combo: string,
+    /// Why it isn't working, if it isn't.
+    problem: string,
+}
+
+/// Where a hotkey is recorded: click it, press the keys. Esc leaves it as
+/// it was; Backspace on its own clears it.
+component HotkeyField inherits Rectangle {
+    in property <string> combo;
+    /// A key pressed in it: its text and the modifiers down.
+    callback pressed(string, bool, bool, bool, bool);
+    callback cleared();
+    height: 28px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: keys.has-focus ? Theme.accent.transparentize(0.8) : Theme.bg-base;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : Theme.text-muted.transparentize(0.6);
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 12px;
+        text: keys.has-focus ? "Press the keys\u{2026}" : root.combo == "" ? "None" : root.combo;
+        color: root.combo == "" && !keys.has-focus ? Theme.text-muted : Theme.text-primary;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                self.clear-focus();
+                return accept;
+            }
+            if event.text == Key.Backspace && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                root.cleared();
+                self.clear-focus();
+                return accept;
+            }
+            root.pressed(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+            accept
+        }
+    }
+    /// Recorded: done with it.
+    public function done() { keys.clear-focus(); }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    border-radius: 10px;
+    background: Theme.text-primary.transparentize(0.965);
+    border-width: 1px;
+    border-color: Theme.text-muted.transparentize(0.8);
+    VerticalLayout {
+        padding: 14px;
+        padding-top: 12px;
+        spacing: 8px;
+        Text {
+            text: root.title;
+            font-size: 15px;
+            font-weight: 700;
+            color: Theme.text-primary;
+        }
+        @children
+    }
 }
 
 // Fixed width so every form's fields line up in one column, instead of the
@@ -62,10 +184,69 @@ component UnitText inherits Text {
     font-size: 12px;
 }
 
-component HintText inherits Text {
-    wrap: word-wrap;
-    font-size: 11px;
-    color: Theme.text-muted;
+/// A small "i": hovered, it explains (`text`) in a tooltip.
+component Info inherits Rectangle {
+    in property <string> text;
+    width: 15px;
+    height: 15px;
+    border-radius: 7.5px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent : Theme.text-muted;
+    Text {
+        text: "i";
+        font-size: 10px;
+        font-weight: 800;
+        color: touch.has-hover ? Theme.accent : Theme.text-muted;
+    }
+    touch := TouchArea {}
+    Tooltip {
+        Rectangle {
+            width: min(340px, tip.preferred-width + 24px);
+            height: tip.preferred-height + 18px;
+            border-radius: 8px;
+            background: Theme.bg-raised;
+            border-width: 1px;
+            border-color: Theme.accent.transparentize(0.5);
+            drop-shadow-blur: 10px;
+            drop-shadow-color: #00000070;
+            tip := Text {
+                x: 12px;
+                y: 9px;
+                width: parent.width - 24px;
+                text: root.text;
+                wrap: word-wrap;
+                font-size: 12px;
+                color: Theme.text-primary;
+            }
+        }
+    }
+}
+
+/// A setting's short explanation, always shown; `more`, if any, behind an
+/// "i" to hover for the details.
+component HintText inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> more;
+    spacing: 6px;
+    // The text as wide as it is (wrapping when there's less room), the "i"
+    // right after it, and the rest of the row empty.
+    Rectangle {
+        horizontal-stretch: 1000;
+        max-width: hint.preferred-width + 1px;
+        height: hint.preferred-height;
+        hint := Text {
+            width: parent.width;
+            text: root.text;
+            wrap: word-wrap;
+            font-size: 11px;
+            color: Theme.text-muted;
+        }
+    }
+    if root.more != "": VerticalLayout {
+        alignment: start;
+        Info { text: root.more; }
+    }
+    Rectangle { horizontal-stretch: 1; }
 }
 
 /// A tab's contents, scrolling once the window is too short for them, so
@@ -143,6 +324,221 @@ component ExpanderHeader inherits Rectangle {
 }
 
 /// An icon to choose (Preferences > Appearance > Icon).
+/// A plugin in Preferences > Plugins (see `app::mods::Row`).
+export struct PluginRow {
+    id: string,
+    name: string,
+    version: string,
+    author: string,
+    description: string,
+    provides: string,
+    permissions: string,
+    enabled: bool,
+    status: string,
+    failed: bool,
+    native: bool,
+    log: string,
+    /// Ticked on or off, not applied yet.
+    changed: bool,
+    /// One or two words for the table: "Running", "Off", "Not working",
+    /// "On after Apply"...
+    state: string,
+}
+
+/// Every plugin in one table, ticked on or off (Preferences > Plugins):
+/// choices are held until Apply Changes, which comes alive above it.
+component PluginTable inherits Rectangle {
+    in property <[PluginRow]> plugins;
+    in property <int> changes;
+    callback toggled(string, bool);
+    callback apply();
+    callback reset();
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.text-muted.with-alpha(0.25);
+    background: Theme.bg-sunken;
+    clip: true;
+    VerticalLayout {
+        // Above the table: what's waiting, and the buttons to settle it.
+        Rectangle {
+            background: root.changes > 0 ? Theme.accent.with-alpha(0.15) : transparent;
+            animate background { duration: 150ms; }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                spacing: 8px;
+                Text {
+                    text: root.changes == 0 ? "Tick the plugins to use."
+                        : root.changes == 1 ? "1 change, not applied yet."
+                        : root.changes + " changes, not applied yet.";
+                    color: root.changes > 0 ? Theme.text-primary : Theme.text-muted;
+                    font-weight: root.changes > 0 ? 700 : 400;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Button {
+                    text: "Reset";
+                    enabled: root.changes > 0;
+                    clicked => { root.reset(); }
+                }
+                Button {
+                    text: "Apply Changes";
+                    enabled: root.changes > 0;
+                    clicked => { root.apply(); }
+                }
+            }
+        }
+        // The column titles.
+        Rectangle {
+            height: 24px;
+            background: Theme.bg-raised;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text { text: "USE"; width: 32px; font-size: 10px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                Text { text: "PLUGIN"; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; font-size: 10px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                Text { text: "ADDS"; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; font-size: 10px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                Text { text: "STATUS"; width: 110px; font-size: 10px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+            }
+        }
+        if root.plugins.length == 0: Text {
+            text: "No plugins yet.";
+            color: Theme.text-muted;
+            height: 32px;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        for plugin[i] in root.plugins: Rectangle {
+            height: 32px;
+            background: plugin.changed ? Theme.accent.with-alpha(0.08)
+                : touch.has-hover ? Theme.text-muted.with-alpha(0.08)
+                : Math.mod(i, 2) == 1 ? Theme.bg-raised.with-alpha(0.5) : transparent;
+            // The whole row ticks the box, as in a list of extras.
+            touch := TouchArea {
+                clicked => { root.toggled(plugin.id, !plugin.enabled); }
+            }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Rectangle {
+                    width: 32px;
+                    CheckBox {
+                        checked: plugin.enabled;
+                        toggled => { root.toggled(plugin.id, self.checked); }
+                    }
+                }
+                Text {
+                    text: (plugin.changed ? "\u{2022} " : "") + plugin.name + (plugin.native ? "  \u{26a0}" : "");
+                    horizontal-stretch: 2; preferred-width: 0px; min-width: 0px;
+                    color: Theme.text-primary;
+                    font-weight: plugin.changed ? 700 : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: plugin.provides == "" ? "\u{2014}" : plugin.provides;
+                    horizontal-stretch: 2; preferred-width: 0px; min-width: 0px;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: plugin.state;
+                    width: 110px;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: plugin.changed ? Theme.accent
+                        : plugin.failed ? #d9534f
+                        : plugin.state == "Running" ? Theme.accent
+                        : Theme.text-muted;
+                }
+            }
+        }
+    }
+}
+
+/// One plugin's card in the plugin manager.
+component PluginCard inherits Rectangle {
+    in property <PluginRow> plugin;
+    in property <bool> first;
+    in property <bool> last;
+    callback moved(int);
+    border-radius: 8px;
+    background: Theme.bg-sunken;
+    border-width: 1px;
+    border-color: root.plugin.failed ? #d9534f : transparent;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.plugin.name;
+                color: Theme.text-primary;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.plugin.version == "" ? "" : "v" + root.plugin.version;
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "\u{2191}"; enabled: !root.first; clicked => { root.moved(-1); } }
+            Button { text: "\u{2193}"; enabled: !root.last; clicked => { root.moved(1); } }
+        }
+        if root.plugin.description != "": Text {
+            text: root.plugin.description;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+        Text {
+            text: (root.plugin.author == "" ? "" : "By " + root.plugin.author + " \u{00b7} ")
+                + (root.plugin.provides == "" ? "Nothing to load" : root.plugin.provides);
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Permissions: " + root.plugin.permissions;
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        if root.plugin.native: Text {
+            text: "\u{26a0} Runs native code, which has full access to your computer. Only use plugins you trust.";
+            color: #e0a030;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.plugin.status;
+            // Red: not working. Amber: working, but its last call failed.
+            color: root.plugin.failed ? #d9534f
+                : root.plugin.status == "Running" ? Theme.accent
+                : root.plugin.status == "Off" ? Theme.text-muted
+                : #e0a030;
+            font-size: 11px;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        if root.plugin.log != "": Text {
+            text: root.plugin.log;
+            font-family: "DejaVu Sans Mono";
+            font-size: 10px;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+}
+
 export struct LogoOption {
     id: string,
     name: string,
@@ -244,12 +640,25 @@ export component SettingsWindow inherits Window {
     callback performance-preset-chosen(int);
     /// 0: album view, 1: list view.
     in-out property <int> playlist-view-index: 0;
+    /// "Classic", then the plugins' skins (Preferences > Appearance >
+    /// Skin; see `app::skins`).
+    in property <[string]> skin-choices: ["Classic"];
+    in-out property <int> skin-index: 0;
+    /// Why the chosen skin isn't showing, if it isn't.
+    in property <string> skin-error;
+    callback skin-chosen(int);
     in property <bool> playlist-smart-grouping: false;
     // Holiday logos (see `app::holiday`).
     in property <bool> holiday-logos: true;
     in property <bool> holiday-special-mode: false;
     /// "Christmas", "Bisexual flag", ... or "" on ordinary days.
     in property <string> logo-occasion;
+    /// For trying things out (the demo, debug builds): shows the
+    /// "Pretend it's" choice, another day's logo.
+    in property <bool> debug-tools;
+    in property <[string]> pretend-days: ["Today"];
+    in-out property <int> pretend-index;
+    callback pretend-day-chosen(int);
     /// The icons to choose from, the one chosen, and a version pinned
     /// ("" when following the calendar) -- see `app::holiday`.
     in property <[LogoOption]> logo-icons;
@@ -268,6 +677,17 @@ export component SettingsWindow inherits Window {
     in property <string> renderer-info: "\u{2014}";
     /// Set while the frame rate is held down because the system is busy.
     in property <string> performance-note;
+    /// Dynamic performance adjustment (see `app::load_guard`).
+    in property <bool> dynamic-performance: true;
+    callback dynamic-performance-toggled(bool);
+    /// The waveform and spectrum shown (see `app::settings`).
+    in property <bool> show-visualizations: true;
+    callback show-visualizations-toggled(bool);
+    /// The cover behind the focus view, and how much of it shows (percent).
+    in property <bool> focus-backdrop: false;
+    in property <int> focus-backdrop-opacity: 22;
+    callback focus-backdrop-toggled(bool);
+    callback focus-backdrop-opacity-changed(int);
     in property <[ThemeListEntry]> themes: [];
     in property <bool> current-theme-is-custom: false;
 
@@ -314,6 +734,8 @@ export component SettingsWindow inherits Window {
     /// export the one in use, open the folder they're kept in.
     callback import-theme-clicked();
     callback export-theme-clicked();
+    /// Saves an example theme file, every line explained, to start from.
+    callback example-theme-clicked();
     callback themes-folder-clicked();
     in property <string> theme-status;
     callback close-clicked();
@@ -323,6 +745,21 @@ export component SettingsWindow inherits Window {
 
     callback discord-presence-toggled(bool);
     callback discord-client-id-edited(string);
+
+    // Last.fm (see `app::lastfm`): connected or not, waiting for the user
+    // to allow the app, and what's going on, in a sentence.
+    in property <bool> lastfm-connected;
+    in property <bool> lastfm-connecting;
+    in property <string> lastfm-status;
+    /// The build has its own API account: no fields for one.
+    in property <bool> lastfm-built-in-account;
+    in-out property <string> lastfm-api-key;
+    in-out property <string> lastfm-api-secret;
+    callback lastfm-connect-clicked();
+    callback lastfm-cancel-clicked();
+    callback lastfm-disconnect-clicked();
+    callback lastfm-api-key-edited(string);
+    callback lastfm-api-secret-edited(string);
     callback now-playing-file-toggled(bool);
     callback now-playing-file-choose-clicked();
 
@@ -337,8 +774,46 @@ export component SettingsWindow inherits Window {
     callback spectrum-note-range-changed(string, string);
     callback spectrum-a4-changed(int);
 
-    /// The selected tab; set to open Preferences on a given page.
+    /// The selected tab; set to open Preferences on a given page (see
+    /// `app::settings::PrefsTab` for the order).
     in-out property <int> current-tab: 0;
+
+    // Lyrics tab, driven by `app::lyrics_look`: the themed look and
+    // whether it's on, the prompter's size and the LCD's backlight.
+    in property <bool> lyrics-themed;
+    in property <int> lyrics-theme-index;
+    in-out property <int> lyrics-prompter-size: 1;
+    in-out property <int> lyrics-lcd-index;
+    in-out property <int> lyrics-segment-index;
+    callback lyrics-segment-chosen(int);
+    callback lyrics-themed-toggled(bool);
+    callback lyrics-theme-chosen(int);
+    callback lyrics-prompter-size-chosen(int);
+    callback lyrics-lcd-chosen(int);
+    // The preview's song: a line further every 2 s while the tab is open.
+    property <[LyricLine]> sample-lyrics: [
+        { text: "Morning light across the floor" },
+        { text: "Dust is dancing by the door" },
+        { text: "Put the needle, let it play" },
+        { text: "Spin the quiet hours away" },
+        { text: "Paper planets, golden thread" },
+        { text: "Every song a word unsaid" },
+    ];
+    /// Which tab is Lyrics (set by the app): the preview only moves there.
+    in property <int> lyrics-tab: -1;
+    property <int> sample-line: 2;
+    property <float> sample-progress;
+    sample-timer := Timer {
+        interval: 50ms;
+        running: root.current-tab == root.lyrics-tab && root.visible;
+        triggered => {
+            root.sample-progress += 0.025;
+            if root.sample-progress >= 1 {
+                root.sample-progress = 0;
+                root.sample-line = Math.mod(root.sample-line + 1, root.sample-lyrics.length);
+            }
+        }
+    }
 
     // Equalizer tab (issue #7), driven by `app::equalizer`.
     in property <[string]> eq-band-labels;
@@ -356,7 +831,7 @@ export component SettingsWindow inherits Window {
     callback eq-vfd-pick-clicked();
     callback eq-vintage-toggled(bool);
     in property <[string]> eq-preset-names;
-    in property <int> eq-preset-index;
+    in-out property <int> eq-preset-index;
     in property <string> eq-status;
     // Output tab, driven by `app::audio_output`. Index 0 is the system
     // default; bound by index (see `visualization-fps-index`).
@@ -365,6 +840,42 @@ export component SettingsWindow inherits Window {
     in property <string> output-status;
     callback output-device-chosen(int);
     callback output-refresh-clicked();
+    // Even loudness: 0 off, 1 per song, 2 per album; bound by index (see
+    // `visualization-fps-index`).
+    in-out property <int> loudness-index: 1;
+    callback loudness-chosen(int);
+    // Crossfade: on or off, its length in seconds, and whether songs of the
+    // same album crossfade too.
+    in property <bool> crossfade: false;
+    callback crossfade-toggled(bool);
+    in property <int> crossfade-seconds: 5;
+    in property <int> crossfade-max-seconds: 12;
+    in property <bool> crossfade-within-albums: false;
+    callback crossfade-seconds-changed(int);
+    callback crossfade-within-albums-toggled(bool);
+
+    // Plugins tab, driven by `app::mods`.
+    in property <[PluginRow]> plugins;
+    in property <string> plugins-folder;
+    /// Ticked on or off in the table: held until Apply Changes.
+    callback plugin-toggled(string, bool);
+    callback plugins-apply-clicked();
+    callback plugins-reset-clicked();
+    /// How many plugins are ticked differently from how they run.
+    in property <int> plugin-changes;
+    callback plugin-moved(string, int);
+    callback plugins-reload-clicked();
+    callback plugins-folder-clicked();
+    callback plugins-docs-clicked();
+
+    // Global hotkeys, in Integrations (see `app::global_hotkeys`).
+    in property <[HotkeyRow]> hotkeys;
+    /// Whether this system has them at all; what's said when not.
+    in property <bool> hotkeys-available: true;
+    /// What happened to the last key pressed in a field ("" when fine).
+    in property <string> hotkeys-note;
+    callback hotkey-pressed(int, string, bool, bool, bool, bool) -> bool;
+    callback hotkey-cleared(int);
 
     // Media Library tab, driven by `app::media_library`.
     in property <[string]> library-folders: [];
@@ -394,150 +905,197 @@ export component SettingsWindow inherits Window {
                 TabPage {
                     VerticalLayout {
                         padding: 16px;
-                        spacing: 8px;
+                        spacing: 12px;
 
-                        SectionHeading { text: "Playlist"; }
-                        GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "View:"; }
-                                ComboBox {
-                                    model: ["Album view", "List view"];
-                                    current-index <=> root.playlist-view-index;
-                                    selected => { root.playlist-view-changed(self.current-index); }
+                        Section {
+                            title: "Skin";
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Window:"; }
+                                    ComboBox {
+                                        model: root.skin-choices;
+                                        current-index <=> root.skin-index;
+                                        selected => { root.skin-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            HintText {
+                                text: root.skin-choices.length > 1 ? "Classic, or a whole new window from a plugin. Ctrl+Shift+K always brings the classic one back." : "Plugins can bring skins: whole new windows. Ctrl+Shift+K always brings the classic one back.";
+                                more: "A skin replaces the window with one its plugin draws, showing the same player: what's playing, the playlist, the queue. Press Ctrl+Shift+K (Cmd+Shift+K on a Mac) in any skin to come back to the classic window.";
+                            }
+                            if root.skin-error != "": Text {
+                                text: root.skin-error;
+                                color: #e06c5a;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Section {
+                            title: "Playlist";
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "View:"; }
+                                    ComboBox {
+                                        model: ["Album view", "List view"];
+                                        current-index <=> root.playlist-view-index;
+                                        selected => { root.playlist-view-changed(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            HintText { text: "Album headers, or one row per song."; more: "Album view groups songs under album headers, with the cover and the album's details. List view shows one row per song."; }
+                            CheckBox {
+                                text: "Smart grouping";
+                                checked: root.playlist-smart-grouping;
+                                toggled => { root.playlist-smart-grouping-toggled(self.checked); }
+                            }
+                            HintText { text: "Keeps albums together even when their tags are messy."; more: "Groups an album's songs together even when their tags differ a little, like \u{201c}feat.\u{201d} credits or small spelling differences, and puts the tracks in order. Untagged files are grouped by folder."; }
+                        }
+                        Section {
+                            title: "Logo";
+                            HorizontalLayout {
+                                spacing: 14px;
+                                Image {
+                                    source: Theme.logo;
+                                    width: 56px;
+                                    height: 56px;
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: center;
+                                    // With a version of the icon shown always,
+                                    // the calendar doesn't pick one: these do
+                                    // nothing, so they're greyed out, saying why
+                                    // when pointed at.
+                                    Rectangle {
+                                        height: calendar-boxes.preferred-height;
+                                        calendar-boxes := VerticalLayout {
+                                            spacing: 4px;
+                                            CheckBox {
+                                                text: "Holiday logos";
+                                                enabled: root.logo-pinned == "";
+                                                checked: root.holiday-logos;
+                                                toggled => { root.holiday-logos-toggled(self.checked); }
+                                            }
+                                            CheckBox {
+                                                text: "Pride flags (a different flag each month)";
+                                                enabled: root.logo-pinned == "";
+                                                checked: root.holiday-special-mode;
+                                                toggled => { root.holiday-special-mode-toggled(self.checked); }
+                                            }
+                                        }
+                                        pinned-touch := TouchArea {
+                                            visible: root.logo-pinned != "";
+                                        }
+                                    }
+                                    UnitText {
+                                        text: pinned-touch.has-hover
+                                            ? "One version of the icon is set to show always (" + root.logo-pinned + "), so these don't apply. Follow the calendar below to use them again."
+                                            : root.logo-occasion == "" ? "Today: the regular logo" : "Today: " + root.logo-occasion;
+                                        color: pinned-touch.has-hover ? Theme.accent : Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            HintText { text: "The logo dresses up on holidays."; more: "On Workers' Day, Christmas, New Year and Chinese New Year the logo celebrates the day, instead of the pride flag. The rainbow flag shows all of June."; }
+                            if root.debug-tools: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Pretend it's:"; }
+                                    ComboBox {
+                                        model: root.pretend-days;
+                                        current-index <=> root.pretend-index;
+                                        selected => { root.pretend-day-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            if root.debug-tools: HintText { text: "For testing (the demo and debug builds): another day's logo, until the app closes."; }
+                            // Which icon: opens to a grid of them.
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ExpanderHeader {
+                                    horizontal-stretch: 1;
+                                    title: "Icon";
+                                    summary: root.logo-icon-name;
+                                    open <=> root.logo-icons-open;
+                                }
+                                Button {
+                                    text: "Preview\u{2026}";
+                                    clicked => { root.logo-preview-clicked(); }
+                                }
+                            }
+                            if root.logo-icons-open: LogoGrid {
+                                options: root.logo-icons;
+                                chosen: root.logo-icon;
+                                picked(id) => { root.logo-icon-chosen(id); }
+                            }
+                            if root.logo-pinned != "": HorizontalLayout {
+                                spacing: 8px;
+                                UnitText {
+                                    text: "Always shown: " + root.logo-pinned;
+                                    vertical-alignment: center;
+                                }
+                                Button {
+                                    text: "Follow the calendar";
+                                    clicked => { root.logo-follow-calendar-clicked(); }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                         }
-                        HintText { text: "Album view groups songs under album headers; list view shows one row per song."; }
-                        CheckBox {
-                            text: "Smart grouping";
-                            checked: root.playlist-smart-grouping;
-                            toggled => { root.playlist-smart-grouping-toggled(self.checked); }
-                        }
-                        HintText { text: "Keeps albums together despite messy tags, like \u{201c}feat.\u{201d} credits or small name differences, and puts their tracks in order. Untagged files group by folder."; }
-
-                        Rectangle { height: 8px; }
-                        SectionHeading { text: "Logo"; }
-                        HorizontalLayout {
-                            spacing: 14px;
-                            Image {
-                                source: Theme.logo;
-                                width: 56px;
-                                height: 56px;
-                            }
-                            VerticalLayout {
-                                spacing: 4px;
-                                alignment: center;
-                                // With a version of the icon shown always,
-                                // the calendar doesn't pick one: these do
-                                // nothing, so they're greyed out, saying why
-                                // when pointed at.
-                                Rectangle {
-                                    height: calendar-boxes.preferred-height;
-                                    calendar-boxes := VerticalLayout {
-                                        spacing: 4px;
-                                        CheckBox {
-                                            text: "Holiday logos";
-                                            enabled: root.logo-pinned == "";
-                                            checked: root.holiday-logos;
-                                            toggled => { root.holiday-logos-toggled(self.checked); }
-                                        }
-                                        CheckBox {
-                                            text: "Pride flags (a different flag each month)";
-                                            enabled: root.logo-pinned == "";
-                                            checked: root.holiday-special-mode;
-                                            toggled => { root.holiday-special-mode-toggled(self.checked); }
-                                        }
-                                    }
-                                    pinned-touch := TouchArea {
-                                        visible: root.logo-pinned != "";
-                                    }
-                                }
-                                UnitText {
-                                    text: pinned-touch.has-hover
-                                        ? "One version of the icon is set to show always (" + root.logo-pinned + "), so these don't apply. Follow the calendar below to use them again."
-                                        : root.logo-occasion == "" ? "Today: the regular logo" : "Today: " + root.logo-occasion;
-                                    color: pinned-touch.has-hover ? Theme.accent : Theme.text-muted;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-                        HintText { text: "Holidays: Workers' Day, Christmas, New Year and Chinese New Year; on those days the holiday's logo replaces the pride flag. The rainbow shows all of June."; }
-                        // Which icon: opens to a grid of them.
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ExpanderHeader {
-                                horizontal-stretch: 1;
-                                title: "Icon";
-                                summary: root.logo-icon-name;
-                                open <=> root.logo-icons-open;
-                            }
-                            Button {
-                                text: "Preview\u{2026}";
-                                clicked => { root.logo-preview-clicked(); }
-                            }
-                        }
-                        if root.logo-icons-open: LogoGrid {
-                            options: root.logo-icons;
-                            chosen: root.logo-icon;
-                            picked(id) => { root.logo-icon-chosen(id); }
-                        }
-                        if root.logo-pinned != "": HorizontalLayout {
-                            spacing: 8px;
-                            UnitText {
-                                text: "Always shown: " + root.logo-pinned;
-                                vertical-alignment: center;
-                            }
-                            Button {
-                                text: "Follow the calendar";
-                                clicked => { root.logo-follow-calendar-clicked(); }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-
-                        Rectangle { height: 8px; }
-                        SectionHeading { text: "Theme"; }
-                        HintText { text: "Pick a theme or create your own."; }
-
-                        Rectangle {
+                        Section {
+                            title: "Theme";
                             vertical-stretch: 1;
-                            min-height: 120px;
-                            border-width: 1px;
-                            border-radius: 4px;
-                            border-color: Theme.text-muted.transparentize(0.6);
-                            background: Theme.bg-sunken;
-                            ScrollView {
-                                VerticalLayout {
-                                    padding: 4px;
-                                    spacing: 2px;
-                                    alignment: start;
-                                    for entry in root.themes: ThemeRow {
-                                        entry: entry;
-                                        clicked => { root.theme-row-clicked(entry.id); }
+                            HintText { text: "Pick a theme or create your own."; }
+
+                            Rectangle {
+                                vertical-stretch: 1;
+                                min-height: 120px;
+                                border-width: 1px;
+                                border-radius: 4px;
+                                border-color: Theme.text-muted.transparentize(0.6);
+                                background: Theme.bg-sunken;
+                                ScrollView {
+                                    VerticalLayout {
+                                        padding: 4px;
+                                        spacing: 2px;
+                                        alignment: start;
+                                        for entry in root.themes: ThemeRow {
+                                            entry: entry;
+                                            clicked => { root.theme-row-clicked(entry.id); }
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Button { text: "New Theme\u{2026}"; clicked => { root.new-theme-clicked(); } }
-                            Button {
-                                text: "Delete Theme";
-                                enabled: root.current-theme-is-custom;
-                                clicked => { root.delete-theme-clicked(); }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button { text: "New Theme\u{2026}"; clicked => { root.new-theme-clicked(); } }
+                                Button {
+                                    text: "Delete Theme";
+                                    enabled: root.current-theme-is-custom;
+                                    clicked => { root.delete-theme-clicked(); }
+                                }
                             }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button { text: "Import CSS\u{2026}"; clicked => { root.import-theme-clicked(); } }
+                                Button { text: "Export CSS\u{2026}"; clicked => { root.export-theme-clicked(); } }
+                                Button { text: "Themes Folder"; clicked => { root.themes-folder-clicked(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button { text: "Download Example CSS\u{2026}"; clicked => { root.example-theme-clicked(); } }
+                            }
+                            HintText { text: "A theme file with every colour explained, to make your own."; more: "Save the example, change its colours in any text editor, then add it with Import CSS."; }
+                            if root.theme-status != "": HintText { text: root.theme-status; }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Button { text: "Import CSS\u{2026}"; clicked => { root.import-theme-clicked(); } }
-                            Button { text: "Export CSS\u{2026}"; clicked => { root.export-theme-clicked(); } }
-                            Button { text: "Themes Folder"; clicked => { root.themes-folder-clicked(); } }
-                        }
-                        if root.theme-status != "": HintText { text: root.theme-status; }
                     }
                 }
             }
@@ -547,77 +1105,232 @@ export component SettingsWindow inherits Window {
                 TabPage {
                     VerticalLayout {
                         padding: 16px;
-                        spacing: 8px;
+                        spacing: 12px;
                         alignment: start;
 
-                        SectionHeading { text: "Panels"; }
-                        HintText { text: "Move, split, resize and swap the panels in the main window: the playlist, lyrics, vinyl, spectrum and the rest. Panels not in the layout use no CPU."; }
-                        HorizontalLayout {
-                            alignment: start;
-                            Button {
-                                text: "Edit Layout";
-                                clicked => { root.edit-layout-clicked(); }
+                        Section {
+                            title: "Panels";
+                            HintText { text: "Arrange the panels of the main window."; more: "Move, split, resize and swap the playlist, lyrics, vinyl, spectrum and the other panels. Panels you take out use no CPU."; }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: "Edit Layout";
+                                    clicked => { root.edit-layout-clicked(); }
+                                }
                             }
                         }
+                        Section {
+                            title: "Focus mode";
+                            CheckBox {
+                                text: "Album art in the background";
+                                checked: root.focus-backdrop;
+                                toggled => { root.focus-backdrop-toggled(self.checked); }
+                            }
+                            HintText { text: "The cover, enlarged and faded, behind the focus view."; more: "Off, the focus view has the theme's plain background. On, the song's cover fills the space behind it, stretched to fit (so it looks soft), at the opacity below: lower is subtler, 100% is the cover at full strength under the view's own shading."; }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Opacity:"; }
+                                    SpinBox {
+                                        minimum: 5;
+                                        maximum: 100;
+                                        step-size: 5;
+                                        value: root.focus-backdrop-opacity;
+                                        enabled: root.focus-backdrop;
+                                        edited(v) => { root.focus-backdrop-opacity-changed(v); }
+                                    }
+                                    UnitText { text: "%"; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                        Section {
+                            title: "Performance";
+                            HintText { text: "Higher is smoother, lower saves power."; more: "How often the waveform, spectrum and spinning vinyl are redrawn."; }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Performance:"; }
+                                    ComboBox {
+                                        model: ["Potato", "Performance", "Normal", "Quality", "High Quality", "Custom"];
+                                        current-index <=> root.performance-preset-index;
+                                        selected => { root.performance-preset-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Row {
+                                    Rectangle {}
+                                    UnitText { text: root.performance-summary; colspan: 2; }
+                                }
+                                Row {
+                                    FieldLabel { text: "Renderer:"; }
+                                    UnitText { text: root.renderer-info; colspan: 2; wrap: word-wrap; }
+                                }
+                                if root.performance-note != "": Row {
+                                    Rectangle {}
+                                    UnitText { text: root.performance-note; colspan: 2; wrap: word-wrap; color: Theme.accent; }
+                                }
+                            }
+                            CheckBox {
+                                text: "Dynamic performance adjustment";
+                                checked: root.dynamic-performance;
+                                toggled => { root.dynamic-performance-toggled(self.checked); }
+                            }
+                            HintText { text: "Starts gently, and slows the animations down while a game is running."; more: "The animations start at 30 fps at most and go up to the rates above, a step at a time, once the computer has shown, for about twenty seconds, that it has room to spare. When a game or another heavy program keeps the computer busy, they drop a step (120 fps to 60); only if it's still at its very limit, a second (to 30). Once things calm down they come back up a step at a time. Turn it off to always keep the frame rates above."; }
+                            CheckBox {
+                                text: "Show the waveform and spectrum";
+                                checked: root.show-visualizations;
+                                toggled => { root.show-visualizations-toggled(self.checked); }
+                            }
+                            HintText { text: "Off: a simple seek bar, and more room for the rest."; more: "With this off, the waveform, the spectrum and the cover beside them are hidden (the cover stays in the ART tab). The bottom becomes one slim bar with the seek bar and the playback controls, and the panels above get the room. Neither is worked out or drawn, which saves CPU and GPU."; }
+                            // Advanced: each frame rate by itself. Closed until
+                            // opened on purpose; set here, the preset becomes
+                            // Custom.
+                            ExpanderHeader {
+                                title: "Advanced";
+                                summary: "Each frame rate by itself";
+                                open <=> root.performance-advanced-open;
+                            }
+                            if root.performance-advanced-open: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Spectrum:"; }
+                                    ComboBox {
+                                        model: ["120 fps", "60 fps", "30 fps", "15 fps"];
+                                        current-index <=> root.visualization-fps-index;
+                                        selected(value) => { root.visualization-fps-changed(value); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Row {
+                                    FieldLabel { text: "Vinyl:"; }
+                                    ComboBox {
+                                        model: ["120 fps", "60 fps", "45 fps", "30 fps", "15 fps"];
+                                        current-index <=> root.vinyl-fps-index;
+                                        selected => { root.vinyl-fps-changed(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Row {
+                                    Rectangle {}
+                                    UnitText { text: "Spectrum also sets the waveform and seekbar. Changing these makes the preset Custom."; colspan: 2; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-                        Rectangle { height: 8px; }
-                        SectionHeading { text: "Performance"; }
-                        HintText { text: "How often the waveform, spectrum and vinyl redraw. Higher is smoother; lower saves CPU."; }
-                        GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "Performance:"; }
-                                ComboBox {
-                                    model: ["Potato", "Performance", "Normal", "Quality", "High Quality", "Custom"];
-                                    current-index <=> root.performance-preset-index;
-                                    selected => { root.performance-preset-chosen(self.current-index); }
+            Tab {
+                title: "Lyrics";
+                TabPage {
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        Section {
+                            title: "Look";
+                            HintText { text: "How the lyrics panel shows the words."; more: "Pick a look here. The first button on the lyrics panel switches between Plain and the look you picked last; the one beside it opens this page."; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LookCard {
+                                    horizontal-stretch: 1;
+                                    style: "plain";
+                                    description: "Clean lines in the app's own colours.";
+                                    selected: !root.lyrics-themed;
+                                    clicked => { root.lyrics-themed-toggled(false); }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
+                                LookCard {
+                                    horizontal-stretch: 1;
+                                    style: "scroll";
+                                    description: "Ink on parchment, between wooden rods.";
+                                    selected: root.lyrics-themed && root.lyrics-theme-index == 0;
+                                    clicked => { root.lyrics-theme-chosen(0); }
+                                }
+                                LookCard {
+                                    horizontal-stretch: 1;
+                                    style: "prompter";
+                                    description: "Big text on black, read at an arrow.";
+                                    selected: root.lyrics-themed && root.lyrics-theme-index == 1;
+                                    clicked => { root.lyrics-theme-chosen(1); }
+                                }
+                                LookCard {
+                                    horizontal-stretch: 1;
+                                    style: "lcd";
+                                    description: "A backlit display: this line and the next.";
+                                    selected: root.lyrics-themed && root.lyrics-theme-index == 2;
+                                    clicked => { root.lyrics-theme-chosen(2); }
+                                }
+                                LookCard {
+                                    horizontal-stretch: 1;
+                                    style: "segment";
+                                    description: "Lit segments, like a car stereo's display.";
+                                    selected: root.lyrics-themed && root.lyrics-theme-index == 3;
+                                    clicked => { root.lyrics-theme-chosen(3); }
+                                }
                             }
-                            Row {
-                                Rectangle {}
-                                UnitText { text: root.performance-summary; colspan: 2; }
+                            if root.lyrics-themed && root.lyrics-theme-index == 1: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Text size:"; }
+                                    ComboBox {
+                                        model: ["Small", "Medium", "Large"];
+                                        current-index <=> root.lyrics-prompter-size;
+                                        selected => { root.lyrics-prompter-size-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                             }
-                            Row {
-                                FieldLabel { text: "Renderer:"; }
-                                UnitText { text: root.renderer-info; colspan: 2; wrap: word-wrap; }
+                            if root.lyrics-themed && root.lyrics-theme-index == 2: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Backlight:"; }
+                                    ComboBox {
+                                        model: ["Green", "Amber", "Blue"];
+                                        current-index <=> root.lyrics-lcd-index;
+                                        selected => { root.lyrics-lcd-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                             }
-                            if root.performance-note != "": Row {
-                                Rectangle {}
-                                UnitText { text: root.performance-note; colspan: 2; wrap: word-wrap; color: Theme.accent; }
+                            if root.lyrics-themed && root.lyrics-theme-index == 3: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Colour:"; }
+                                    ComboBox {
+                                        model: ["Cyan (VFD)", "Red (LED)", "Green (LED)"];
+                                        current-index <=> root.lyrics-segment-index;
+                                        selected => { root.lyrics-segment-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                             }
                         }
-                        // Advanced: each frame rate by itself. Closed until
-                        // opened on purpose; set here, the preset becomes
-                        // Custom.
-                        ExpanderHeader {
-                            title: "Advanced";
-                            summary: "Each frame rate by itself";
-                            open <=> root.performance-advanced-open;
-                        }
-                        if root.performance-advanced-open: GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "Spectrum:"; }
-                                ComboBox {
-                                    model: ["120 fps", "60 fps", "30 fps", "15 fps"];
-                                    current-index <=> root.visualization-fps-index;
-                                    selected(value) => { root.visualization-fps-changed(value); }
+                        Section {
+                            title: "Preview";
+                            Rectangle {
+                                height: 220px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.text-muted.transparentize(0.7);
+                                clip: true;
+                                LyricsView {
+                                    x: 1px;
+                                    y: 1px;
+                                    width: parent.width - 2px;
+                                    height: parent.height - 2px;
+                                    preview: true;
+                                    lines: root.sample-lyrics;
+                                    synced: true;
+                                    active-line: root.sample-line;
+                                    line-progress: root.sample-progress;
+                                    style: root.lyrics-themed ? LyricsLooks.ids[root.lyrics-theme-index] : "plain";
+                                    theme: LyricsLooks.ids[root.lyrics-theme-index];
+                                    prompter-size: root.lyrics-prompter-size;
+                                    lcd-color: root.lyrics-lcd-index == 1 ? "amber" : root.lyrics-lcd-index == 2 ? "blue" : "green";
+                                    segment-color: root.lyrics-segment-index == 1 ? "red" : root.lyrics-segment-index == 2 ? "green" : "cyan";
                                 }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            Row {
-                                FieldLabel { text: "Vinyl:"; }
-                                ComboBox {
-                                    model: ["120 fps", "60 fps", "45 fps", "30 fps", "15 fps"];
-                                    current-index <=> root.vinyl-fps-index;
-                                    selected => { root.vinyl-fps-changed(self.current-index); }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            Row {
-                                Rectangle {}
-                                UnitText { text: "Spectrum also sets the waveform and seekbar. Changing these makes the preset Custom."; colspan: 2; wrap: word-wrap; }
                             }
                         }
                     }
@@ -633,7 +1346,7 @@ export component SettingsWindow inherits Window {
                         VerticalLayout {
                             spacing: 12px;
 
-                            GroupBox {
+                            Section {
                                 title: "Processing";
                                 GridLayout {
                                     spacing: 8px;
@@ -710,7 +1423,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
 
-                            GroupBox {
+                            Section {
                                 title: "Peaks";
                                 GridLayout {
                                     spacing: 8px;
@@ -772,7 +1485,7 @@ export component SettingsWindow inherits Window {
                         vfd-pick-clicked => { root.eq-vfd-pick-clicked(); }
                         vintage-toggled(on) => { root.eq-vintage-toggled(on); }
                         preset-names: root.eq-preset-names;
-                        preset-index: root.eq-preset-index;
+                        preset-index <=> root.eq-preset-index;
                         status: root.eq-status;
                         band-changed(band, gain) => { root.eq-band-changed(band, gain); }
                         enabled-toggled(on) => { root.eq-enabled-toggled(on); }
@@ -790,56 +1503,59 @@ export component SettingsWindow inherits Window {
                 TabPage {
                     VerticalLayout {
                         padding: 16px;
-                        spacing: 8px;
+                        spacing: 12px;
 
-                        SectionHeading { text: "Music folders"; }
-                        HintText { text: "Shown in the LIB panel and kept up to date automatically."; }
-                        Rectangle {
+                        Section {
+                            title: "Music folders";
                             vertical-stretch: 1;
-                            min-height: 120px;
-                            border-width: 1px;
-                            border-radius: 4px;
-                            border-color: Theme.text-muted.transparentize(0.6);
-                            background: Theme.bg-sunken;
-                            if root.library-folders.length == 0: Text {
-                                text: "No music folders yet.";
-                                color: Theme.text-muted;
-                            }
-                            ScrollView {
-                                VerticalLayout {
-                                    padding: 4px;
-                                    spacing: 2px;
-                                    alignment: start;
-                                    for folder[i] in root.library-folders: HorizontalLayout {
-                                        spacing: 8px;
-                                        padding-left: 6px;
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: folder;
-                                            overflow: elide;
-                                            vertical-alignment: center;
-                                            color: Theme.text-primary;
-                                        }
-                                        Button {
-                                            text: "Remove";
-                                            clicked => { root.library-remove-folder-clicked(i); }
+                            HintText { text: "Shown in the LIB panel and kept up to date automatically."; }
+                            Rectangle {
+                                vertical-stretch: 1;
+                                min-height: 120px;
+                                border-width: 1px;
+                                border-radius: 4px;
+                                border-color: Theme.text-muted.transparentize(0.6);
+                                background: Theme.bg-sunken;
+                                if root.library-folders.length == 0: Text {
+                                    text: "No music folders yet.";
+                                    color: Theme.text-muted;
+                                }
+                                ScrollView {
+                                    VerticalLayout {
+                                        padding: 4px;
+                                        spacing: 2px;
+                                        alignment: start;
+                                        for folder[i] in root.library-folders: HorizontalLayout {
+                                            spacing: 8px;
+                                            padding-left: 6px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: folder;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                                color: Theme.text-primary;
+                                            }
+                                            Button {
+                                                text: "Remove";
+                                                clicked => { root.library-remove-folder-clicked(i); }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button { text: "Add Folder..."; clicked => { root.library-add-folder-clicked(); } }
-                            Button { text: "Rescan"; clicked => { root.library-rescan-clicked(); } }
-                            Text {
-                                horizontal-stretch: 1;
-                                text: root.library-status;
-                                vertical-alignment: center;
-                                horizontal-alignment: right;
-                                overflow: elide;
-                                font-size: 11px;
-                                color: Theme.text-muted;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: "Add Folder..."; clicked => { root.library-add-folder-clicked(); } }
+                                Button { text: "Rescan"; clicked => { root.library-rescan-clicked(); } }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.library-status;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                    overflow: elide;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                }
                             }
                         }
                     }
@@ -851,26 +1567,74 @@ export component SettingsWindow inherits Window {
                 TabPage {
                     VerticalLayout {
                         padding: 16px;
-                        spacing: 8px;
+                        spacing: 12px;
                         alignment: start;
 
-                        SectionHeading { text: "Audio device"; }
-                        HintText { text: "\u{201c}System default\u{201d} follows your system's output. A chosen device is used whenever it's connected."; }
-                        GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "Device:"; }
-                                ComboBox {
-                                    horizontal-stretch: 1;
-                                    model: root.output-devices;
-                                    current-index <=> root.output-device-index;
-                                    selected => { root.output-device-chosen(self.current-index); }
+                        Section {
+                            title: "Audio device";
+                            HintText { text: "\u{201c}System default\u{201d} follows your computer's sound settings."; more: "A device you choose here is used whenever it's connected; otherwise the system default plays."; }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Device:"; }
+                                    ComboBox {
+                                        horizontal-stretch: 1;
+                                        model: root.output-devices;
+                                        current-index <=> root.output-device-index;
+                                        selected => { root.output-device-chosen(self.current-index); }
+                                    }
+                                    Button { text: "Refresh"; clicked => { root.output-refresh-clicked(); } }
                                 }
-                                Button { text: "Refresh"; clicked => { root.output-refresh-clicked(); } }
+                                Row {
+                                    FieldLabel { text: "Status:"; }
+                                    UnitText { text: root.output-status; colspan: 2; wrap: word-wrap; }
+                                }
                             }
-                            Row {
-                                FieldLabel { text: "Status:"; }
-                                UnitText { text: root.output-status; colspan: 2; wrap: word-wrap; }
+                        }
+                        Section {
+                            title: "Even loudness";
+                            HintText { text: "Songs play about as loud as each other."; more: "Uses the ReplayGain tags that foobar2000, MusicBrainz Picard, beets and other tools write. Songs without them are measured once, in the background, as they come up. Per song brings every song to the same loudness. Per album keeps the songs of an album as loud as each other as on the album, so a quiet intro stays quiet; it needs album ReplayGain tags, and goes per song for songs without them. A song is never turned up so far that it would clip."; }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Even out:"; }
+                                    ComboBox {
+                                        model: ["Off", "Per song", "Per album"];
+                                        current-index <=> root.loudness-index;
+                                        selected => { root.loudness-chosen(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                        Section {
+                            title: "Crossfade";
+                            CheckBox {
+                                text: "Crossfade songs";
+                                checked: root.crossfade;
+                                toggled => { root.crossfade-toggled(self.checked); }
+                            }
+                            HintText { text: "The next song fades in as the one playing fades out."; more: "Set how long the fade lasts. It happens when a song plays to its end: skipping to another song changes at once. A song is never more than half fade, and songs too short for the fade follow without one. Songs of the same album often run into each other (live albums, mixes), so they don't crossfade unless you tick the box."; }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Fade:"; }
+                                    SpinBox {
+                                        minimum: 1;
+                                        maximum: root.crossfade-max-seconds;
+                                        value: root.crossfade-seconds;
+                                        enabled: root.crossfade;
+                                        edited(v) => { root.crossfade-seconds-changed(v); }
+                                    }
+                                    UnitText { text: "seconds"; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            CheckBox {
+                                text: "Also between songs of the same album";
+                                enabled: root.crossfade;
+                                checked: root.crossfade-within-albums;
+                                toggled => { root.crossfade-within-albums-toggled(self.checked); }
                             }
                         }
                     }
@@ -882,85 +1646,213 @@ export component SettingsWindow inherits Window {
                 TabPage {
                     VerticalLayout {
                         padding: 16px;
-                        spacing: 8px;
+                        spacing: 12px;
                         alignment: start;
 
-                        SectionHeading { text: "Discord Rich Presence"; }
-                        HintText {
-                            text: "Shows what you're playing on your Discord profile. Needs a Discord application client ID (see the README).";
-                        }
-                        CheckBox {
-                            text: "Enable Discord Rich Presence";
-                            checked: root.discord-presence-enabled;
-                            toggled => { root.discord-presence-toggled(self.checked); }
-                        }
-                        GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "Client ID:"; }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    text: root.discord-client-id;
-                                    placeholder-text: "e.g. 1234567890123456789";
-                                    edited(text) => { root.discord-client-id-edited(text); }
+                        Section {
+                            title: "Discord Rich Presence";
+                            HintText {
+                                text: "Show what you're playing on Discord."; more: "Shows the song on your Discord profile. It needs a Discord application client ID: the README explains how to get one.";
+                            }
+                            CheckBox {
+                                text: "Enable Discord Rich Presence";
+                                checked: root.discord-presence-enabled;
+                                toggled => { root.discord-presence-toggled(self.checked); }
+                            }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Client ID:"; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text: root.discord-client-id;
+                                        placeholder-text: "e.g. 1234567890123456789";
+                                        edited(text) => { root.discord-client-id-edited(text); }
+                                    }
+                                }
+                                Row {
+                                    FieldLabel { text: "Status:"; }
+                                    UnitText { text: root.discord-status-text; }
                                 }
                             }
-                            Row {
-                                FieldLabel { text: "Status:"; }
-                                UnitText { text: root.discord-status-text; }
+                        }
+                        Section {
+                            title: "Last.fm";
+                            HintText {
+                                text: "Add what you play to your Last.fm profile."; more: "Scrobbling: each song you listen to (half of it, or four minutes) is sent to your Last.fm profile, as well as counted in Openbar5000's own statistics, which keep counting whether or not you connect. Plays made offline are sent once Last.fm can be reached. Connecting opens Last.fm in your browser: your password stays there.";
+                            }
+                            Text {
+                                text: root.lastfm-status;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                if !root.lastfm-connected && !root.lastfm-connecting: Button {
+                                    text: "Connect to Last.fm\u{2026}";
+                                    clicked => { root.lastfm-connect-clicked(); }
+                                }
+                                if root.lastfm-connecting: Button {
+                                    text: "Cancel";
+                                    clicked => { root.lastfm-cancel-clicked(); }
+                                }
+                                if root.lastfm-connected: Button {
+                                    text: "Disconnect";
+                                    clicked => { root.lastfm-disconnect-clicked(); }
+                                }
+                            }
+                            if !root.lastfm-built-in-account: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "API key:"; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.lastfm-api-key;
+                                        placeholder-text: "From last.fm/api/account/create";
+                                        edited(text) => { root.lastfm-api-key-edited(text); }
+                                    }
+                                }
+                                Row {
+                                    FieldLabel { text: "Secret:"; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        input-type: password;
+                                        text <=> root.lastfm-api-secret;
+                                        placeholder-text: "Its shared secret";
+                                        edited(text) => { root.lastfm-api-secret-edited(text); }
+                                    }
+                                }
                             }
                         }
+                        Section {
+                            title: "Global hotkeys";
+                            HintText {
+                                text: root.hotkeys-available
+                                    ? "Keys that control the player while another program has the focus. Click one, press the keys; Backspace clears it."
+                                    : "This system doesn't give programs global hotkeys (a Wayland desktop): set a shortcut in its own keyboard settings instead.";
+                                more: "Each needs Ctrl, Alt or Super with it (F13 to F24 and Pause work on their own), so it doesn't take a key from every other program. A combination another program has already taken is said here.";
+                            }
+                            if root.hotkeys-available: GridLayout {
+                                spacing: 8px;
+                                for row[i] in root.hotkeys: Row {
+                                    FieldLabel { text: row.label + ":"; width: 110px; }
+                                    field := HotkeyField {
+                                        combo: row.combo;
+                                        pressed(text, ctrl, alt, shift, meta) => {
+                                            if root.hotkey-pressed(i, text, ctrl, alt, shift, meta) { field.done(); }
+                                        }
+                                        cleared => { root.hotkey-cleared(i); }
+                                    }
+                                    UnitText {
+                                        text: row.problem;
+                                        color: Theme.accent;
+                                        width: 180px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if root.hotkeys-note != "": Text {
+                                text: root.hotkeys-note;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                color: Theme.accent;
+                            }
+                        }
+                        Section {
+                            title: "Now playing file (OBS)";
+                            HintText {
+                                text: "For stream overlays, like in OBS."; more: "Writes the song playing to a JSON file that stream overlays such as OBS can show. Choose the overlay's nowplaying.json.";
+                            }
+                            CheckBox {
+                                text: "Write the now playing file";
+                                checked <=> root.now-playing-file-enabled;
+                                toggled => { root.now-playing-file-toggled(self.checked); }
+                            }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "File:"; }
+                                    UnitText {
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                        text: root.now-playing-file-path == "" ? "None chosen yet" : root.now-playing-file-path;
+                                    }
+                                    Button {
+                                        text: "Choose\u{2026}";
+                                        clicked => { root.now-playing-file-choose-clicked(); }
+                                    }
+                                }
+                            }
+                        }
+                        Section {
+                            title: "Artist information";
+                            HintText {
+                                text: "Artist info for the BIO tab, from MusicBrainz."; more: "Looks up the artist playing on MusicBrainz while the BIO tab is open. Each artist is looked up once, then kept.";
+                            }
+                            CheckBox {
+                                text: "Include biography and photo from Wikipedia";
+                                checked: root.artist-wikipedia;
+                                toggled => { root.artist-wikipedia-toggled(self.checked); }
+                            }
+                            GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "Language:"; }
+                                    ComboBox {
+                                        enabled: root.artist-wikipedia;
+                                        model: root.wikipedia-languages;
+                                        current-index <=> root.wikipedia-language-index;
+                                        selected => { root.wikipedia-language-changed(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            HintText { text: "Articles missing in the chosen language fall back to English."; }
+                        }
+                    }
+                }
+            }
 
-                        Rectangle { height: 8px; }
-                        SectionHeading { text: "Now playing file (OBS)"; }
-                        HintText {
-                            text: "Writes the current track to a JSON file for stream overlays such as OBS. Choose the overlay's nowplaying.json.";
-                        }
-                        CheckBox {
-                            text: "Write the now playing file";
-                            checked <=> root.now-playing-file-enabled;
-                            toggled => { root.now-playing-file-toggled(self.checked); }
-                        }
-                        GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "File:"; }
-                                UnitText {
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
-                                    text: root.now-playing-file-path == "" ? "None chosen yet" : root.now-playing-file-path;
-                                }
-                                Button {
-                                    text: "Choose\u{2026}";
-                                    clicked => { root.now-playing-file-choose-clicked(); }
-                                }
-                            }
-                        }
+            Tab {
+                title: "Plugins";
+                TabPage {
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: start;
 
-                        Rectangle { height: 8px; }
-                        SectionHeading { text: "Artist information"; }
-                        HintText {
-                            text: "Looks up the playing artist on MusicBrainz while the BIO tab is open. Each artist is fetched once.";
-                        }
-                        CheckBox {
-                            text: "Include biography and photo from Wikipedia";
-                            checked: root.artist-wikipedia;
-                            toggled => { root.artist-wikipedia-toggled(self.checked); }
-                        }
-                        GridLayout {
-                            spacing: 8px;
-                            Row {
-                                FieldLabel { text: "Language:"; }
-                                ComboBox {
-                                    enabled: root.artist-wikipedia;
-                                    model: root.wikipedia-languages;
-                                    current-index <=> root.wikipedia-language-index;
-                                    selected => { root.wikipedia-language-changed(self.current-index); }
-                                }
+                        Section {
+                            title: "Plugins";
+                            HintText {
+                                text: "Add-ons that bring new features, themes and sound effects."; more: "Put each plugin in its own folder in the plugins folder, then press Reload Plugins. Plugins higher in the list run first, and their sound effects come first.";
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: "Reload Plugins"; clicked => { root.plugins-reload-clicked(); } }
+                                Button { text: "Open Plugins Folder"; clicked => { root.plugins-folder-clicked(); } }
+                                Button { text: "How to Make One\u{2026}"; clicked => { root.plugins-docs-clicked(); } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
+                            UnitText { text: root.plugins-folder; overflow: elide; }
+                            PluginTable {
+                                plugins: root.plugins;
+                                changes: root.plugin-changes;
+                                toggled(id, on) => { root.plugin-toggled(id, on); }
+                                apply => { root.plugins-apply-clicked(); }
+                                reset => { root.plugins-reset-clicked(); }
+                            }
                         }
-                        HintText { text: "Articles missing in the chosen language fall back to English."; }
+                        if root.plugins.length > 0: Section {
+                            title: "Details and Order";
+                            for plugin[i] in root.plugins: PluginCard {
+                                plugin: plugin;
+                                first: i == 0;
+                                last: i == root.plugins.length - 1;
+                                moved(by) => { root.plugin-moved(plugin.id, by); }
+                            }
+                        }
                     }
                 }
             }

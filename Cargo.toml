@@ -6,11 +6,12 @@ members = [
     "crates/engine",
     "crates/ui",
     "crates/app",
+    "crates/mcp",
     "plugins/gain-dsp",
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.17.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/Rustingtoast/Openbar5000"
@@ -21,7 +22,12 @@ plugin-host = { path = "crates/plugin-host" }
 engine = { path = "crates/engine" }
 ui = { path = "crates/ui" }
 
-symphonia = { version = "0.6", features = ["mp3", "flac", "wav", "vorbis", "aac", "alac", "isomp4", "ogg"] }
+symphonia = { version = "0.6", features = ["mp3", "mp2", "flac", "wav", "aiff", "caf", "mkv", "vorbis", "aac", "alac", "isomp4", "ogg"] }
+# Opus, which Symphonia 0.6 has no decoder for: its pure-Rust one,
+# submitted upstream (pdeljanov/Symphonia#398), registered as a fallback.
+symphonia-opus = "0.1.3"
+# FLAC encoding for the converter: pure Rust, so no C toolchain needed.
+flacenc = "0.5.1"
 cpal = "0.18"
 lofty = "0.25"
 libloading = "0.8"
@@ -46,19 +52,35 @@ slint = { version = "1.18", default-features = false, features = [
     "system-tray",
 ] }
 slint-build = "1.18"
+# Skins (`app::skins`): a skin's .slint, compiled when it's chosen. The same
+# feature set as `slint` above, so it shares the app's backend and renderer.
+slint-interpreter = { version = "=1.18.1", default-features = false, features = [
+    "std",
+    "backend-default",
+    "renderer-skia",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+] }
 rustfft = "6.4"
 # Resamples to a rate the output device takes, when it can't play a
 # track's own (see `engine::output::convert`).
 rubato = "5.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 discord-rich-presence = "1.1"
 rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
+# Signing Last.fm requests (its API asks for an MD5 of the parameters).
+md-5 = "0.10"
 # Watches the media library's music folders for changes.
 notify = "8"
+# Plugins (see `app::mods`): Lua 5.4 built in, for scripts -- vendored,
+# so no system Lua is needed -- and their `plugin.toml` manifests.
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 # Local date, for the holiday logos.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
@@ -66,6 +88,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # a 4-minute MP3's waveform take 1.4 s to show instead of 0.5 s. The app's
 # own code stays unoptimized, to debug.
 [profile.dev.package.symphonia]
+opt-level = 3
+[profile.dev.package.flacenc]
 opt-level = 3
 [profile.dev.package.symphonia-bundle-flac]
 opt-level = 3
@@ -87,6 +111,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.symphonia-format-isomp4]
 opt-level = 3
+[profile.dev.package.symphonia-format-caf]
+opt-level = 3
+[profile.dev.package.symphonia-opus]
+opt-level = 3
 [profile.dev.package.symphonia-format-mkv]
 opt-level = 3
 [profile.dev.package.symphonia-format-ogg]
@@ -96,12 +124,14 @@ opt-level = 3
 [profile.dev.package.symphonia-metadata]
 opt-level = 3
 
-# Slint's winit backend with seven changes (see `patches/README.md`): on X11
+# Slint's winit backend with nine changes (see `patches/README.md`): on X11
 # it drew every frame twice; a window icon loaded at run time never showed;
 # on Wayland no window icon showed at all; every window, shown or not, was
 # made at start-up; in a Flatpak on Wayland there was no clipboard; on
-# Windows a window given its size came out short by its menu bar; and a
-# frame that failed, as after a GPU driver reset, ended the app. And Slint's
+# Windows a window given its size came out short by its menu bar; a
+# frame that failed, as after a GPU driver reset, ended the app; and on X11
+# a window reopened maximized came out at its normal size; and a window
+# not made yet didn't know its size, to be placed by. And Slint's
 # Skia renderer with one: once the GPU device was lost, it crashed. And
 # Slint's core with two: it asked the GPU for a feature wgpu warns about,
 # and a sub-menu with no room on the right was drawn over its parent menu.

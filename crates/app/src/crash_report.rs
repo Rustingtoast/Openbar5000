@@ -354,16 +354,7 @@ pub fn watch(app_pid: u32) {
     #[cfg(not(windows))]
     let _ = app_pid;
 
-    let mut session = Session::default();
-    let mut stdin = std::io::stdin().lock();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match stdin.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => session.add(&String::from_utf8_lossy(&line)),
-        }
-    }
+    let session = Session::heard(std::io::stdin().lock());
     #[cfg(windows)]
     let crash = app.and_then(|app| app.exit_code()).and_then(describe_exit_code);
     #[cfg(not(windows))]
@@ -394,6 +385,22 @@ struct Session {
 }
 
 impl Session {
+    /// All the app says on `pipe`, until it ends (the app ending, or its
+    /// end of the pipe closed). Bytes that aren't UTF-8 are kept as best
+    /// they can be; a read error ends it as the app ending would.
+    fn heard(mut pipe: impl BufRead) -> Self {
+        let mut session = Session::default();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match pipe.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => session.add(&String::from_utf8_lossy(&line)),
+            }
+        }
+        session
+    }
+
     fn add(&mut self, line: &str) {
         let line = line.trim_end_matches(['\n', '\r']);
         if let Some(record) = &mut self.record {
@@ -880,6 +887,75 @@ mod tests {
         let url = new_issue_url("panicked (exit code 101)");
         assert!(url.starts_with("https://github.com/Rustingtoast/Openbar5000/issues/new?title=Crash%3A%20Openbar5000%20panicked%20%28exit%20code%20101%29&body="));
         assert!(!url[url.find("&body=").unwrap() + 6..].contains([' ', '\n', '<', '&']));
+    }
+
+    #[test]
+    fn the_watcher_hears_the_app_until_its_pipe_closes() {
+        // A panic cut off by the app's end, bytes that aren't text, a line
+        // with no end: none of it stops the watcher.
+        let pipe: &[u8] = b"INFO one\r\n\xff\xfe broken\n\x1ebegin fatal-panic\nthread 'main' panicked\n";
+        let session = Session::heard(pipe);
+        assert_eq!(session.log, ["INFO one", "\u{fffd}\u{fffd} broken"]);
+        assert_eq!(session.crash().as_deref(), Some("panicked"));
+        assert!(session.panics.is_empty(), "never ended: not a whole panic");
+        // A pipe that fails: what was heard before stays.
+        struct Failing(bool);
+        impl std::io::Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::Error::other("gone"));
+                }
+                let line = b"INFO before\n";
+                buf[..line.len()].copy_from_slice(line);
+                Ok(line.len())
+            }
+        }
+        let session = Session::heard(std::io::BufReader::new(Failing(false)));
+        assert_eq!(session.log, ["INFO before"]);
+        // Only the first few panics: the rest tend to follow from them.
+        let mut many = String::new();
+        for i in 0..PANICS + 3 {
+            many.push_str(&format!("\u{1e}begin panic\npanic {i}\n\u{1e}end\n"));
+        }
+        assert_eq!(Session::heard(many.as_bytes()).panics.len(), PANICS);
+    }
+
+    #[test]
+    fn a_report_is_saved_with_the_others() {
+        let dir = std::env::temp_dir().join(format!("openbar5000-crash-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::settings::use_test_config_dir(dir.clone());
+        let saved = save("the report").unwrap();
+        assert!(saved.starts_with(dir.join("crash-reports")));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "the report");
+        let name = saved.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("crash-") && name.ends_with(".txt"), "{name}");
+        // Where it can't be written: no report saved, nothing worse.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "a file where the folder goes").unwrap();
+        crate::settings::use_test_config_dir(blocked);
+        assert_eq!(save("x"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_system_is_named_in_the_report() {
+        let system = system_description();
+        // Linux goes by the distribution's own name ("Ubuntu 24.04").
+        if cfg!(windows) {
+            assert!(system.starts_with("Windows "), "{system}");
+        } else if cfg!(target_os = "macos") {
+            assert!(system.starts_with("macOS "), "{system}");
+        } else {
+            assert!(!system.starts_with(','), "{system}");
+        }
+        assert!(system.contains(std::env::consts::ARCH), "{system}");
+    }
+
+    #[test]
+    fn the_watcher_is_only_started_by_its_flag() {
+        // The test program's own arguments aren't the watcher's.
+        assert_eq!(watcher_args(), None);
     }
 
     #[test]

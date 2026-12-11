@@ -75,3 +75,88 @@ impl ColorPicker {
         let _ = self.window.hide();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// What requests got: `(request, colour)`.
+    type Picked = Rc<RefCell<Vec<(&'static str, slint::Color)>>>;
+
+    /// A picker, and what its requests got.
+    fn picker() -> (Rc<ColorPicker>, Picked) {
+        crate::app_tests::test_backend();
+        (ColorPicker::new(), Rc::new(RefCell::new(Vec::new())))
+    }
+
+    fn rgb(r: u8, g: u8, b: u8) -> slint::Color {
+        slint::Color::from_rgb_u8(r, g, b)
+    }
+
+    #[test]
+    fn ok_hands_the_colour_to_whoever_asked_and_closes() {
+        let (picker, picked) = picker();
+        let got = picked.clone();
+        picker.open("Accent", rgb(255, 0, 0), move |color| got.borrow_mut().push(("accent", color)));
+        assert!(picker.window().window().is_visible());
+        assert_eq!(picker.window().get_subject(), "Accent");
+        // A hex code typed in is taken; one that isn't a colour is not.
+        picker.window().invoke_hex_edited("#00ff00".into());
+        assert_eq!(picker.window().get_picked().to_argb_u8(), rgb(0, 255, 0).to_argb_u8());
+        picker.window().invoke_hex_edited("not a colour".into());
+        assert_eq!(picker.window().get_picked().to_argb_u8(), rgb(0, 255, 0).to_argb_u8());
+        picker.window().invoke_accepted(rgb(0, 255, 0));
+        assert_eq!(*picked.borrow(), [("accent", rgb(0, 255, 0))]);
+        assert!(!picker.window().window().is_visible());
+        // Once: OK again (a double click) hands nothing more.
+        picker.window().invoke_accepted(rgb(1, 2, 3));
+        assert_eq!(picked.borrow().len(), 1);
+    }
+
+    #[test]
+    fn cancel_or_its_owner_closing_hands_nothing() {
+        let (picker, picked) = picker();
+        let got = picked.clone();
+        picker.open("Label", rgb(1, 1, 1), move |color| got.borrow_mut().push(("label", color)));
+        picker.window().invoke_cancelled();
+        assert!(!picker.window().window().is_visible());
+        picker.window().invoke_accepted(rgb(9, 9, 9));
+        let got = picked.clone();
+        picker.open("Label", rgb(1, 1, 1), move |color| got.borrow_mut().push(("label", color)));
+        picker.close();
+        picker.window().invoke_accepted(rgb(9, 9, 9));
+        assert!(picked.borrow().is_empty());
+    }
+
+    #[test]
+    fn opened_for_something_else_the_first_request_is_dropped() {
+        let (picker, picked) = picker();
+        let first_called = Rc::new(Cell::new(false));
+        let called = first_called.clone();
+        picker.open("Background", rgb(0, 0, 0), move |_| called.set(true));
+        let got = picked.clone();
+        picker.open("Text", rgb(255, 255, 255), move |color| got.borrow_mut().push(("text", color)));
+        assert_eq!(picker.window().get_subject(), "Text");
+        picker.window().invoke_accepted(rgb(10, 20, 30));
+        assert!(!first_called.get());
+        assert_eq!(*picked.borrow(), [("text", rgb(10, 20, 30))]);
+    }
+
+    #[test]
+    fn a_picker_dropped_with_a_request_open_doesnt_call_it() {
+        let (picker, _) = picker();
+        let called = Rc::new(Cell::new(false));
+        let set = called.clone();
+        picker.open("Accent", rgb(0, 0, 0), move |_| set.set(true));
+        let window = picker.window().as_weak();
+        drop(picker);
+        // The window outlives it a moment (Slint's own handle): its buttons
+        // then do nothing.
+        if let Some(window) = window.upgrade() {
+            window.invoke_accepted(rgb(1, 1, 1));
+            window.invoke_cancelled();
+        }
+        assert!(!called.get());
+    }
+}

@@ -36,6 +36,11 @@ pub struct LibraryTrack {
 /// `(modified, size)`: what a rescan compares to decide whether a file
 /// changed.
 fn file_stamp(path: &Path) -> Option<(i64, u64)> {
+    // A CUE sheet's song: changed when its sheet or audio file is.
+    if engine::cue_track(path).is_some() {
+        let stamp = engine::FileStamp::of(path)?;
+        return Some((stamp.modified.div_euclid(1_000_000), stamp.size));
+    }
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
         .modified()
@@ -206,7 +211,8 @@ fn album_label(tags: &LibraryTags) -> String {
 /// The folder a track is in, relative to (and named after) the music
 /// folder it's under.
 fn folder_label(path: &Path, roots: &[PathBuf]) -> String {
-    let parent = path.parent().unwrap_or(path);
+    let file = engine::track_file(path);
+    let parent = file.parent().unwrap_or(&file);
     roots
         .iter()
         .filter(|root| parent.starts_with(root))
@@ -379,7 +385,7 @@ enum ScanMessage {
 const WATCH_SETTLE: Duration = Duration::from_secs(2);
 
 /// The Media Library tab's index in the Preferences `TabWidget`.
-const MEDIA_LIBRARY_TAB: i32 = 4;
+const MEDIA_LIBRARY_TAB: crate::settings::PrefsTab = crate::settings::PrefsTab::MediaLibrary;
 
 pub struct MediaLibrary {
     main: slint::Weak<MainWindow>,
@@ -465,9 +471,13 @@ impl MediaLibrary {
             lib.refresh_rows();
         });
         on!(main.on_library_rescan_clicked, |lib| lib.start_scan());
-        on!(main.on_library_add_folder_clicked, |lib| lib.add_folder());
+        on!(main.on_library_add_folder_clicked, |lib| {
+            lib.add_folder();
+        });
         on!(main.on_library_folders_clicked, |lib| lib.open_preferences());
-        on!(preferences.on_library_add_folder_clicked, |lib| lib.add_folder());
+        on!(preferences.on_library_add_folder_clicked, |lib| {
+            lib.add_folder();
+        });
         on!(preferences.on_library_remove_folder_clicked, |lib, index| lib.remove_folder(index));
         on!(preferences.on_library_rescan_clicked, |lib| lib.start_scan());
 
@@ -619,6 +629,9 @@ impl MediaLibrary {
             return;
         }
         self.store.update_library(&result.upserts, &result.removed);
+        // After the view below, an auto-playlist shown finds its songs anew.
+        let playlists = self.playlists.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || playlists.library_changed());
         {
             let mut tracks = self.tracks.borrow_mut();
             let removed: HashSet<&PathBuf> = result.removed.iter().collect();
@@ -808,7 +821,11 @@ impl MediaLibrary {
         self.playlists.add_to_active(paths);
     }
 
-    fn add_folder(&self) {
+    /// Asks for a music folder and adds it to the library -- and its songs
+    /// to the playlist, those not in it yet, so there's music to play right
+    /// away. Returns it, if one was picked (even one already in the
+    /// library).
+    fn add_folder(&self) -> Option<PathBuf> {
         // Over whichever window it was asked from: Preferences, kept on
         // top, if it's open, or the player.
         let dialog = match (self.preferences.upgrade(), self.main.upgrade()) {
@@ -818,9 +835,14 @@ impl MediaLibrary {
             (_, Some(main)) => crate::platform::file_dialog_over(main.window()),
             _ => rfd::FileDialog::new(),
         };
-        let Some(folder) = dialog.set_title("Add music folder").pick_folder() else {
-            return;
-        };
+        let folder = dialog.set_title("Add music folder").pick_folder()?;
+        self.add_folder_path(folder.clone());
+        Some(folder)
+    }
+
+    /// `folder` added to the library (see `add_folder`).
+    pub(crate) fn add_folder_path(&self, folder: PathBuf) {
+        self.playlists.add_folder_to_active(folder.clone());
         {
             let mut settings = self.settings.borrow_mut();
             if settings.library_folders.contains(&folder) {
@@ -851,8 +873,8 @@ impl MediaLibrary {
     /// Opens Preferences on the Media Library tab.
     fn open_preferences(&self) {
         if let Some(preferences) = self.preferences.upgrade() {
-            preferences.set_current_tab(MEDIA_LIBRARY_TAB);
-            let _ = preferences.show();
+            preferences.set_current_tab(MEDIA_LIBRARY_TAB.index());
+            crate::platform::show_in_front(preferences.window());
         }
     }
 }

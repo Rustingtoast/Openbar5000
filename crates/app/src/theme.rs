@@ -1,7 +1,11 @@
+//! Themes: the colours every window draws with ([`ThemeColors`]), the
+//! built-in themes and the user's, and putting one into all the windows
+//! at once.
+
 use crate::store::Store;
 use slint::ComponentHandle;
 use ui::{
-    AboutWindow, ColorPickerWindow, LogoPreviewWindow, StatsWindow, LyricsEditorWindow, PlaylistManagerWindow, MainWindow, PropertiesWindow,
+    AboutWindow, ColorPickerWindow, DocsWindow, LogoPreviewWindow, StatsWindow, LyricsEditorWindow, PlaylistManagerWindow, MainWindow, PropertiesWindow,
     SettingsWindow, Theme, ThemeEditorWindow,
 };
 
@@ -407,6 +411,9 @@ fn is_dark_background(color: slint::Color) -> bool {
     luma < 128.0
 }
 
+/// The start of a plugin theme's id (see [`ThemeRegistry::set_plugin_themes`]).
+pub const PLUGIN_THEME: &str = "plugin:";
+
 pub struct ThemeRegistry {
     pub entries: Vec<ThemeEntry>,
     /// The themes folder's file for each custom theme from it, by id.
@@ -436,6 +443,39 @@ impl ThemeRegistry {
             registry.files.insert(id, path);
         }
         registry
+    }
+
+    /// Replaces the plugins' themes with `themes` (each plugin's id and CSS
+    /// file). Not custom: they belong to their plugin, which is where to
+    /// change them. A file that won't read, or is named like a theme already
+    /// there, is left out.
+    pub fn set_plugin_themes(&mut self, themes: &[(String, std::path::PathBuf)]) {
+        self.entries.retain(|e| !e.id.starts_with(PLUGIN_THEME));
+        let base = self.entries[0].colors;
+        for (plugin, path) in themes {
+            let imported = std::fs::read_to_string(path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| crate::theme_css::from_css(&text, &base));
+            let imported = match imported {
+                Ok(imported) => imported,
+                Err(e) => {
+                    tracing::warn!("plugin {plugin}: theme {}: {e}", path.display());
+                    continue;
+                }
+            };
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("theme");
+            let name = imported.name.unwrap_or_else(|| stem.to_string());
+            if self.name_taken(&name) {
+                tracing::warn!("plugin {plugin}: theme {name:?} is there already, skipped");
+                continue;
+            }
+            self.entries.push(ThemeEntry {
+                id: format!("{PLUGIN_THEME}{}:{}", slugify(plugin), slugify(&name)),
+                label: name,
+                colors: imported.colors,
+                is_custom: false,
+            });
+        }
     }
 
     pub fn find(&self, id: &str) -> Option<&ThemeEntry> {
@@ -542,6 +582,7 @@ pub struct ThemedWindows {
     color_picker: slint::Weak<ColorPickerWindow>,
     logo_preview: slint::Weak<LogoPreviewWindow>,
     stats: slint::Weak<StatsWindow>,
+    docs: slint::Weak<DocsWindow>,
 }
 
 impl ThemedWindows {
@@ -558,6 +599,7 @@ impl ThemedWindows {
         color_picker: &ColorPickerWindow,
         logo_preview: &LogoPreviewWindow,
         stats: &StatsWindow,
+        docs: &DocsWindow,
     ) -> Self {
         Self {
             main: main.as_weak(),
@@ -570,6 +612,7 @@ impl ThemedWindows {
             color_picker: color_picker.as_weak(),
             logo_preview: logo_preview.as_weak(),
             stats: stats.as_weak(),
+            docs: docs.as_weak(),
         }
     }
 
@@ -583,7 +626,7 @@ impl ThemedWindows {
                 }
             )*};
         }
-        apply_to!(main, properties, about, settings, theme_editor, lyrics_editor, playlist_manager, color_picker, logo_preview, stats);
+        apply_to!(main, properties, about, settings, theme_editor, lyrics_editor, playlist_manager, color_picker, logo_preview, stats, docs);
     }
 
     /// Shows `logo` in every window (title bar, now-playing bar, About).
@@ -595,7 +638,7 @@ impl ThemedWindows {
                 }
             )*};
         }
-        apply_to!(main, properties, about, settings, theme_editor, lyrics_editor, playlist_manager, color_picker, logo_preview, stats);
+        apply_to!(main, properties, about, settings, theme_editor, lyrics_editor, playlist_manager, color_picker, logo_preview, stats, docs);
     }
 }
 

@@ -304,19 +304,22 @@ impl PropertiesEditor {
 
         let weak = Rc::downgrade(&editor);
         window.on_field_edited(move |index, text| {
-            if let Some(editor) = weak.upgrade() {
+            // Shown read-only (a sheet inside a FLAC): nothing to change.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty()) {
                 editor.field_edited(index, &text);
             }
         });
         let weak = Rc::downgrade(&editor);
         window.on_artwork_add(move |index| {
-            if let Some(editor) = weak.upgrade() {
+            // A CUE sheet's songs: their artwork is the album file's.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty() && editor.window.get_artwork_locked().is_empty()) {
                 editor.add_picture(index);
             }
         });
         let weak = Rc::downgrade(&editor);
         window.on_artwork_remove(move |index| {
-            if let Some(editor) = weak.upgrade() {
+            // A CUE sheet's songs: their artwork is the album file's.
+            if let Some(editor) = weak.upgrade().filter(|editor| editor.window.get_tags_locked().is_empty() && editor.window.get_artwork_locked().is_empty()) {
                 editor.remove_picture(index);
             }
         });
@@ -356,6 +359,15 @@ impl PropertiesEditor {
     /// Whether the renderer can turn things, for the Vinyl tab's preview.
     pub fn set_vinyl_can_turn(&self, can_turn: bool) {
         self.window.set_vinyl_can_turn(can_turn);
+    }
+
+    /// Tests: the number the image being read now will answer with (see
+    /// `choose_texture`), as if one were.
+    #[cfg(test)]
+    pub(crate) fn texture_request_now(&self) -> i32 {
+        let request = self.texture_request.get().wrapping_add(1);
+        self.texture_request.set(request);
+        request
     }
 
     /// Opens the window for `tracks`, on its first tab.
@@ -427,6 +439,12 @@ impl PropertiesEditor {
 
         self.show_details(&first, paths.len());
         self.show_pictures(&first);
+        // Songs of a CUE sheet: their tags are saved into the sheet (one
+        // inside a FLAC can't be), their artwork is the album file's.
+        let cue_songs: Vec<_> = paths.iter().filter_map(|path| engine::cue_track(path)).collect();
+        let tags_locked = cue_songs.iter().any(|(sheet, _)| !engine::is_cue_sheet(sheet));
+        self.window.set_tags_locked(if tags_locked { engine::CUE_TAGS_NOTE } else { "" }.into());
+        self.window.set_artwork_locked(if cue_songs.is_empty() { "" } else { engine::CUE_ARTWORK_NOTE }.into());
         let status = if per_file.len() < paths.len() {
             "Some files' tags couldn't be read.".to_string()
         } else if paths.len() > 1 {
@@ -437,18 +455,35 @@ impl PropertiesEditor {
         self.window.set_status(status.into());
         self.window.set_dirty(false);
         self.window.set_busy(false);
-        let _ = self.window.show();
+        crate::platform::show_in_front(self.window.window());
     }
 
     fn show_details(&self, path: &std::path::Path, count: usize) {
         let details = engine::read_details(path);
         let row = |label: &str, value: String| DetailRow { label: label.into(), value: value.into(), is_section: false };
         let section = |label: &str| DetailRow { label: label.into(), value: SharedString::new(), is_section: true };
+        // A CUE sheet's song: the audio file it's in, and the sheet.
+        let cue = engine::find_cue_track(path);
+        let file = cue.as_ref().map_or_else(|| path.to_path_buf(), |(_, track)| track.file.clone());
         let mut rows = vec![
             section(if count > 1 { "Location (first track)" } else { "Location" }),
-            row("File name", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-            row("Folder name", path.parent().map(|p| p.display().to_string()).unwrap_or_default()),
-            row("File path", path.display().to_string()),
+            row("File name", file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            row("Folder name", file.parent().map(|p| p.display().to_string()).unwrap_or_default()),
+            row("File path", file.display().to_string()),
+        ];
+        if let Some((sheet, track)) = &cue {
+            let sheet_file = engine::track_file(path);
+            let shown = if sheet_file == track.file { "Inside the audio file".to_string() } else { sheet_file.display().to_string() };
+            rows.push(row("CUE sheet", shown));
+            rows.push(row("Track", track.number.to_string()));
+            if !track.isrc.is_empty() {
+                rows.push(row("ISRC", track.isrc.clone()));
+            }
+            if !sheet.catalog.is_empty() {
+                rows.push(row("Catalog number", sheet.catalog.clone()));
+            }
+        }
+        rows.extend([
             row("File size", format_size(details.size)),
             row(
                 "Last modified",
@@ -466,7 +501,7 @@ impl PropertiesEditor {
                     None => format_precise(details.duration),
                 },
             ),
-        ];
+        ]);
         let optional = |value: Option<String>| value.unwrap_or_else(|| "\u{2014}".into());
         rows.push(row("Sample rate", optional(details.sample_rate.map(|r| format!("{r} Hz")))));
         rows.push(row("Channels", optional(details.channels.map(|c| c.to_string()))));
@@ -751,7 +786,13 @@ impl PropertiesEditor {
         else {
             return;
         };
-        let data = match std::fs::read(&file) {
+        self.add_picture_file(index, &file);
+    }
+
+    /// The picture at `file`, as the one of kind `index` (see `add_picture`).
+    pub(crate) fn add_picture_file(&self, index: i32, file: &std::path::Path) {
+        let Some(&kind) = usize::try_from(index).ok().and_then(|i| PictureKind::ALL.get(i)) else { return };
+        let data = match std::fs::read(file) {
             Ok(data) => data,
             Err(e) => {
                 self.window.set_status(format!("Couldn\u{2019}t read the picture: {e}").into());

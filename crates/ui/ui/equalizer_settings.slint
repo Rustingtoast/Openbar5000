@@ -121,7 +121,7 @@ export component EqualizerSettingsPage inherits VerticalLayout {
     in property <bool> vintage;
     /// Built-in presets; index 0 is "Custom" (no preset matches).
     in property <[string]> preset-names;
-    in property <int> preset-index;
+    in-out property <int> preset-index;
     in property <string> status;
     /// The display's band dots (see `VintageEqualizer`).
     in property <string> lit-dots;
@@ -172,7 +172,7 @@ export component EqualizerSettingsPage inherits VerticalLayout {
         ComboBox {
             width: 160px;
             model: root.preset-names;
-            current-index: root.preset-index;
+            current-index <=> root.preset-index;
             selected => { root.preset-chosen(self.current-index); }
         }
     }

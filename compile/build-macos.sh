@@ -54,15 +54,15 @@ export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
 if [ "$UNIVERSAL" = true ]; then
     echo "==> Building universal (x86_64 + arm64) release binary..."
     rustup target add x86_64-apple-darwin aarch64-apple-darwin >/dev/null
-    cargo build --release --locked -p app --target x86_64-apple-darwin
-    cargo build --release --locked -p app --target aarch64-apple-darwin
+    cargo build --release --locked -p app --bin openbar5000 --target x86_64-apple-darwin
+    cargo build --release --locked -p app --bin openbar5000 --target aarch64-apple-darwin
     lipo -create -output "$DIST_DIR/$APP_NAME" \
         "target/x86_64-apple-darwin/release/$APP_NAME" \
         "target/aarch64-apple-darwin/release/$APP_NAME"
     ARCH="universal"
 else
     echo "==> Building release binary for the host architecture..."
-    cargo build --release --locked -p app
+    cargo build --release --locked -p app --bin openbar5000
     cp "target/release/$APP_NAME" "$DIST_DIR/$APP_NAME"
     ARCH="$(uname -m)"
 fi

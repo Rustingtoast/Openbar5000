@@ -158,6 +158,18 @@ pub fn version_label(version: &str) -> String {
     .to_string()
 }
 
+/// The days the "Pretend it's" choice offers (the demo and debug builds,
+/// Preferences > Appearance > Logo), after "Today": each occasion, and an
+/// ordinary day. (Month, day.)
+pub const PRETEND_DAYS: [(&str, u32, u32); 6] = [
+    ("1 May: International Workers' Day", 5, 1),
+    ("June: Pride Month", 6, 15),
+    ("25 December: Christmas", 12, 25),
+    ("1 January: New Year", 1, 1),
+    ("1 February: Chinese New Year", 2, 1),
+    ("15 March: an ordinary day", 3, 15),
+];
+
 /// Today's local date, or `OPENBAR5000_DATE` (YYYY-MM-DD) to preview
 /// another day's logo.
 pub fn today() -> (u32, u32) {
@@ -174,6 +186,27 @@ pub fn today() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_pretend_day_is_what_it_says() {
+        let occasions: Vec<_> = PRETEND_DAYS.iter().map(|&(_, month, day)| Occasion::on(month, day)).collect();
+        assert_eq!(
+            occasions,
+            [
+                Some(Occasion::WorkersDay),
+                Some(Occasion::PrideMonth),
+                Some(Occasion::Christmas),
+                Some(Occasion::NewYear),
+                Some(Occasion::ChineseNewYear),
+                None
+            ]
+        );
+        for (label, month, day) in PRETEND_DAYS {
+            if let Some(occasion) = Occasion::on(month, day) {
+                assert!(label.ends_with(occasion.label()), "{label}");
+            }
+        }
+    }
 
     #[test]
     fn holidays_fall_on_the_issues_dates() {

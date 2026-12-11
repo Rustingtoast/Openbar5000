@@ -12,8 +12,8 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// MusicBrainz requires an identifying User-Agent and at most ~1 request per
-/// second: https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting
-const USER_AGENT: &str = concat!(
+/// second: <https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting>
+pub(crate) const USER_AGENT: &str = concat!(
     "Openbar5000/",
     env!("CARGO_PKG_VERSION"),
     " ( https://github.com/Rustingtoast/Openbar5000 )"
@@ -142,6 +142,33 @@ pub enum Outcome {
 /// apart. Blocking (several HTTP requests, ~1-4 s): call it off the UI
 /// thread.
 pub fn look_up(artist: &str, title: &str, options: &LookupOptions) -> Result<Outcome, String> {
+    look_up_from(&Web, artist, title, options)
+}
+
+/// Where lookups get their answers: the web ([`Web`]), or in tests,
+/// answers written down.
+trait Fetch {
+    /// The JSON at `url`.
+    fn json(&self, url: &str) -> Result<Value, String>;
+    /// The bytes at `url` (a photo).
+    fn bytes(&self, url: &str) -> Result<Vec<u8>, String>;
+}
+
+/// The web, through [`get_json`] and [`get_bytes`].
+struct Web;
+
+impl Fetch for Web {
+    fn json(&self, url: &str) -> Result<Value, String> {
+        get_json(url)
+    }
+
+    fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        get_bytes(url)
+    }
+}
+
+/// [`look_up`], asking `fetch`.
+fn look_up_from(fetch: &impl Fetch, artist: &str, title: &str, options: &LookupOptions) -> Result<Outcome, String> {
     let candidates = credit_candidates(artist);
     if candidates.is_empty() {
         return Ok(Outcome::NotFound);
@@ -157,8 +184,8 @@ pub fn look_up(artist: &str, title: &str, options: &LookupOptions) -> Result<Out
                 candidates[0].replace('"', "")
             ))
         );
-        if let Some(id) = artist_from_recordings(&get_json(&url)?, &candidates) {
-            return look_up_id(&id, options);
+        if let Some(id) = artist_from_recordings(&fetch.json(&url)?, &candidates) {
+            return look_up_id_from(fetch, &id, options);
         }
     }
 
@@ -168,10 +195,10 @@ pub fn look_up(artist: &str, title: &str, options: &LookupOptions) -> Result<Out
             "https://musicbrainz.org/ws/2/artist/?query={}&limit=10&fmt=json",
             urlencode(&format!("artist:\"{}\"", name.replace('"', "")))
         );
-        let mut matches = exact_matches(&get_json(&url)?, name);
+        let mut matches = exact_matches(&fetch.json(&url)?, name);
         match matches.len() {
             0 => continue,
-            1 => return look_up_id(&matches.remove(0).id, options),
+            1 => return look_up_id_from(fetch, &matches.remove(0).id, options),
             _ => return Ok(Outcome::Ambiguous(matches)),
         }
     }
@@ -181,18 +208,23 @@ pub fn look_up(artist: &str, title: &str, options: &LookupOptions) -> Result<Out
 /// Fetches the artist with MusicBrainz id `mbid` (and, if enabled, their
 /// Wikipedia biography). Blocking.
 pub fn look_up_id(mbid: &str, options: &LookupOptions) -> Result<Outcome, String> {
-    let artist_json = get_json(&format!(
+    look_up_id_from(&Web, mbid, options)
+}
+
+/// [`look_up_id`], asking `fetch`.
+fn look_up_id_from(fetch: &impl Fetch, mbid: &str, options: &LookupOptions) -> Result<Outcome, String> {
+    let artist_json = fetch.json(&format!(
         "https://musicbrainz.org/ws/2/artist/{mbid}?inc=url-rels+genres&fmt=json"
     ))?;
     let (mut info, wikidata) = parse_artist(&artist_json, mbid);
 
     let mut photo = None;
     if let (Some(language), Some(wikidata)) = (&options.wikipedia_language, wikidata) {
-        let entity = get_json(&format!(
+        let entity = fetch.json(&format!(
             "https://www.wikidata.org/wiki/Special:EntityData/{wikidata}.json"
         ))?;
         if let Some((lang, title)) = wikipedia_title(&entity, &wikidata, language) {
-            let summary = get_json(&format!(
+            let summary = fetch.json(&format!(
                 "https://{lang}.wikipedia.org/api/rest_v1/page/summary/{}",
                 urlencode(&title.replace(' ', "_"))
             ))?;
@@ -206,7 +238,7 @@ pub fn look_up_id(mbid: &str, options: &LookupOptions) -> Result<Outcome, String
             }
             if let Some(url) = page.thumbnail_url {
                 // A missing photo isn't worth failing the lookup over.
-                match get_bytes(&url) {
+                match fetch.bytes(&url) {
                     Ok(bytes) => photo = Some(bytes),
                     Err(e) => tracing::warn!("couldn't download the artist photo: {e}"),
                 }
@@ -658,6 +690,147 @@ mod tests {
         // Three turns: the 2nd and 3rd each wait ~1.1 s for the one before.
         assert!(start.elapsed() >= MUSICBRAINZ_DELAY * 2, "{:?}", start.elapsed());
         assert_eq!(service_name("https://upload.wikimedia.org/x.jpg"), "Wikipedia");
+    }
+
+    /// Answers written down, by what the URL holds; what it doesn't know
+    /// fails as a dead link would. Keeps the URLs asked for.
+    struct Recorded {
+        answers: Vec<(&'static str, Result<Value, String>)>,
+        photo: Result<Vec<u8>, String>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Recorded {
+        fn new(answers: Vec<(&'static str, Result<Value, String>)>) -> Self {
+            Self { answers, photo: Ok(b"jpeg".to_vec()), asked: Default::default() }
+        }
+    }
+
+    impl Fetch for Recorded {
+        fn json(&self, url: &str) -> Result<Value, String> {
+            self.asked.borrow_mut().push(url.to_string());
+            self.answers
+                .iter()
+                .find(|(part, _)| url.contains(part))
+                .map(|(_, answer)| answer.clone())
+                .unwrap_or_else(|| Err(format!("nothing at {url}")))
+        }
+
+        fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+            self.asked.borrow_mut().push(url.to_string());
+            self.photo.clone()
+        }
+    }
+
+    fn armin() -> Value {
+        json!({ "name": "Armin van Buuren", "type": "Person", "country": "NL",
+                "relations": [{ "type": "wikidata", "url": { "resource": "https://www.wikidata.org/wiki/Q190419" } }] })
+    }
+
+    fn english() -> LookupOptions {
+        LookupOptions { wikipedia_language: Some("en".into()) }
+    }
+
+    #[test]
+    fn a_lookup_goes_from_the_song_to_the_artist_their_biography_and_photo() {
+        let fetch = Recorded::new(vec![
+            ("/recording/", Ok(json!({ "recordings": [{ "score": 100, "artist-credit": [
+                { "name": "Armin van Buuren", "artist": { "id": "armin", "name": "Armin van Buuren" } }] }] }))),
+            ("/artist/armin", Ok(armin())),
+            ("Q190419.json", Ok(json!({ "entities": { "Q190419": { "sitelinks": { "enwiki": { "title": "Armin van Buuren" } } } } }))),
+            ("/page/summary/", Ok(json!({ "type": "standard", "extract": "A Dutch DJ.",
+                "thumbnail": { "source": "https://upload.wikimedia.org/a.jpg" },
+                "content_urls": { "desktop": { "page": "https://en.wikipedia.org/wiki/Armin_van_Buuren" } } }))),
+        ]);
+        let Outcome::Found(info, photo) = look_up_from(&fetch, "Armin van Buuren", "Blah Blah Blah", &english()).unwrap() else {
+            panic!("not found");
+        };
+        assert_eq!(info.summary, "A Dutch DJ.");
+        assert!(info.from_wikipedia);
+        assert_eq!(info.link, "https://en.wikipedia.org/wiki/Armin_van_Buuren");
+        assert_eq!(photo.as_deref(), Some(&b"jpeg"[..]));
+        // Spaces in the title as underscores, and the photo asked for last.
+        let asked = fetch.asked.borrow();
+        assert!(asked[3].ends_with("/page/summary/Armin_van_Buuren"), "{asked:?}");
+        assert_eq!(asked.last().map(String::as_str), Some("https://upload.wikimedia.org/a.jpg"));
+    }
+
+    #[test]
+    fn without_wikipedia_or_a_photo_the_artist_is_still_found() {
+        // Wikipedia off: MusicBrainz alone.
+        let fetch = Recorded::new(vec![("/artist/armin", Ok(armin()))]);
+        let off = LookupOptions { wikipedia_language: None };
+        let Outcome::Found(info, photo) = look_up_id_from(&fetch, "armin", &off).unwrap() else { panic!() };
+        assert!(!info.from_wikipedia && photo.is_none());
+        assert_eq!(fetch.asked.borrow().len(), 1);
+        // A photo that won't download: found anyway, without it.
+        let mut fetch = Recorded::new(vec![
+            ("/artist/armin", Ok(armin())),
+            ("Q190419.json", Ok(json!({ "entities": { "Q190419": { "sitelinks": { "enwiki": { "title": "A" } } } } }))),
+            ("/page/summary/", Ok(json!({ "type": "standard", "extract": "",
+                "thumbnail": { "source": "https://upload.wikimedia.org/a.jpg" } }))),
+        ]);
+        fetch.photo = Err("couldn't reach Wikipedia".into());
+        let Outcome::Found(info, photo) = look_up_id_from(&fetch, "armin", &english()).unwrap() else { panic!() };
+        assert!(photo.is_none());
+        assert!(!info.from_wikipedia, "an empty extract isn't a biography");
+        // No page in any language: MusicBrainz's link stays.
+        let fetch = Recorded::new(vec![
+            ("/artist/armin", Ok(armin())),
+            ("Q190419.json", Ok(json!({ "entities": {} }))),
+        ]);
+        let Outcome::Found(info, _) = look_up_id_from(&fetch, "armin", &english()).unwrap() else { panic!() };
+        assert_eq!(info.link, "https://musicbrainz.org/artist/armin");
+    }
+
+    #[test]
+    fn by_name_one_match_is_found_several_are_asked_about_none_isnt() {
+        let one = Recorded::new(vec![
+            ("/recording/", Ok(json!({ "recordings": [] }))),
+            ("/artist/?query=", Ok(json!({ "artists": [{ "id": "armin", "name": "Armin van Buuren", "score": 100 }] }))),
+            ("/artist/armin", Ok(armin())),
+        ]);
+        let off = LookupOptions { wikipedia_language: None };
+        assert!(matches!(look_up_from(&one, "Armin van Buuren", "x", &off).unwrap(), Outcome::Found(..)));
+        let several = Recorded::new(vec![(
+            "/artist/?query=",
+            Ok(json!({ "artists": [{ "id": "a", "name": "Arora", "score": 100 }, { "id": "b", "name": "Arora", "score": 99 }] })),
+        )]);
+        // No title: straight to the name.
+        let Outcome::Ambiguous(candidates) = look_up_from(&several, "Arora", " ", &off).unwrap() else { panic!() };
+        assert_eq!(candidates.len(), 2);
+        assert!(several.asked.borrow().iter().all(|url| !url.contains("/recording/")));
+        let none = Recorded::new(vec![("/artist/?query=", Ok(json!({ "artists": [] })))]);
+        assert_eq!(look_up_from(&none, "Nobody & Someone", "", &off).unwrap(), Outcome::NotFound);
+        // Every name of a joint credit tried, in turn.
+        assert_eq!(none.asked.borrow().len(), 2);
+        assert_eq!(look_up_from(&none, "", "", &off).unwrap(), Outcome::NotFound);
+    }
+
+    #[test]
+    fn a_service_failing_midway_is_said_so() {
+        let fetch = Recorded::new(vec![("/recording/", Err("couldn't reach MusicBrainz: offline".into()))]);
+        let off = LookupOptions { wikipedia_language: None };
+        assert_eq!(look_up_from(&fetch, "Armin", "Song", &off).unwrap_err(), "couldn't reach MusicBrainz: offline");
+        // Wikidata gone, once the artist is known: the error, not half an answer.
+        let fetch = Recorded::new(vec![("/artist/armin", Ok(armin()))]);
+        assert!(look_up_id_from(&fetch, "armin", &english()).unwrap_err().contains("Q190419"));
+    }
+
+    #[test]
+    fn the_meta_line_says_what_it_knows() {
+        let info = |kind: &str, begin: &str, ended: bool, disambiguation: &str| ArtistInfo {
+            kind: kind.into(),
+            begin: begin.into(),
+            ended,
+            disambiguation: disambiguation.into(),
+            // Everything else as for an artist MusicBrainz knows nothing of.
+            ..parse_artist(&json!({}), "x").0
+        };
+        assert_eq!(info("Group", "1999-01", true, "").meta_line(), "Group · 1999–?");
+        assert_eq!(info("", "", false, "Canadian artist").meta_line(), "Canadian artist");
+        assert_eq!(info("Person", "", false, "DJ").meta_line(), "Person \u{2014} DJ");
+        assert_eq!(info("", "", false, "").meta_line(), "");
     }
 
     #[test]

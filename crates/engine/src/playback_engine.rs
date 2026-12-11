@@ -1,5 +1,8 @@
+//! The engine's thread: it takes the app's commands, keeps the playlist,
+//! queue and playback mode, and keeps the output fed while playing.
+
 use crate::clock::PlaybackClock;
-use crate::decoders::SymphoniaDecoder;
+use crate::cue::TrackDecoder;
 use crate::events::PlaybackState;
 use crate::library::scan_audio_files;
 use crate::metadata::load_metadata_parallel;
@@ -10,7 +13,7 @@ use crate::shuffle::{random_track, ShuffleOrder};
 use crate::{EngineCommand, EngineEvent, PlaybackMode};
 use crossbeam_channel::{Receiver, Sender};
 use plugin_api::{DecodeError, OutputError, OutputSink};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +25,15 @@ const MAX_CHUNKS_PER_REFILL: usize = 32;
 const LOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// The longest the playback thread sleeps while playing.
 const PLAYING_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The most samples `samples_played` counts: what [`publish_clock`] still
+/// reads as an `i64`. Only a seek to a time no song lasts gets near it.
+const MAX_SAMPLES_PLAYED: u64 = i64::MAX as u64;
+/// Playing out the end: the shortest wait between looks at whether the
+/// output is empty yet.
+const DRAIN_POLL_MIN: Duration = Duration::from_millis(5);
+/// Playing out the end: how much longer than it should take to wait for
+/// the output to empty before stopping anyway.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
 /// How often to check whether the output should move to another device
 /// (the system default changed, or a chosen device came back) where the
 /// system doesn't say (see `output_checks`).
@@ -45,14 +57,27 @@ pub struct PlaybackEngine {
 }
 
 impl PlaybackEngine {
+    /// Starts the engine's thread, with an empty playlist, stopped.
     pub fn spawn() -> Self {
+        Self::spawn_with(CpalSink::default_device)
+    }
+
+    /// Starts the engine as if no sound output could be opened (none
+    /// connected, or the sound system not running): for testing that it
+    /// works without one.
+    #[doc(hidden)]
+    pub fn spawn_without_output() -> Self {
+        Self::spawn_with(|| Err(OutputError::DeviceUnavailable("no default output device".into())))
+    }
+
+    fn spawn_with(open_output: fn() -> Result<CpalSink, OutputError>) -> Self {
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
         let clock = PlaybackClock::default();
         let engine_clock = clock.clone();
         let thread = std::thread::Builder::new()
             .name("openbar5000-playback".into())
-            .spawn(move || run(command_rx, event_tx, engine_clock))
+            .spawn(move || run(command_rx, event_tx, engine_clock, open_output))
             .expect("failed to spawn playback thread");
         Self {
             command_tx,
@@ -62,6 +87,8 @@ impl PlaybackEngine {
         }
     }
 
+    /// Tells the engine to do `command`; it's done on its thread, in the
+    /// order sent.
     pub fn send(&self, command: EngineCommand) {
         let _ = self.command_tx.send(command);
     }
@@ -97,10 +124,26 @@ struct EngineState {
     /// `Some` only while `playback_mode == Shuffle`; rebuilt whenever the
     /// playlist's contents or length change so its indices never go stale.
     shuffle: Option<ShuffleOrder>,
+    /// Shuffle draws whole albums (see [`ShuffleOrder::by_album`]).
+    shuffle_albums: bool,
+    /// Playback stops when the song playing ends (then this turns off).
+    stop_after_current: bool,
     /// Playlist indices queued via `EnqueueIndex`, consumed front-first by
     /// the next advance; kept pointing at the same tracks across
     /// removals/reorders.
     queue: VecDeque<usize>,
+    /// The playlist track the playlist's own order goes on from: the last
+    /// one played from the playlist rather than the queue. While queued
+    /// tracks play it stays put, so once they're done the playlist carries
+    /// on where it was, as in other players' "Up next". Kept pointing at
+    /// the same track across removals/reorders, like `queue`. `None`: the
+    /// playlist goes on from its start -- nothing has played yet, or the
+    /// track it went on from was the first and has been removed. (Every
+    /// track loaded sets it, so it's never stale while a playlist track
+    /// plays.)
+    context: Option<usize>,
+    /// The `QueueUpdated` last sent, so it's only sent again on a change.
+    queue_sent: Option<(Vec<usize>, Vec<usize>)>,
     /// Set to cancel the waveform being computed for the current track.
     waveform_cancel: Option<Arc<AtomicBool>>,
     /// The output device asked for (`None`: the system default).
@@ -109,6 +152,8 @@ struct EngineState {
     playlist_id: i64,
     /// The device actually playing.
     output_device: Option<String>,
+    /// No sound output could be opened: playing waits for one to appear.
+    without_output: bool,
     /// The chosen device, when it's connected but wouldn't play -- macOS
     /// lists a monitor's speakers while the monitor is asleep or switched
     /// off, but they don't start -- and the devices connected then. Passed
@@ -119,6 +164,37 @@ struct EngineState {
     /// The output's underrun count last reported (or passed over, while
     /// not playing: the end of a playlist playing out isn't one).
     underruns_seen: u64,
+    /// Nothing more to play, but the output still holds the end of the
+    /// last track: playback is still Playing until it has been heard (or
+    /// this deadline passes, should a device stop taking audio), and only
+    /// then Stopped -- so the end isn't cut short in the UI, nor the clock
+    /// stopped before the music is.
+    draining: Option<Instant>,
+    /// How songs are evened out in loudness.
+    loudness_mode: crate::LoudnessMode,
+    /// Songs' measured loudness, by file (see `KnownLoudness`).
+    loudness_known: HashMap<std::path::PathBuf, crate::KnownLoudness>,
+    /// The song being measured (one at a time, see `measure_ahead`).
+    loudness_measuring: Option<std::path::PathBuf>,
+    /// Songs that couldn't be measured (they don't decode), not tried
+    /// again.
+    loudness_unmeasurable: HashSet<std::path::PathBuf>,
+    /// Where the measuring thread sends what it measured.
+    measured_tx: Sender<Measured>,
+    /// How songs crossfade.
+    crossfade: crate::CrossfadeSettings,
+    /// The song playing's length in frames, if its file says.
+    track_frames: Option<u64>,
+    /// The song playing has reached the point a crossfade would start
+    /// from, and it was started or passed over: not looked at again until
+    /// another song (or a seek).
+    crossfade_decided: bool,
+}
+
+/// A song measured on the measuring thread: what it measured, if it could.
+struct Measured {
+    path: std::path::PathBuf,
+    known: Option<crate::KnownLoudness>,
 }
 
 struct Unstartable {
@@ -133,19 +209,29 @@ fn connected_ids(devices: &[crate::output::OutputDeviceInfo]) -> Vec<String> {
     ids
 }
 
-fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock: PlaybackClock) {
+fn run(
+    command_rx: Receiver<EngineCommand>,
+    event_tx: Sender<EngineEvent>,
+    clock: PlaybackClock,
+    open_output: fn() -> Result<CpalSink, OutputError>,
+) {
     crate::background::keep_feeding_on_time();
-    let (sink, output_device) = match CpalSink::default_device() {
+    // No sound output (none connected, the sound system not running): the
+    // engine runs on all the same -- the playlist, the queue, the tags --
+    // and takes one up when it appears (see `Wake::OutputCheck`).
+    let (sink, output_device, without_output) = match open_output() {
         Ok(sink) => {
             let id = sink.device_id().map(str::to_string);
-            (Box::new(sink) as Box<dyn OutputSink>, id)
+            (Box::new(sink) as Box<dyn OutputSink>, id, false)
         }
         Err(e) => {
+            tracing::warn!("no sound output: {e}");
             let _ = event_tx.send(EngineEvent::Error(e.to_string()));
-            return;
+            (Box::new(crate::output::NoOutput) as Box<dyn OutputSink>, None, true)
         }
     };
 
+    let (measured_tx, measured_rx) = crossbeam_channel::unbounded();
     let mut state = EngineState {
         playlist: Playlist::new(),
         pipeline: Pipeline::new(sink),
@@ -157,13 +243,27 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
         waveform_enabled: false,
         playback_mode: PlaybackMode::Normal,
         shuffle: None,
+        shuffle_albums: false,
+        stop_after_current: false,
         queue: VecDeque::new(),
+        context: None,
+        queue_sent: None,
         waveform_cancel: None,
         output_request: None,
         playlist_id: 1,
         output_device,
+        without_output,
         unstartable: None,
         underruns_seen: 0,
+        draining: None,
+        loudness_mode: crate::LoudnessMode::default(),
+        loudness_known: HashMap::new(),
+        loudness_measuring: None,
+        loudness_unmeasurable: HashSet::new(),
+        measured_tx,
+        crossfade: crate::CrossfadeSettings::default(),
+        track_frames: None,
+        crossfade_decided: false,
     };
     let output_checks = OutputChecks::new();
 
@@ -174,6 +274,10 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
         // per chunk. Otherwise there's nothing to do until a command comes
         // or the output devices are to be checked.
         let timeout = match state.playback_state {
+            // Playing out the end: until the output should be empty.
+            PlaybackState::Playing if state.draining.is_some() => {
+                Some(state.pipeline.time_until_empty().clamp(DRAIN_POLL_MIN, PLAYING_POLL_INTERVAL))
+            }
             PlaybackState::Playing => {
                 let mut next = state.pipeline.time_until_refill();
                 if let Some(spectrum_due) = state.pipeline.time_until_spectrum() {
@@ -184,7 +288,7 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
             PlaybackState::Paused | PlaybackState::Stopped => None,
         };
 
-        let wake = wait(&command_rx, output_checks.due(), timeout);
+        let wake = wait(&command_rx, &measured_rx, output_checks.due(), timeout);
         if matches!(wake, Wake::Closed) {
             break;
         }
@@ -199,6 +303,13 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                         return false;
                     }
                 }
+                Wake::OutputCheck if state.without_output => {
+                    // One may have appeared: tried quietly, as it was said
+                    // once already that there's none.
+                    if crate::output::default_output_device().is_some() {
+                        switch_output(&mut state, &event_tx, Failure::Quiet);
+                    }
+                }
                 Wake::OutputCheck => {
                     let devices = crate::output::output_devices();
                     // Devices came or went (the monitor back, say): the one
@@ -208,10 +319,11 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                     }
                     if let Some(target) = output_target(&state, &devices) {
                         if target != state.output_device {
-                            switch_output(&mut state, &event_tx);
+                            switch_output(&mut state, &event_tx, Failure::Said);
                         }
                     }
                 }
+                Wake::Measured(measured) => took_measurement(&mut state, measured, &event_tx),
                 Wake::Timeout | Wake::Closed => {}
             }
 
@@ -221,8 +333,12 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
                 if let Some((bars, peaks)) = state.pipeline.audible_spectrum() {
                     let _ = event_tx.send(EngineEvent::SpectrumUpdate { bars, peaks });
                 }
-                refill_output(&mut state, &command_rx, &event_tx);
-                report_underruns(&mut state, &event_tx);
+                if state.draining.is_some() {
+                    finish_draining(&mut state, &event_tx);
+                } else {
+                    refill_output(&mut state, &command_rx, &event_tx);
+                    report_underruns(&mut state, &event_tx);
+                }
             }
             true
         }));
@@ -232,6 +348,7 @@ fn run(command_rx: Receiver<EngineCommand>, event_tx: Sender<EngineEvent>, clock
             Err(_) => recover_from_panic(&mut state, &event_tx),
         }
         publish_clock(&state, &clock);
+        send_queue_update(&mut state, &event_tx);
     }
 }
 
@@ -256,6 +373,8 @@ fn recover_from_panic(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// What woke the playback thread.
 enum Wake {
     Command(EngineCommand),
+    /// A song measured for evening out loudness.
+    Measured(Measured),
     /// Time to check which output device to play on.
     OutputCheck,
     /// Only time passing: the output to top up, or a spectrum frame due.
@@ -264,18 +383,26 @@ enum Wake {
     Closed,
 }
 
-/// Sleeps until a command comes, an output check is due, or `timeout`
-/// (if any) has passed.
-fn wait(command_rx: &Receiver<EngineCommand>, output_checks: &Receiver<Instant>, timeout: Option<Duration>) -> Wake {
+/// Sleeps until a command comes, a song has been measured, an output check
+/// is due, or `timeout` (if any) has passed.
+fn wait(
+    command_rx: &Receiver<EngineCommand>,
+    measured_rx: &Receiver<Measured>,
+    output_checks: &Receiver<Instant>,
+    timeout: Option<Duration>,
+) -> Wake {
     use crossbeam_channel::select;
+    // (`measured_rx` never closes: the state holds its sender.)
     match timeout {
         Some(timeout) => select! {
             recv(command_rx) -> command => command.map_or(Wake::Closed, Wake::Command),
+            recv(measured_rx) -> measured => measured.map_or(Wake::Timeout, Wake::Measured),
             recv(output_checks) -> _ => Wake::OutputCheck,
             default(timeout) => Wake::Timeout,
         },
         None => select! {
             recv(command_rx) -> command => command.map_or(Wake::Closed, Wake::Command),
+            recv(measured_rx) -> measured => measured.map_or(Wake::Timeout, Wake::Measured),
             recv(output_checks) -> _ => Wake::OutputCheck,
         },
     }
@@ -320,15 +447,22 @@ impl OutputChecks {
 /// to the next track when one ends.
 fn refill_output(state: &mut EngineState, command_rx: &Receiver<EngineCommand>, event_tx: &Sender<EngineEvent>) {
     for _ in 0..MAX_CHUNKS_PER_REFILL {
+        // Playing out the end (nothing followed the track that just
+        // finished): nothing more to decode -- going on would find the
+        // finished track again, and try what follows it once per chunk.
         if state.playback_state != PlaybackState::Playing
+            || state.draining.is_some()
             || !state.pipeline.has_room_for_chunk()
             || !command_rx.is_empty()
         {
             return;
         }
+        maybe_start_crossfade(state, event_tx);
         match state.pipeline.process_chunk() {
             Ok(0) => on_track_finished(state, event_tx),
-            Ok(written) => state.samples_played += written as u64,
+            Ok(written) => {
+                state.samples_played = state.samples_played.saturating_add(written as u64).min(MAX_SAMPLES_PLAYED)
+            }
             Err(e) => {
                 let _ = event_tx.send(EngineEvent::Error(e.to_string()));
                 set_playback_state(state, PlaybackState::Stopped, event_tx);
@@ -367,6 +501,14 @@ fn handle_command(
     event_tx: &Sender<EngineEvent>,
 ) -> bool {
     match command {
+        EngineCommand::TogglePlayPause => {
+            let command = if state.playback_state == PlaybackState::Playing {
+                EngineCommand::Pause
+            } else {
+                EngineCommand::Play
+            };
+            return handle_command(state, command, event_tx);
+        }
         EngineCommand::Play => {
             if state.playlist.current().is_none() && !state.playlist.is_empty() {
                 // Respect shuffle's own (already-randomized) starting pick
@@ -405,8 +547,13 @@ fn handle_command(
             drop_queued_audio(state, false);
             match state.pipeline.seek(pos) {
                 Ok(()) => {
-                    state.samples_played =
-                        (pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64) as u64;
+                    // Back before its point (or past it), a crossfade is
+                    // looked at afresh.
+                    state.crossfade_decided = false;
+                    // (A float past u64's range becomes u64::MAX.)
+                    state.samples_played = ((pos.as_secs_f64() * state.sample_rate as f64 * state.channels as f64)
+                        as u64)
+                        .min(MAX_SAMPLES_PLAYED);
                 }
                 // Past the end of the stream -- its length was only
                 // estimated (from an MP3's bitrate, say), or a remote control
@@ -428,7 +575,14 @@ fn handle_command(
             // Normal/RepeatOne just step the index down and stop at 0.
             // Either way, an explicit Previous always navigates for real --
             // unlike a track ending naturally, RepeatOne doesn't apply here.
+            //
+            // A queued track playing: back to the playlist track it was
+            // played after, as the queue was a detour from there.
+            // (The track it left from gone, and it was the first: the
+            // first, as the playlist goes on from its start.)
+            let from_queue = state.context != state.playlist.current_index();
             let index = match state.playback_mode {
+                _ if from_queue => Some(state.context.unwrap_or(0)),
                 PlaybackMode::Shuffle => state.shuffle.as_mut().and_then(ShuffleOrder::retreat),
                 PlaybackMode::RepeatAll => {
                     let len = state.playlist.len();
@@ -449,6 +603,9 @@ fn handle_command(
                 report(event_tx, e);
             }
         }
+        // Not a number: no volume at all, so it stays as it was (`clamp`
+        // keeps a NaN, which would make every sample one).
+        EngineCommand::SetVolume(volume) if volume.is_nan() => {}
         EngineCommand::SetVolume(volume) => {
             state.volume = volume.clamp(0.0, 1.0);
             state.pipeline.set_volume(state.volume);
@@ -466,6 +623,12 @@ fn handle_command(
             } else {
                 load_playlist(state, paths, event_tx);
             }
+        }
+        EngineCommand::AppendFolder(dir) => {
+            let known: std::collections::HashSet<&std::path::Path> =
+                state.playlist.tracks().iter().map(|t| t.path.as_path()).collect();
+            let new: Vec<_> = scan_audio_files(&dir).into_iter().filter(|p| !known.contains(p.as_path())).collect();
+            append_to_playlist(state, new, event_tx);
         }
         EngineCommand::PlayIndex(index) => play_index(state, index, event_tx),
         EngineCommand::PlayRandom { among } => play_random(state, among, event_tx),
@@ -499,16 +662,21 @@ fn handle_command(
             state.samples_played = 0;
             state.shuffle = None;
             state.queue.clear();
+            state.context = None;
             send_playlist_update(state, event_tx);
         }
         EngineCommand::ReorderPlaylist(order) => {
             if state.playlist.reorder(&order) {
-                for queued in state.queue.iter_mut() {
-                    *queued = order
+                let moved = |old: usize| {
+                    order
                         .iter()
-                        .position(|&old| old == *queued)
-                        .expect("reorder already validated the permutation");
+                        .position(|&from| from == old)
+                        .expect("reorder already validated the permutation")
+                };
+                for queued in state.queue.iter_mut() {
+                    *queued = moved(*queued);
                 }
+                state.context = state.context.map(moved);
                 rebuild_shuffle_order(state, state.playlist.current_index());
                 send_playlist_update(state, event_tx);
             }
@@ -523,17 +691,73 @@ fn handle_command(
             let metadata = load_metadata_with_progress(&paths, event_tx);
             state.playlist.replace_metadata(metadata);
             send_playlist_update(state, event_tx);
+            // Its ReplayGain tags may have changed.
+            update_loudness(state);
+        }
+        EngineCommand::RenameFiles(moves) => {
+            let moves: HashMap<_, _> = moves.into_iter().collect();
+            if state.playlist.rename_files(&moves) {
+                send_playlist_update(state, event_tx);
+            }
+            // A rename keeps a file's size and change time: what it
+            // measured still holds.
+            for (old, new) in moves {
+                if let Some(mut known) = state.loudness_known.remove(&old) {
+                    known.path = new.clone();
+                    state.loudness_known.insert(new, known);
+                }
+            }
         }
         EngineCommand::EnqueueIndex(index) => {
             if index < state.playlist.len() {
                 state.queue.push_back(index);
             }
         }
+        EngineCommand::EnqueueNext(index) => {
+            if index < state.playlist.len() {
+                state.queue.push_front(index);
+            }
+        }
+        EngineCommand::MoveQueued { from, to } => {
+            if from < state.queue.len() && to < state.queue.len() {
+                if let Some(index) = state.queue.remove(from) {
+                    state.queue.insert(to, index);
+                }
+            }
+        }
+        EngineCommand::RemoveQueued(position) => {
+            state.queue.remove(position);
+        }
+        EngineCommand::ClearQueue => state.queue.clear(),
+        EngineCommand::PlayQueued(position) => {
+            if let Some(index) = state.queue.remove(position) {
+                play_from_queue(state, index, event_tx);
+            }
+        }
+        EngineCommand::PlayUpcoming(n) => play_upcoming(state, n, event_tx),
         EngineCommand::SetSpectrumEnabled(enabled) => {
             state.pipeline.set_spectrum_enabled(enabled);
         }
+        EngineCommand::SetPluginEffects(effects) => {
+            state.pipeline.set_plugin_effects(effects.take());
+        }
         EngineCommand::SetWaveformEnabled(enabled) => {
+            let turned_on = enabled && !state.waveform_enabled;
             state.waveform_enabled = enabled;
+            // Shown again mid-song: the song playing gets its waveform now,
+            // not only the next one.
+            // Hidden: a computation under way is stopped, freeing the CPU
+            // it was taking.
+            if !enabled {
+                if let Some(cancel) = state.waveform_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            if turned_on {
+                if let (Some(index), Some(path)) = (state.playlist.current_index(), state.playlist.current().map(|t| t.path.clone())) {
+                    spawn_waveform_computation(state, path, index, event_tx.clone());
+                }
+            }
         }
         EngineCommand::SetSpectrumConfig(config) => {
             state.pipeline.set_spectrum_config(config);
@@ -542,10 +766,25 @@ fn handle_command(
             state.output_request = id;
             // Chosen (again): tried at once.
             state.unstartable = None;
-            switch_output(state, event_tx);
+            switch_output(state, event_tx, Failure::Said);
         }
         EngineCommand::SetEqualizer(settings) => {
             state.pipeline.set_equalizer(settings);
+        }
+        EngineCommand::SetLoudnessMode(mode) => {
+            state.loudness_mode = mode;
+            update_loudness(state);
+            measure_ahead(state);
+        }
+        EngineCommand::SetCrossfade(settings) => {
+            state.crossfade = settings;
+            // Longer now, its point may be still to come.
+            state.crossfade_decided = state.pipeline.crossfading();
+        }
+        EngineCommand::KnownLoudness(known) => {
+            state.loudness_known.extend(known.into_iter().map(|known| (known.path.clone(), known)));
+            update_loudness(state);
+            measure_ahead(state);
         }
         EngineCommand::SetPlaybackMode(mode) => {
             state.playback_mode = mode;
@@ -555,6 +794,14 @@ fn handle_command(
                 state.shuffle = None;
             }
         }
+        EngineCommand::SetShuffleAlbums(albums) => {
+            if state.shuffle_albums != albums {
+                state.shuffle_albums = albums;
+                rebuild_shuffle_order(state, state.playlist.current_index());
+                send_queue_update(state, event_tx);
+            }
+        }
+        EngineCommand::SetStopAfterCurrent(stop) => set_stop_after_current(state, stop, event_tx),
     }
     true
 }
@@ -585,6 +832,8 @@ fn play_library(
 
 /// The playlist becomes `paths` (their tags read), with nothing queued.
 fn replace_tracks(state: &mut EngineState, paths: Vec<std::path::PathBuf>, event_tx: &Sender<EngineEvent>) {
+    // A CUE sheet opened: its songs.
+    let paths = crate::cue::expand_cue_sheets(paths);
     let metadata = load_metadata_with_progress(&paths, event_tx);
     let tracks: Vec<Track> = paths
         .into_iter()
@@ -594,6 +843,7 @@ fn replace_tracks(state: &mut EngineState, paths: Vec<std::path::PathBuf>, event
     state.playlist = Playlist::from_tracks(tracks);
     state.samples_played = 0;
     state.queue.clear();
+    state.context = None;
     rebuild_shuffle_order(state, None);
 }
 
@@ -664,6 +914,13 @@ fn remove_index(state: &mut EngineState, index: usize) -> bool {
             *queued -= 1;
         }
     }
+    // The playlist goes on from the track before the one taken out, so
+    // what followed it still comes next.
+    state.context = match state.context {
+        Some(context) if context == index => index.checked_sub(1),
+        Some(context) if context > index => Some(context - 1),
+        context => context,
+    };
     removed_current
 }
 
@@ -673,6 +930,7 @@ fn switch_playlist(
     paths: Vec<std::path::PathBuf>,
     event_tx: &Sender<EngineEvent>,
 ) {
+    let paths = crate::cue::expand_cue_sheets(paths);
     let playing = state
         .playlist
         .current()
@@ -693,6 +951,7 @@ fn switch_playlist(
     }
     state.playlist_id = id;
     state.queue.clear();
+    state.context = current;
     rebuild_shuffle_order(state, current);
     send_playlist_update(state, event_tx);
 }
@@ -702,6 +961,7 @@ fn append_to_playlist(
     paths: Vec<std::path::PathBuf>,
     event_tx: &Sender<EngineEvent>,
 ) {
+    let paths = crate::cue::expand_cue_sheets(paths);
     if paths.is_empty() {
         return;
     }
@@ -742,7 +1002,9 @@ fn load_metadata_with_progress(
 /// unless shuffle is the active mode. `anchor`, if given, is kept as the
 /// cycle's first entry so rebuilding doesn't interrupt what's playing.
 fn rebuild_shuffle_order(state: &mut EngineState, anchor: Option<usize>) {
-    if state.playback_mode == PlaybackMode::Shuffle {
+    if state.playback_mode == PlaybackMode::Shuffle && state.shuffle_albums {
+        state.shuffle = Some(ShuffleOrder::by_album(albums_of(state.playlist.tracks()), anchor));
+    } else if state.playback_mode == PlaybackMode::Shuffle {
         state.shuffle = Some(ShuffleOrder::new(state.playlist.len(), anchor));
     }
 }
@@ -760,18 +1022,35 @@ fn send_playlist_update(state: &EngineState, event_tx: &Sender<EngineEvent>) {
 /// playing or not -- and what went wrong comes back, for the caller to
 /// [`report`].
 fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) -> Result<(), String> {
+    load_track_crossfading(state, index, event_tx, None)
+}
+
+/// Loads the track at `index` as [`load_track`] does -- with `fade`, the
+/// song playing fading out under it over that long.
+fn load_track_crossfading(
+    state: &mut EngineState,
+    index: usize,
+    event_tx: &Sender<EngineEvent>,
+    fade: Option<Duration>,
+) -> Result<(), String> {
     let Some(track) = state.playlist.tracks().get(index).cloned() else {
-        return Err(format!("There's no track {} in the playlist", index + 1));
+        // (Counted from 1, in a type usize::MAX + 1 fits.)
+        return Err(format!("There's no track {} in the playlist", index as u128 + 1));
     };
 
-    let mut opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
+    // No sound output so far: one plugged in since is taken up now, not
+    // at the next check.
+    if state.without_output {
+        switch_output(state, event_tx, Failure::Quiet);
+    }
+    let mut opened = state.pipeline.open_track_crossfading(Box::new(TrackDecoder::new()), &track.path, fade);
     if let Err(PipelineError::Output(e @ (OutputError::StreamError(_) | OutputError::DeviceUnavailable(_)))) = &opened {
         // The chosen device wouldn't play: on the system default instead,
         // and the track tried again there. (Not for a format it won't
         // take: that's this track's, and the device plays others.)
         if pass_over_chosen_output(state, state.output_device.clone().as_deref(), e) {
-            switch_output(state, event_tx);
-            opened = state.pipeline.open_track(Box::new(SymphoniaDecoder::new()), &track.path);
+            switch_output(state, event_tx, Failure::Said);
+            opened = state.pipeline.open_track(Box::new(TrackDecoder::new()), &track.path);
         }
     }
     let info = opened.map_err(|e| {
@@ -779,9 +1058,17 @@ fn load_track(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEve
         format!("Can't play {}: {e}", name.to_string_lossy())
     })?;
     state.playlist.set_current_index(index);
+    state.context = Some(index);
+    state.draining = None;
     state.sample_rate = info.sample_rate;
     state.channels = info.channels;
     state.samples_played = 0;
+    state.track_frames = (info.duration_ms != u64::MAX && info.duration_ms > 0)
+        .then(|| info.duration_ms.saturating_mul(u64::from(info.sample_rate)) / 1000);
+    state.crossfade_decided = false;
+    // Its level set before any of it is heard.
+    state.pipeline.set_loudness(loudness_factor(state, index), false);
+    measure_ahead(state);
     if state.waveform_enabled {
         spawn_waveform_computation(state, track.path.clone(), index, event_tx.clone());
     }
@@ -837,16 +1124,135 @@ fn spawn_waveform_computation(
     }
 }
 
+/// What the song at `index` is multiplied by to even out its loudness:
+/// from its ReplayGain tags, else its measurement (if its file hasn't
+/// changed since), else nothing.
+fn loudness_factor(state: &EngineState, index: usize) -> f32 {
+    let Some(track) = state.playlist.tracks().get(index) else {
+        return 1.0;
+    };
+    crate::gain_factor(state.loudness_mode, &track.metadata.replaygain, valid_measurement(state, &track.path))
+}
+
+/// `path`'s measured loudness, unless its file has changed since.
+fn valid_measurement<'a>(state: &'a EngineState, path: &std::path::Path) -> Option<&'a crate::MeasuredLoudness> {
+    let known = state.loudness_known.get(path)?;
+    (crate::FileStamp::of(path) == Some(known.stamp)).then_some(&known.loudness)
+}
+
+/// The song playing to its level now, gliding (the mode, its tags or its
+/// measurement changed).
+fn update_loudness(state: &mut EngineState) {
+    if let Some(index) = state.playlist.current_index() {
+        let factor = loudness_factor(state, index);
+        state.pipeline.set_loudness(factor, true);
+    }
+}
+
+/// Whether the song at `index` is to be measured: loudness is evened out,
+/// and it has neither the tags the mode goes by nor a measurement.
+fn wants_measuring(state: &EngineState, index: usize) -> bool {
+    let Some(track) = state.playlist.tracks().get(index) else {
+        return false;
+    };
+    let tags = &track.metadata.replaygain;
+    let tagged = match state.loudness_mode {
+        crate::LoudnessMode::Off => return false,
+        crate::LoudnessMode::Track => tags.track_gain.is_some(),
+        crate::LoudnessMode::Album => tags.track_gain.is_some() || tags.album_gain.is_some(),
+    };
+    !tagged
+        && !state.loudness_unmeasurable.contains(&track.path)
+        && valid_measurement(state, &track.path).is_none()
+}
+
+/// Measures, on a thread of its own, the song playing if it wants it, else
+/// the one to play next -- one song at a time, so skipping through songs
+/// doesn't start a pile of them; the next is started as each is done.
+/// While a song plays the next is measured, so it's known before it starts.
+fn measure_ahead(state: &mut EngineState) {
+    if state.loudness_measuring.is_some() {
+        return;
+    }
+    let next = state.queue.front().copied().or_else(|| upcoming(state).first().copied());
+    let Some(index) = state.playlist.current_index().into_iter().chain(next).find(|&i| wants_measuring(state, i)) else {
+        return;
+    };
+    let path = state.playlist.tracks()[index].path.clone();
+    let measured_tx = state.measured_tx.clone();
+    let thread_path = path.clone();
+    let spawned = std::thread::Builder::new().name("openbar5000-loudness".into()).spawn(move || {
+        crate::background::lower_thread_priority();
+        // The file's stamp from before it's read: changed while it's being
+        // measured, it's measured again next time.
+        let stamp = crate::FileStamp::of(&thread_path);
+        let measured = std::panic::catch_unwind(|| crate::measure_loudness(&thread_path, &AtomicBool::new(false)))
+            .ok()
+            .flatten();
+        let known = stamp.zip(measured).map(|(stamp, loudness)| crate::KnownLoudness {
+            path: thread_path.clone(),
+            loudness,
+            stamp,
+        });
+        let _ = measured_tx.send(Measured { path: thread_path, known });
+    });
+    match spawned {
+        Ok(_) => state.loudness_measuring = Some(path),
+        // Short of threads: played as it is.
+        Err(e) => tracing::warn!("loudness not measured: couldn't start its thread: {e}"),
+    }
+}
+
+/// A song measured: kept (and handed to the app to keep), the song playing
+/// brought to its level if it's the one, and the next one measured.
+fn took_measurement(state: &mut EngineState, measured: Measured, event_tx: &Sender<EngineEvent>) {
+    state.loudness_measuring = None;
+    match measured.known {
+        Some(known) => {
+            let _ = event_tx.send(EngineEvent::LoudnessMeasured(known.clone()));
+            state.loudness_known.insert(measured.path, known);
+            update_loudness(state);
+        }
+        None => {
+            tracing::warn!("couldn't measure the loudness of {}", measured.path.display());
+            state.loudness_unmeasurable.insert(measured.path);
+        }
+    }
+    measure_ahead(state);
+}
+
+/// While playing out the end (see `EngineState::draining`): stops once the
+/// output has played it all, or the deadline has passed.
+fn finish_draining(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let Some(deadline) = state.draining else { return };
+    if state.pipeline.queued_samples() == 0 || Instant::now() >= deadline {
+        state.draining = None;
+        set_playback_state(state, PlaybackState::Stopped, event_tx);
+    }
+}
+
 /// Called when a track reaches its end on its own (not via an explicit
 /// Next/Previous command) -- the one place RepeatOne applies, replaying the
 /// same track instead of moving on.
 fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    // Asked to stop here: what the output holds plays out, then it stops.
+    // Play then goes on with what follows.
+    if state.stop_after_current {
+        set_stop_after_current(state, false, event_tx);
+        stop_once_played_out(state, event_tx);
+        return;
+    }
     // A queued track always wins, even over RepeatOne -- the user asked for
     // it explicitly.
     if state.playback_mode == PlaybackMode::RepeatOne && state.queue.is_empty() {
         if let Some(index) = state.playlist.current_index() {
+            // A queued track played again stays a detour.
+            let context = state.context;
             match load_track(state, index, event_tx) {
-                Ok(()) => return,
+                Ok(()) => {
+                    state.context = context;
+                    return;
+                }
                 // Gone since it started playing: go on to the next.
                 Err(e) => report(event_tx, e),
             }
@@ -855,38 +1261,250 @@ fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     advance_to_next_track(state, event_tx);
 }
 
+/// The shortest fade worth starting: with less of the song left, it just
+/// ends, and the next follows.
+const MIN_CROSSFADE: Duration = Duration::from_millis(250);
+
+/// When crossfading is on and the song playing is within a fade of its end,
+/// starts the next one fading in under it (see `crate::crossfade`). The fade
+/// is never more than half the song (a short one isn't all fade), and ends
+/// where the song does.
+fn maybe_start_crossfade(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let Some(seconds) = state.crossfade.fade_seconds() else {
+        return;
+    };
+    // Stopping after this song: nothing to fade into.
+    if state.crossfade_decided || state.pipeline.crossfading() || state.stop_after_current {
+        return;
+    }
+    let Some(total) = state.track_frames else {
+        return;
+    };
+    let rate = u64::from(state.sample_rate.max(1));
+    let played = state.samples_played / u64::from(state.channels.max(1));
+    let fade = ((f64::from(seconds) * rate as f64) as u64).min(total / 2);
+    if played.saturating_add(fade) < total {
+        return;
+    }
+    state.crossfade_decided = true;
+    let left = Duration::from_secs_f64(total.saturating_sub(played) as f64 / rate as f64);
+    if left >= MIN_CROSSFADE {
+        start_crossfade(state, event_tx, left);
+    }
+}
+
+/// Starts the song that follows fading in over `fade`, as the one playing
+/// fades out -- the same song [`on_track_finished`] would go on to. Not
+/// into a song too short for the fade, nor (unless asked) another of the
+/// same album. Should the song not open, nothing changes: it's tried again
+/// when the one playing ends, and what's wrong said then.
+fn start_crossfade(state: &mut EngineState, event_tx: &Sender<EngineEvent>, fade: Duration) {
+    // Choosing it takes it out of the queue, or moves the shuffle on: put
+    // back unless it's played.
+    let saved = (state.queue.clone(), state.shuffle.clone(), state.context);
+    let started = choose_next(state).is_some_and(|(next, detour_from)| {
+        let tracks = state.playlist.tracks();
+        let Some(following) = tracks.get(next) else {
+            return false;
+        };
+        let long_enough = following.metadata.duration >= fade * 2;
+        let same_album =
+            state.playlist.current().is_some_and(|playing| same_album(&playing.metadata, &following.metadata));
+        if !long_enough || (same_album && !state.crossfade.within_albums) {
+            return false;
+        }
+        let opened = load_track_crossfading(state, next, event_tx, Some(fade)).is_ok();
+        if let (true, Some(context)) = (opened, detour_from) {
+            state.context = context;
+        }
+        opened
+    });
+    if !started {
+        (state.queue, state.shuffle, state.context) = saved;
+    }
+}
+
+/// What follows the song playing when it ends, as [`on_track_finished`]
+/// goes on: the queue's first, the same song again in RepeatOne, else the
+/// playback mode's next -- taken out of the queue (or the shuffle moved on)
+/// as playing it does. With the context to put back once it's loaded, for
+/// a detour from the playlist's order.
+fn choose_next(state: &mut EngineState) -> Option<(usize, Option<Option<usize>>)> {
+    let context = state.context;
+    if state.playback_mode == PlaybackMode::RepeatOne && state.queue.is_empty() {
+        return state.playlist.current_index().map(|index| (index, Some(context)));
+    }
+    if let Some(queued) = state.queue.pop_front() {
+        return Some((queued, Some(context)));
+    }
+    mode_next_index(state, context).map(|index| (index, None))
+}
+
+/// Whether two songs are of the same album: the same album title (tagged),
+/// by the same album artist -- or artist, where there's none.
+fn same_album(a: &crate::TrackMetadata, b: &crate::TrackMetadata) -> bool {
+    !a.album.trim().is_empty()
+        && a.album.trim().eq_ignore_ascii_case(b.album.trim())
+        && album_artist(a).trim().eq_ignore_ascii_case(album_artist(b).trim())
+}
+
+/// The album artist, or the artist where there's none.
+fn album_artist(metadata: &crate::TrackMetadata) -> &str {
+    if metadata.album_artist.is_empty() { &metadata.artist } else { &metadata.album_artist }
+}
+
 /// Goes on to the next track (the queue's, else the playback mode's),
 /// skipping any that can't be opened, each tried once. Playing or paused
 /// stays so; when the playlist runs out (or nothing in it opens),
 /// playback stops.
 fn advance_to_next_track(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
-    let mut from = state.playlist.current_index();
+    // On from where the playlist was, not from a queued track playing.
+    let context = state.context;
+    let mut from = context;
     let mut tried = HashSet::new();
     let mut skipped = Vec::new();
     let opened = loop {
-        let next = match state.queue.pop_front() {
-            Some(queued) => Some(queued),
-            None => mode_next_index(state, from),
+        let (next, queued) = match state.queue.pop_front() {
+            Some(queued) => (Some(queued), true),
+            None => (mode_next_index(state, from), false),
         };
-        let Some(next) = next.filter(|&next| tried.insert(next)) else {
+        let Some(next) = next.filter(|&next| queued || tried.insert(next)) else {
             break false;
         };
         match load_track(state, next, event_tx) {
-            Ok(()) => break true,
+            Ok(()) => {
+                if queued {
+                    state.context = context;
+                }
+                break true;
+            }
             Err(e) => {
                 skipped.push(e);
-                from = Some(next);
+                if !queued {
+                    from = Some(next);
+                }
             }
         }
     };
     if !opened {
-        // Nothing follows: what the output still holds plays to its end.
-        state.pipeline.finish_output();
-        set_playback_state(state, PlaybackState::Stopped, event_tx);
+        stop_once_played_out(state, event_tx);
     }
     // After the track change, so the status bar ends on what was skipped.
     for e in skipped {
         report(event_tx, e);
+    }
+}
+
+/// Nothing follows: what the output still holds plays to its end, and
+/// playback stops once it has (see `EngineState::draining`).
+fn stop_once_played_out(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    state.pipeline.finish_output();
+    if state.playback_state == PlaybackState::Playing && state.pipeline.queued_samples() > 0 {
+        state.draining = Some(Instant::now() + state.pipeline.time_until_empty() + DRAIN_GRACE);
+    } else {
+        set_playback_state(state, PlaybackState::Stopped, event_tx);
+    }
+}
+
+/// Turns "stop after current" on or off, telling the app.
+fn set_stop_after_current(state: &mut EngineState, stop: bool, event_tx: &Sender<EngineEvent>) {
+    state.stop_after_current = stop;
+    let _ = event_tx.send(EngineEvent::StopAfterCurrentChanged(stop));
+}
+
+/// The playlist's albums for shuffling by album, each its songs' indices
+/// in the playlist's order: the songs of one album (see [`same_album`]),
+/// or, untagged, of one folder.
+fn albums_of(tracks: &[crate::Track]) -> Vec<Vec<usize>> {
+    let mut keys: HashMap<(String, String), usize> = HashMap::new();
+    let mut albums: Vec<Vec<usize>> = Vec::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let metadata = &track.metadata;
+        let key = if metadata.album.trim().is_empty() {
+            (String::new(), crate::track_file(&track.path).parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default())
+        } else {
+            (metadata.album.trim().to_lowercase(), album_artist(metadata).trim().to_lowercase())
+        };
+        let at = *keys.entry(key).or_insert_with(|| {
+            albums.push(Vec::new());
+            albums.len() - 1
+        });
+        albums[at].push(index);
+    }
+    albums
+}
+
+/// Plays `index`, taken out of the queue, now: a detour, so the playlist
+/// still goes on from where it was afterwards.
+fn play_from_queue(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) {
+    let context = state.context;
+    drop_queued_audio(state, true);
+    match load_track(state, index, event_tx) {
+        Ok(()) => {
+            state.context = context;
+            set_playback_state(state, PlaybackState::Playing, event_tx);
+        }
+        Err(e) => report(event_tx, e),
+    }
+}
+
+/// See [`EngineCommand::PlayUpcoming`].
+fn play_upcoming(state: &mut EngineState, n: usize, event_tx: &Sender<EngineEvent>) {
+    let index = if state.playback_mode == PlaybackMode::Shuffle {
+        let fresh = shuffle_not_started(state);
+        state.shuffle.as_mut().and_then(|shuffle| shuffle.skip_to(n, fresh))
+    } else {
+        upcoming(state).get(n).copied()
+    };
+    let Some(index) = index else {
+        return;
+    };
+    drop_queued_audio(state, true);
+    match load_track(state, index, event_tx) {
+        Ok(()) => set_playback_state(state, PlaybackState::Playing, event_tx),
+        Err(e) => report(event_tx, e),
+    }
+}
+
+/// In shuffle mode, nothing played yet: the shuffle's first track is still
+/// to come.
+fn shuffle_not_started(state: &EngineState) -> bool {
+    state.context.is_none() && state.playlist.current_index().is_none()
+}
+
+/// Where the playlist goes on after the queue, in the playback mode's order
+/// (see [`EngineEvent::QueueUpdated`]).
+fn upcoming(state: &EngineState) -> Vec<usize> {
+    let len = state.playlist.len();
+    let from = state.context;
+    // Never more than the limit is built: this runs on every wake of the
+    // playback thread, and a library can hold tens of thousands of tracks.
+    let limit = crate::UPCOMING_LIMIT;
+    match state.playback_mode {
+        PlaybackMode::Shuffle => state
+            .shuffle
+            .as_ref()
+            .map(|shuffle| shuffle.upcoming(shuffle_not_started(state)).iter().take(limit).copied().collect())
+            .unwrap_or_default(),
+        PlaybackMode::Normal | PlaybackMode::RepeatOne => (from.map_or(0, |i| i + 1)..len).take(limit).collect(),
+        // Round to the track before this one: every other track, once.
+        PlaybackMode::RepeatAll => match from {
+            Some(from) => (1..len).map(|step| (from + step) % len).take(limit).collect(),
+            None => (0..len).take(limit).collect(),
+        },
+    }
+}
+
+/// Sends `QueueUpdated` when the queue or what follows it has changed since
+/// it was last sent.
+fn send_queue_update(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+    let now = (state.queue.iter().copied().collect::<Vec<_>>(), upcoming(state));
+    if state.queue_sent.as_ref() != Some(&now) {
+        let (queued, upcoming) = now.clone();
+        state.queue_sent = Some(now);
+        let _ = event_tx.send(EngineEvent::QueueUpdated { queued, upcoming });
+        // What's next may be another song: measured before it starts.
+        measure_ahead(state);
     }
 }
 
@@ -902,7 +1520,9 @@ fn mode_next_index(state: &mut EngineState, from: Option<usize>) -> Option<usize
         PlaybackMode::RepeatAll => {
             let len = state.playlist.len();
             let next = from.map(|i| i + 1).unwrap_or(0);
-            (len > 0).then_some(next % len)
+            // (`then`, not `then_some`: `next % len` mustn't be worked out
+            // when there's nothing to divide by.)
+            (len > 0).then(|| next % len)
         }
     }
 }
@@ -919,6 +1539,11 @@ fn set_playback_state(
     if new_state == PlaybackState::Playing {
         // Counted from here: running dry while stopped or paused isn't one.
         state.underruns_seen = state.pipeline.underruns();
+        // Resumed while playing out the end: the time a pause took doesn't
+        // count against it.
+        if state.draining.is_some() {
+            state.draining = Some(Instant::now() + state.pipeline.time_until_empty() + DRAIN_GRACE);
+        }
     }
 }
 
@@ -936,6 +1561,8 @@ fn report_underruns(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// `resume_here` the decoder steps back to what was last heard, so playing
 /// on continues from exactly there.
 fn drop_queued_audio(state: &mut EngineState, resume_here: bool) {
+    // Nothing left of the end being played out, either.
+    state.draining = None;
     let queued = state.pipeline.queued_samples() as u64;
     if queued == 0 {
         return;
@@ -991,15 +1618,29 @@ fn output_target(state: &EngineState, devices: &[crate::output::OutputDeviceInfo
     crate::output::default_output_device().map(|device| Some(device.id))
 }
 
+/// What [`switch_output`] does when it can't open the device.
+#[derive(Clone, Copy)]
+enum Failure {
+    /// Sends the error, for the app to show.
+    Said,
+    /// Only logs it: trying again for an output already said to be missing.
+    Quiet,
+}
+
 /// Moves playback to the device `output_request` calls for (or the system
 /// default, while it's passed over), carrying on from what was audible:
 /// the old device's queued audio is dropped, so the decoder steps back to
 /// the heard position.
-fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
+fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>, failure: Failure) {
     let sink = match CpalSink::open(usable_request(state)) {
         Ok(sink) => sink,
         Err(e) => {
-            let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+            match failure {
+                Failure::Said => {
+                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                }
+                Failure::Quiet => tracing::debug!("still no sound output: {e}"),
+            }
             return;
         }
     };
@@ -1018,7 +1659,7 @@ fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
                 // than the system default, which it then goes to.
                 let default = crate::output::default_output_device().map(|device| device.id);
                 if state.output_device != default {
-                    switch_output(state, event_tx);
+                    switch_output(state, event_tx, Failure::Said);
                 }
                 return;
             }
@@ -1028,6 +1669,7 @@ fn switch_output(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     }
     // A new output, counted afresh.
     state.underruns_seen = state.pipeline.underruns();
+    state.without_output = false;
     tracing::info!("audio output: {name}");
     let fallback = state.output_request.is_some() && state.output_request != id;
     state.output_device = id;

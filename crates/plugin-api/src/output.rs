@@ -1,3 +1,5 @@
+//! The [`OutputSink`] trait.
+
 use crate::error::OutputError;
 
 /// A sink that consumes the final interleaved `f32` PCM stream (e.g. the
@@ -51,5 +53,41 @@ pub trait OutputSink: Send {
     /// sink can't tell.
     fn underruns(&self) -> u64 {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sink with only what it must have.
+    struct Bare(usize);
+
+    impl OutputSink for Bare {
+        fn configure(&mut self, _sample_rate: u32, _channels: u16) -> Result<(), OutputError> {
+            Ok(())
+        }
+
+        fn write(&mut self, samples: &[f32]) -> Result<(), OutputError> {
+            self.0 += samples.len();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_sink_without_the_extras_is_written_to_and_asks_for_nothing_more() {
+        let mut sink = Bare(0);
+        sink.configure(44_100, 2).unwrap();
+        sink.write(&[0.0; 10]).unwrap();
+        assert_eq!(sink.0, 10);
+        // Room unknown, nothing queued, volume left to the engine, no
+        // underruns seen; flushing and finishing do nothing.
+        assert_eq!(sink.free_samples(), None);
+        assert_eq!(sink.queued_samples(), 0);
+        assert!(!sink.set_volume(0.5));
+        assert_eq!(sink.underruns(), 0);
+        sink.flush();
+        sink.finish();
+        assert_eq!(sink.0, 10);
     }
 }

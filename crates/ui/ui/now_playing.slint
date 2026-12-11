@@ -1,10 +1,15 @@
 import { Theme } from "theme.slint";
 import { Spinner } from "spinner.slint";
+import { ShinyCard } from "overlays.slint";
 
 /// One line describing the current track (issue #10):
 /// "01. Title (6:43) • Artist • Album".
 export component NowPlayingBar inherits Rectangle {
     in property <string> text;
+    /// The year in review's card, at the bar's right end: late December
+    /// through January.
+    in property <bool> review-card;
+    callback review-card-clicked();
 
     height: 28px;
     background: Theme.bg-raised;
@@ -20,11 +25,26 @@ export component NowPlayingBar inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         Text {
+            horizontal-stretch: 1;
             text: root.text == "" ? "Not playing" : root.text;
             color: root.text == "" ? Theme.text-muted : Theme.text-primary;
             font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
+        }
+        if root.review-card: Rectangle {
+            width: 26px;
+            accessible-role: button;
+            accessible-label: "Your year in review";
+            accessible-action-default => { root.review-card-clicked(); }
+            ShinyCard {
+                hover: card-touch.has-hover;
+            }
+            card-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.review-card-clicked(); }
+            }
+            Tooltip { text: @markdown("Your year in review"); }
         }
     }
 }

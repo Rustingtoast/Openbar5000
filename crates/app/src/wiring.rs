@@ -1,3 +1,10 @@
+//! Wiring the engine to the UI: [`wire`] connects every callback of the
+//! main window (and the windows it opens) to what it does, and runs the
+//! poll that brings the engine's events, the position and the
+//! visualizations into the window. The app's largest module; the parts
+//! that stand alone live in their own modules (`playlist_rows`, `layout`,
+//! `skins`, ...).
+
 use crate::discord_presence::{
     NowPlaying, PresenceClient, PresenceCommand, PresenceEvent, DEFAULT_CLIENT_ID,
 };
@@ -76,12 +83,32 @@ const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// The FFT sizes Preferences offers, in its ComboBox's order.
 const FFT_SIZES: [usize; 5] = [1024, 2048, 4096, 8192, 16384];
 
+/// The panels hidden with the visualizations off (or none, with them on).
+fn hidden_panels(layout: &Layout, show_visualizations: bool) -> Vec<PanelKind> {
+    if show_visualizations {
+        return Vec::new();
+    }
+    let mut hidden = vec![PanelKind::Spectrum];
+    if layout.contains(PanelKind::SeekSlider) {
+        hidden.push(PanelKind::Waveform);
+    }
+    // Only the cover beside them, and only if the ART tab has it too: one
+    // the user put elsewhere stays.
+    if layout.in_tabs(PanelKind::AlbumArt) && layout.covers_only_beside_visualizations() {
+        hidden.push(PanelKind::AlbumArt);
+    }
+    hidden
+}
+
 /// Resources the caller must keep alive for as long as the window's event
 /// loop runs: the timer that drains [`EngineEvent`]s, and the (initially
 /// hidden) secondary dialogs it may show on request. None of these fields
 /// are read again after `wire()` returns -- they only need to not be dropped.
 #[allow(dead_code)]
 pub struct UiHandles {
+    /// The main window and the engine, for the remote control (`crate::control`).
+    pub main_window: slint::Weak<MainWindow>,
+    pub engine: Rc<PlaybackEngine>,
     pub event_poll_timer: Rc<Timer>,
     pub properties_window: PropertiesWindow,
     pub about_window: AboutWindow,
@@ -97,21 +124,48 @@ pub struct UiHandles {
     pub logo_preview_window: ui::LogoPreviewWindow,
     /// View > Statistics.
     pub stats_window: ui::StatsWindow,
+    /// Help > Documentation, and its state.
+    pub docs_window: ui::DocsWindow,
+    pub _docs: Rc<crate::docs::Docs>,
+    /// The plugins: unloaded at quitting.
+    pub plugins: Rc<crate::mods::app::Plugins>,
+    /// The skin showing instead of this window, if one is (`crate::skins`).
+    pub skins: Rc<crate::skins::Skins>,
+    /// "Up next" (see `crate::queue`).
+    pub queue: Rc<crate::queue::Queue>,
+    /// Scrobbling (see `crate::lastfm`), and the timer handling its replies.
+    pub lastfm: Rc<crate::lastfm::LastFm>,
+    pub lastfm_timer: Rc<Timer>,
     pub playlist_manager_window: PlaylistManagerWindow,
     pub playlists: Rc<Playlists>,
     pub media_keys_timer: Rc<Timer>,
     pub properties_editor: Rc<PropertiesEditor>,
+    /// Writes ReplayGain tags (a song's right-click › ReplayGain).
+    pub replaygain: Rc<crate::replaygain_tags::ReplayGainWriter>,
+    /// Converts songs (a song's right-click › Convert).
+    pub converter: Rc<crate::converter::Converter>,
+    /// Kept for as long as the app runs: dropped, its hotkeys go.
+    pub global_hotkeys: Rc<crate::global_hotkeys::GlobalHotkeys>,
     /// The track being listened to (shared with the event poll), and where
     /// its time goes: saved at quitting (see `quit`).
     listening: Rc<RefCell<Option<Listening>>>,
     store: Rc<Store>,
+    /// For the volume, saved a moment after it's set (see `quit`).
+    settings: Rc<RefCell<Settings>>,
 }
 
 impl UiHandles {
     /// The app is quitting: the time listened to the track playing is
     /// saved, as when it ends -- the event poll only saves it every
-    /// `Listening::SAVE_EVERY` seconds.
+    /// `Listening::SAVE_EVERY` seconds. So is the volume, saved a moment
+    /// after it's set (the slider sets it many times a second): quitting in
+    /// that moment mustn't lose it. Only the volume -- the rest is saved as
+    /// it's changed, some of it straight to the database, which settings
+    /// saved whole here would undo.
     pub fn quit(&self) {
+        let volume = self.settings.borrow().volume;
+        self.store.set_settings(&[("volume", volume.to_string())]);
+        self.plugins.quit();
         if let Some(listening) = self.listening.borrow_mut().take() {
             listening.finish(&self.store);
         }
@@ -186,12 +240,24 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // "Properties" item, which (unlike the playlist's right-click one) isn't
     // tied to a specific row.
     let current_track: Rc<RefCell<Option<Track>>> = Rc::new(RefCell::new(None));
+    let queue = crate::queue::Queue::wire(window, engine.clone());
 
 
     let properties_window = PropertiesWindow::new().expect("failed to create properties window");
     let color_picker = crate::color_picker::ColorPicker::new();
     let logo_preview_window = ui::LogoPreviewWindow::new().expect("failed to create the icon preview window");
     let stats_window = ui::StatsWindow::new().expect("failed to create the statistics window");
+    let docs_window = ui::DocsWindow::new().expect("failed to create the documentation window");
+    let docs = crate::docs::Docs::wire(&docs_window);
+    {
+        let docs = docs.clone();
+        let docs_weak = docs_window.as_weak();
+        window.on_docs_clicked(move || {
+            if let Some(docs_window) = docs_weak.upgrade() {
+                docs.show(&docs_window);
+            }
+        });
+    }
     let properties_editor =
         PropertiesEditor::wire(&properties_window, engine.clone(), store.clone(), color_picker.clone());
 
@@ -212,9 +278,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let about_window_weak = about_window.as_weak();
         window.on_about_clicked(move || {
             if let Some(window) = about_window_weak.upgrade() {
-                if let Err(e) = window.show() {
-                    tracing::warn!("couldn't show the about window: {e}");
-                }
+                crate::platform::show_in_front(window.window());
             }
         });
     }
@@ -263,6 +327,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         color_picker.window(),
         &logo_preview_window,
         &stats_window,
+        &docs_window,
     );
     themed_windows.apply(&initial_colors);
 
@@ -278,7 +343,11 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         color_picker.window(),
         &logo_preview_window,
         &stats_window,
+        &docs_window,
     ));
+    // "Pretend it's" (Preferences > Appearance > Logo, in the demo and
+    // debug builds): another day than today, for the logo.
+    let pretend_day: Rc<Cell<Option<(u32, u32)>>> = Rc::new(Cell::new(None));
     let show_logo = {
         let settings = settings.clone();
         let logo_windows = logo_windows.clone();
@@ -286,8 +355,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         // The icon and version shown, so an hourly check that changes
         // nothing redraws nothing.
         let shown = RefCell::new(None::<(&'static str, String)>);
+        let pretend = pretend_day.clone();
         Rc::new(move || {
-            let (month, day) = crate::holiday::today();
+            let (month, day) = pretend.get().unwrap_or_else(crate::holiday::today);
             let (icon, version, describe) = {
                 let settings = settings.borrow();
                 let icon = crate::holiday::icon(&settings.logo_icon);
@@ -318,6 +388,18 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         })
     };
     show_logo();
+    settings_window.set_debug_tools(cfg!(debug_assertions) || crate::demo::active());
+    {
+        let days: Vec<slint::SharedString> =
+            std::iter::once("Today").chain(crate::holiday::PRETEND_DAYS.iter().map(|(label, ..)| *label)).map(Into::into).collect();
+        settings_window.set_pretend_days(ModelRc::from(Rc::new(VecModel::from(days))));
+        let (pretend_day, show_logo) = (pretend_day.clone(), show_logo.clone());
+        settings_window.on_pretend_day_chosen(move |index| {
+            let day = usize::try_from(index - 1).ok().and_then(|i| crate::holiday::PRETEND_DAYS.get(i));
+            pretend_day.set(day.map(|&(_, month, day)| (month, day)));
+            show_logo();
+        });
+    }
 
     // --- Statistics and the year in review (see `stats`) ----------------
     {
@@ -348,13 +430,15 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     // The card by the playback buttons: in the review's season, with enough
-    // listened (checked again hourly, below).
+    // listened; and View > Year in Review's years (checked again hourly,
+    // below).
     let show_review_card = {
         let store = store.clone();
         let window_weak = window.as_weak();
         Rc::new(move || {
             if let Some(window) = window_weak.upgrade() {
                 window.set_review_card_visible(crate::stats_view::review_offered(&store).is_some());
+                window.set_review_years(ModelRc::from(Rc::new(VecModel::from(crate::stats_view::review_years(&store)))));
             }
         })
     };
@@ -383,7 +467,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     window.set_whats_new_items(ModelRc::from(Rc::new(VecModel::from(
         crate::release_notes::NOTES
             .iter()
-            .map(|(title, text)| ui::WhatsNewItem { title: (*title).into(), text: (*text).into() })
+            .map(|note| ui::WhatsNewItem { title: note.title.into(), text: note.text.into(), picture: note.picture.into() })
             .collect::<Vec<_>>(),
     ))));
     let next_overlay = {
@@ -417,23 +501,65 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             next_overlay();
         });
     }
-    {
-        let store = store.clone();
+    // An overlay asked for (a menu, the card): shown at once, and whatever
+    // was showing comes back after.
+    let show_overlay = {
         let overlays = overlays.clone();
         let window_weak = window.as_weak();
-        window.on_review_card_clicked(move || {
+        Rc::new(move |name: &'static str| {
             let Some(window) = window_weak.upgrade() else { return };
-            let Some(year) = crate::stats_view::review_offered(&store) else { return };
-            // Whatever was showing comes back after.
             let showing = window.get_modal();
-            if !showing.is_empty() && showing != "year-review" {
-                if let Some(name) = ["welcome", "whats-new", "review-announce"].into_iter().find(|n| *n == showing.as_str()) {
-                    overlays.borrow_mut().push_front(name);
+            if showing != name {
+                if let Some(was) = ["welcome", "whats-new", "review-announce"].into_iter().find(|n| *n == showing.as_str()) {
+                    overlays.borrow_mut().retain(|queued| *queued != was);
+                    overlays.borrow_mut().push_front(was);
                 }
             }
+            // Asked for: not shown again from the queue.
+            overlays.borrow_mut().retain(|queued| *queued != name);
+            window.set_modal(name.into());
+        })
+    };
+    let show_review = {
+        let store = store.clone();
+        let window_weak = window.as_weak();
+        let show_overlay = show_overlay.clone();
+        Rc::new(move |year: i32| {
+            let Some(window) = window_weak.upgrade() else { return };
             window.set_year_review(crate::stats_view::year_review(&store, year));
-            window.set_modal("year-review".into());
+            window.set_review_share_status("".into());
+            show_overlay("year-review");
+        })
+    };
+    {
+        let store = store.clone();
+        let show_review = show_review.clone();
+        window.on_review_card_clicked(move || {
+            if let Some(year) = crate::stats_view::review_offered(&store) {
+                show_review(year);
+            }
         });
+    }
+    {
+        let show_review = show_review.clone();
+        window.on_review_year_chosen(move |year| show_review(year));
+    }
+    // The summary card, shared as a picture: saved or copied.
+    {
+        let window_weak = window.as_weak();
+        window.on_review_shared(move |how, x, y, width, height| {
+            let Some(window) = window_weak.upgrade() else { return };
+            let status = share_review(&window, how.as_str(), crate::share_card::Area { x, y, width, height });
+            window.set_review_share_status(status.into());
+        });
+    }
+    {
+        let show_overlay = show_overlay.clone();
+        window.on_welcome_clicked(move || show_overlay("welcome"));
+    }
+    {
+        let show_overlay = show_overlay.clone();
+        window.on_whats_new_clicked(move || show_overlay("whats-new"));
     }
     // Once the window is up.
     {
@@ -579,6 +705,77 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         &theme_registry.borrow(),
         &initial_theme_id,
     );
+
+    let notice = StatusNotice::new(window);
+    let show_overlay_dyn: Rc<dyn Fn(&'static str)> = show_overlay.clone();
+    wire_sleep_timer(window, &engine, &show_overlay_dyn, &notice);
+    wire_rename(window, &engine, &store, &settings, &playlist_view_state, &show_overlay_dyn, &notice);
+
+    // --- Plugins (see `crate::mods`) -------------------------------------
+    // What plugins add to the window: their layouts and panels.
+    let ui_extensions = crate::ui_extensions::UiExtensions::new();
+    let plugins = {
+        let manager = crate::mods::Manager::new(
+            store.clone(),
+            crate::mods::search_dirs(),
+            Some(crate::settings::config_dir().join("plugin-data")),
+        );
+        let playlist = {
+            let playlist_view_state = playlist_view_state.clone();
+            Box::new(move || {
+                playlist_view_state
+                    .try_borrow()
+                    .map(|state| state.tracks.iter().map(crate::mods::app::track_info).collect())
+                    .unwrap_or_default()
+            })
+        };
+        let on_themes = {
+            let theme_registry = theme_registry.clone();
+            let settings = settings.clone();
+            let themed_windows = themed_windows.clone();
+            let settings_window_weak = settings_window.as_weak();
+            Box::new(move |themes: Vec<(String, std::path::PathBuf)>| {
+                theme_registry.borrow_mut().set_plugin_themes(&themes);
+                let id = settings.borrow().theme_id.clone();
+                let registry = theme_registry.borrow();
+                // A plugin's theme chosen: shown once its plugin has loaded
+                // (after the theme was first applied, at start), and the
+                // default one if its plugin is gone.
+                if id.starts_with(theme::PLUGIN_THEME) {
+                    if let Some(entry) = registry.find(&id).or_else(|| registry.find("dark")) {
+                        themed_windows.apply(&entry.colors);
+                    }
+                }
+                if let Some(settings_window) = settings_window_weak.upgrade() {
+                    // Its plugin gone: the default theme is what's shown.
+                    let shown = if registry.find(&id).is_some() { id.as_str() } else { "dark" };
+                    refresh_theme_list(&settings_window, &registry, shown);
+                }
+            })
+        };
+        crate::mods::app::Plugins::wire(
+            manager,
+            window,
+            &settings_window,
+            &docs_window,
+            docs.clone(),
+            engine.clone(),
+            playlist,
+            on_themes,
+            ui_extensions.clone(),
+        )
+    };
+    let skins = wire_skins(window, &settings_window, &settings, &store, &ui_extensions, &notice);
+    // Every other window opens over the one showing: on its screen.
+    {
+        let (main, skins) = (window.as_weak(), Rc::downgrade(&skins));
+        crate::platform::open_windows_over(Box::new(move || {
+            if let Some(skin) = skins.upgrade().and_then(|skins| skins.window()).and_then(|skin| skin.upgrade()) {
+                return crate::platform::frame_of(skin.window());
+            }
+            main.upgrade().and_then(|main| crate::platform::frame_of(main.window()))
+        }));
+    }
 
     playlist_view_state.borrow_mut().grouping = settings.borrow().playlist_grouping;
     playlist_view_state.borrow_mut().list_view = settings.borrow().playlist_list_view;
@@ -885,10 +1082,13 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             }
         });
     }
-    wire_layout(window, &engine, &settings, &store, &track_panels);
+    wire_layout(window, &settings_window, &engine, &settings, &store, &track_panels, &ui_extensions, &notice);
 
     let initial_playback_mode = settings.borrow().playback_mode;
     sync_playback_mode_window(window, initial_playback_mode);
+    // (Before the mode: shuffling starts by album straight away.)
+    window.set_shuffle_albums(settings.borrow().shuffle_albums);
+    engine.send(EngineCommand::SetShuffleAlbums(settings.borrow().shuffle_albums));
     engine.send(EngineCommand::SetPlaybackMode(initial_playback_mode));
 
     engine.send(EngineCommand::SetSpectrumConfig(settings.borrow().spectrum));
@@ -930,6 +1130,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // The now-playing file for stream overlays (issue #2), kept up to date
     // by the poll tick below.
     let now_playing_file = NowPlayingFile::wire(&settings_window, store.clone(), settings.clone());
+
+    let (lastfm, lastfm_timer) = wire_lastfm(&settings_window, store.clone(), settings.clone());
 
     // --- Discord Rich Presence setup --------------------------------------
     let presence = Rc::new(PresenceClient::spawn(&settings.borrow()));
@@ -1027,9 +1229,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             if let Some(window) = settings_window_weak.upgrade() {
                 // Advanced frame rates: seen only when opened on purpose.
                 window.set_performance_advanced_open(false);
-                if let Err(e) = window.show() {
-                    tracing::warn!("couldn't show the settings window: {e}");
-                }
+                // Open already, maybe behind the player: to the front.
+                crate::platform::show_in_front(window.window());
             }
         });
     }
@@ -1043,20 +1244,19 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             .unwrap_or(1) as i32,
     );
     window.set_vinyl_vintage(settings.borrow().vinyl_vintage);
-    window.set_lyrics_vintage(settings.borrow().lyrics_vintage);
+    window.set_focus_tab(crate::queue::focus_tab(&settings.borrow().focus_tab).into());
     {
         let settings = settings.clone();
         let store = store.clone();
-        let window_weak = window.as_weak();
-        window.on_lyrics_vintage_toggled(move || {
-            let vintage = !settings.borrow().lyrics_vintage;
-            settings.borrow_mut().lyrics_vintage = vintage;
-            settings.borrow().save(&store);
-            if let Some(window) = window_weak.upgrade() {
-                window.set_lyrics_vintage(vintage);
+        window.on_focus_tab_changed(move |tab| {
+            let tab = crate::queue::focus_tab(&tab);
+            if settings.borrow().focus_tab != tab {
+                settings.borrow_mut().focus_tab = tab.to_string();
+                settings.borrow().save(&store);
             }
         });
     }
+    crate::lyrics_look::wire(window, &settings_window, settings.clone(), store.clone());
     {
         let settings = settings.clone();
         let store = store.clone();
@@ -1070,34 +1270,71 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             }
         });
     }
-    // Backs the frame rates off while the system is at its limit (a game
-    // running): see `load_guard`.
-    let load_guard = Rc::new(crate::load_guard::LoadGuard::new(crate::resources::start()));
+    // Holds the frame rates down while starting and while the system is at
+    // its limit (a game running): see `load_guard`.
+    let load_guard = Rc::new(crate::load_guard::LoadGuard::new(crate::resources::start(), std::time::Instant::now()));
+    load_guard.set_enabled(settings.borrow().dynamic_performance, std::time::Instant::now());
+    settings_window.set_dynamic_performance(settings.borrow().dynamic_performance);
     // The frame rates: a preset, or set by hand under Advanced (Custom).
     let apply_rates = {
         let settings = settings.clone();
         let load_guard = load_guard.clone();
+        let track_panels = track_panels.clone();
         let window_weak = window.as_weak();
         let settings_window_weak = settings_window.as_weak();
         Rc::new(move || {
             let settings = settings.borrow();
             // (The event poll picks its rate from these at its next tick.)
             if let Some(window) = window_weak.upgrade() {
-                window.set_vinyl_fps(load_guard.capped(settings.vinyl_fps) as i32);
+                let vinyl_fps = load_guard.capped_vinyl(settings.vinyl_fps) as i32;
+                if vinyl_fps != window.get_vinyl_fps() {
+                    // The record turns by the display's clock at 120 fps,
+                    // by `vinyl_clock` below that -- not ticked meanwhile.
+                    // Read now, so the record takes over from where it is,
+                    // not from a stale reading (a jump to another angle).
+                    track_panels.vinyl_clock.tick();
+                }
+                window.set_vinyl_fps(vinyl_fps);
             }
             if let Some(settings_window) = settings_window_weak.upgrade() {
                 show_performance(&settings_window, &settings);
+                // What each rate is held at, for now.
+                let held = format!(
+                    "spectrum & waveform {} fps \u{00b7} vinyl {} fps",
+                    load_guard.capped(settings.visualization_fps),
+                    load_guard.capped(settings.vinyl_fps)
+                );
                 settings_window.set_performance_note(
-                    load_guard
-                        .limit()
-                        .map(|fps| format!("The system is busy, so drawing is held at {fps} fps for now."))
-                        .unwrap_or_default()
-                        .into(),
+                    match load_guard.hold(&[settings.visualization_fps, settings.vinyl_fps]) {
+                        Some(crate::load_guard::Cause::Starting) => format!(
+                            "Drawing at {} fps at most while starting up, until the computer shows it has room to spare.",
+                            crate::load_guard::START_FPS
+                        ),
+                        Some(crate::load_guard::Cause::Busy) => format!("The system is busy, so drawing slower for now: {held}."),
+                        Some(crate::load_guard::Cause::VeryBusy) => {
+                            format!("The system is very busy, so drawing slower still for now: {held}.")
+                        }
+                        None => String::new(),
+                    }
+                    .into(),
                 );
             }
         })
     };
     apply_rates();
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let load_guard = load_guard.clone();
+        let apply_rates = apply_rates.clone();
+        settings_window.on_dynamic_performance_toggled(move |on| {
+            settings.borrow_mut().dynamic_performance = on;
+            settings.borrow().save(&store);
+            load_guard.set_enabled(on, std::time::Instant::now());
+            // The note about a limit goes too, if one was in force.
+            apply_rates();
+        });
+    }
     {
         let settings = settings.clone();
         let store = store.clone();
@@ -1345,9 +1582,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             };
             editor.set_theme_name("".into());
             set_editor_fields(&editor, &colors);
-            if let Err(e) = editor.show() {
-                tracing::warn!("couldn't show the theme editor window: {e}");
-            }
+            crate::platform::show_in_front(editor.window());
         });
     }
     {
@@ -1590,21 +1825,56 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             settings_window.set_theme_status(text.into());
         });
     }
+    {
+        let theme_registry = theme_registry.clone();
+        let settings = settings.clone();
+        let settings_window_weak = settings_window.as_weak();
+        settings_window.on_example_theme_clicked(move || {
+            let Some(settings_window) = settings_window_weak.upgrade() else { return };
+            // The theme in use, as the colours to start from (the default
+            // one, as shown, if the chosen one's plugin is gone).
+            let current = settings.borrow().theme_id.clone();
+            let entry = {
+                let registry = theme_registry.borrow();
+                registry.find(&current).or_else(|| registry.find("dark")).cloned()
+            };
+            let Some(entry) = entry else { return };
+            let Some(path) = platform::file_dialog_over(settings_window.window())
+                .set_title("Save the example theme")
+                .add_filter("CSS theme", &["css"])
+                .set_file_name("example.css")
+                .save_file()
+            else {
+                return;
+            };
+            let path = if path.extension().is_none() { path.with_extension("css") } else { path };
+            let text = match std::fs::write(&path, crate::theme_css::example_css("My Theme", &entry.colors)) {
+                Ok(()) => "Saved the example: open it in a text editor, change the colours, then Import CSS.".to_string(),
+                Err(e) => format!("Couldn\u{2019}t save it: {e}"),
+            };
+            settings_window.set_theme_status(text.into());
+        });
+    }
     settings_window.on_themes_folder_clicked(|| platform::open_folder(&crate::theme_css::themes_dir()));
 
     {
         let window_weak = window.as_weak();
         let settings_window_weak = settings_window.as_weak();
+        let skins = Rc::downgrade(&skins);
         settings_window.on_edit_layout_clicked(move || {
             // Closed as by its Close button (what it opened goes too).
             if let Some(settings_window) = settings_window_weak.upgrade() {
                 settings_window.invoke_close_clicked();
             }
+            // The layout is the classic window's: from a skin, back to it.
+            if let Some(skins) = skins.upgrade().filter(|skins| skins.showing().is_some()) {
+                skins.back_to_classic();
+            }
             if let Some(window) = window_weak.upgrade() {
                 if !window.get_layout_editing() {
                     window.invoke_layout_edit_toggled();
                 }
-                raise(&window);
+                raise(window.window());
             }
         });
     }
@@ -1627,7 +1897,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let playlists = playlists.clone();
         window.on_open_files_clicked(move || {
             let Some(paths) = rfd::FileDialog::new()
-                .add_filter("Audio", engine::AUDIO_EXTENSIONS)
+                .add_filter("Audio", engine::OPENABLE_EXTENSIONS)
                 .pick_files()
             else {
                 return;
@@ -1639,6 +1909,52 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             if let Some(window) = window_weak.upgrade() {
                 window.set_status_text("Loading playlist\u{2026}".into());
                 show_loading(&window, "Loading playlist\u{2026}", 0, count);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let playlists = playlists.clone();
+        let notice = notice.clone();
+        window.on_import_playlist_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let Some(path) = platform::file_dialog_over(window.window())
+                .set_title("Import a playlist")
+                .add_filter("Playlists", engine::PLAYLIST_FILE_EXTENSIONS)
+                .pick_file()
+            else {
+                return;
+            };
+            match playlists.import(&path) {
+                Ok(said) | Err(said) => notice.show(said),
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let playlist_view_state = playlist_view_state.clone();
+        let notice = notice.clone();
+        window.on_export_playlist_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            // What's shown: a named playlist, or the library's songs.
+            let tracks = playlist_view_state.borrow().tracks.clone();
+            if tracks.is_empty() {
+                notice.show("Nothing to export: the playlist is empty.");
+                return;
+            }
+            let Some(path) = platform::file_dialog_over(window.window())
+                .set_title("Export the playlist")
+                .set_file_name(crate::playlists::export_file_name(&window.get_playlist_name()))
+                .add_filter("M3U playlist", &["m3u8", "m3u"])
+                .add_filter("PLS playlist", &["pls"])
+                .save_file()
+            else {
+                return;
+            };
+            match crate::playlists::export(&path, &tracks) {
+                Ok(said) | Err(said) => notice.show(said),
             }
         });
     }
@@ -1709,6 +2025,39 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
 
+    let replaygain = crate::replaygain_tags::ReplayGainWriter::new(notice.clone(), engine.clone());
+    let converter = crate::converter::Converter::new(notice.clone());
+    {
+        // The selection, if the clicked track is in it; into a folder
+        // asked for.
+        let playlist_view_state = playlist_view_state.clone();
+        let converter = converter.clone();
+        let window_weak = window.as_weak();
+        window.on_row_convert_clicked(move |index, format| {
+            let (Some(format), Some(window)) = (engine::OutputFormat::from_name(&format), window_weak.upgrade()) else { return };
+            let songs = selected_track_paths(&playlist_view_state.borrow(), index as usize);
+            let mut dialog = platform::file_dialog_over(window.window()).set_title(format!("Convert to {} into", format.label()));
+            if let Some(folder) = converter.suggested_folder(&songs) {
+                dialog = dialog.set_directory(folder);
+            }
+            if let Some(folder) = dialog.pick_folder() {
+                converter.start(format, songs, folder);
+            }
+        });
+    }
+    {
+        // The selection, if the clicked track is in it.
+        let playlist_view_state = playlist_view_state.clone();
+        let replaygain = replaygain.clone();
+        window.on_row_replaygain_clicked(move |index, scan| {
+            let Some(scan) = crate::replaygain_tags::Scan::from_name(&scan) else { return };
+            let tracks = {
+                let state = playlist_view_state.borrow();
+                state.targets(index as usize).iter().filter_map(|&i| state.tracks.get(i).cloned()).collect::<Vec<_>>()
+            };
+            replaygain.start(scan, &tracks);
+        });
+    }
     {
         // The selection, if the clicked track is in it (issue #34).
         let playlist_view_state = playlist_view_state.clone();
@@ -1723,7 +2072,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let playlist_view_state = playlist_view_state.clone();
         window.on_row_open_folder_clicked(move |index| {
             if let Some(track) = playlist_view_state.borrow().tracks.get(index as usize) {
-                platform::reveal_in_file_manager(&track.path);
+                // A CUE sheet's song: the sheet.
+                platform::reveal_in_file_manager(&engine::track_file(&track.path));
             }
         });
     }
@@ -1748,6 +2098,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     {
+        let notice = notice.clone();
         let playlist_view_state = playlist_view_state.clone();
         let window_weak = window.as_weak();
         window.on_row_share_album_clicked(move |index| {
@@ -1758,7 +2109,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             };
             if let Some(text) = text {
                 window.invoke_copy_to_clipboard(text.into());
-                window.set_status_text("Album copied to the clipboard.".into());
+                notice.show("Album copied to the clipboard.");
             }
         });
     }
@@ -1812,9 +2163,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     {
+        let notice = notice.clone();
         let playlist_view_state = playlist_view_state.clone();
         let engine = engine.clone();
-        let window_weak = window.as_weak();
         window.on_row_enqueue_clicked(move |index| {
             let Some(title) = playlist_view_state
                 .borrow()
@@ -1825,9 +2176,24 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                 return;
             };
             engine.send(EngineCommand::EnqueueIndex(index as usize));
-            if let Some(window) = window_weak.upgrade() {
-                window.set_status_text(format!("Queued: {title}").into());
-            }
+            notice.show(format!("Queued: {title}"));
+        });
+    }
+    {
+        let notice = notice.clone();
+        let playlist_view_state = playlist_view_state.clone();
+        let engine = engine.clone();
+        window.on_row_play_next_clicked(move |index| {
+            let Some(title) = playlist_view_state
+                .borrow()
+                .tracks
+                .get(index as usize)
+                .map(|t| t.metadata.title.clone())
+            else {
+                return;
+            };
+            engine.send(EngineCommand::EnqueueNext(index as usize));
+            notice.show(format!("Plays next: {title}"));
         });
     }
     {
@@ -1972,18 +2338,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     }
 
     {
-        let window_weak = window.as_weak();
+        // The engine decides, by what it's doing then: the window's
+        // `is-playing` is behind it for a moment after each change.
         let engine = engine.clone();
-        window.on_play_pause_clicked(move || {
-            let Some(window) = window_weak.upgrade() else {
-                return;
-            };
-            if window.get_is_playing() {
-                engine.send(EngineCommand::Pause);
-            } else {
-                engine.send(EngineCommand::Play);
-            }
-        });
+        window.on_play_pause_clicked(move || engine.send(EngineCommand::TogglePlayPause));
     }
 
     {
@@ -2063,7 +2421,13 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let media_keys = media_keys.clone();
         let window_weak = window.as_weak();
         window.on_seek_requested(move |position_seconds| {
-            let position = Duration::from_secs_f32(position_seconds.max(0.0));
+            // Not a time at all (from a plugin or a skin, say): no seek.
+            // (Checked first: `max` would turn a NaN into 0, the start.)
+            let finite = Some(position_seconds).filter(|s| s.is_finite());
+            let Some(Ok(position)) = finite.map(|s| Duration::try_from_secs_f32(s.max(0.0))) else {
+                tracing::warn!("seek to {position_seconds} s: not a time");
+                return;
+            };
             engine.send(EngineCommand::Seek(position));
             if let Some(media) = media_keys.borrow_mut().as_mut() {
                 media.seeked(position);
@@ -2111,6 +2475,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             });
         }
         window.on_volume_changed(move |volume| {
+            if volume.is_nan() {
+                tracing::warn!("volume set to NaN: ignored");
+                return;
+            }
             let volume = volume.clamp(0.0, 1.0);
             // Any volume set -- the slider, the media keys -- unmutes.
             muted_from.set(None);
@@ -2179,6 +2547,40 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
 
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        window.on_shuffle_albums_toggled(move || {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let albums = !settings.borrow().shuffle_albums;
+            settings.borrow_mut().shuffle_albums = albums;
+            settings.borrow().save(&store);
+            window.set_shuffle_albums(albums);
+            engine.send(EngineCommand::SetShuffleAlbums(albums));
+        });
+    }
+    // Whether "stop after current" is on: the app's, not the menu item's
+    // check (which flips itself, maybe before or after this hears of it).
+    // The engine turns it off once playback has stopped.
+    let stop_after_current = Rc::new(Cell::new(false));
+    {
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        let stop_after_current = stop_after_current.clone();
+        window.on_stop_after_current_toggled(move || {
+            let stop = !stop_after_current.get();
+            stop_after_current.set(stop);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_stop_after_current(stop);
+            }
+            engine.send(EngineCommand::SetStopAfterCurrent(stop));
+        });
+    }
+
     let spectrum = Rc::new(SpectrumDisplay::new(window));
     {
         let spectrum = spectrum.clone();
@@ -2197,7 +2599,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let timer = Rc::downgrade(&media_keys_timer);
         media_keys_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             let Some(window) = window_weak.upgrade() else { return };
-            let handle = native_window_handle(&window);
+            let handle = native_window_handle(window.window());
             attempts.set(attempts.get() + 1);
             let ready = handle.is_some() || !cfg!(windows);
             if ready {
@@ -2221,12 +2623,23 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // scrobbling rule -- once per time it's started.
     // The track being listened to, for the play counts and the statistics.
     let listening: Rc<RefCell<Option<Listening>>> = Rc::new(RefCell::new(None));
-    let listening_at_quit = (listening.clone(), store.clone());
+    let lastfm_for_poll = lastfm.clone();
+    let listening_at_quit = (listening.clone(), store.clone(), settings.clone());
     let play_count_store = store.clone();
     let playlists_for_poll = playlists.clone();
     // Which files are in the playlist, to tell additions from reorders.
     let playlist_fingerprint = Cell::new(0u64);
     let audio_output_events = audio_output.clone();
+    let stop_after_current_for_poll = stop_after_current.clone();
+    let window_weak_for_stop = window.as_weak();
+    // Global hotkeys (Preferences > Integrations). Tests never take keys
+    // from the desktop they run on.
+    #[cfg(not(test))]
+    let global_hotkeys = Rc::new(crate::global_hotkeys::GlobalHotkeys::new());
+    #[cfg(test)]
+    let global_hotkeys = Rc::new(crate::global_hotkeys::GlobalHotkeys::without_system());
+    crate::global_hotkeys::wire(&settings_window, &settings, &store, global_hotkeys.clone());
+    let hotkeys_for_poll = global_hotkeys.clone();
 
     // Minimized, entirely covered or on displays that are off, nothing is
     // seen: stop the spectrum's FFT, don't push visualization frames (some
@@ -2247,10 +2660,25 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
     let out_of_sight = OutOfSightCheck::default();
+    // A skin's window is watched as this one is: its frames, and whether
+    // the system says it's covered (each window's own say: one going away
+    // may still send it).
+    let skin_occluded = Rc::new(RefCell::new(Rc::new(Cell::new(false))));
+    {
+        let (frames, skin_occluded) = (frames.clone(), skin_occluded.clone());
+        skins.on_window(move |skin| {
+            let occluded = Rc::new(Cell::new(false));
+            *skin_occluded.borrow_mut() = occluded.clone();
+            watch_skin_window(skin.window(), frames.clone(), occluded);
+        });
+    }
+    let skins_for_poll = skins.clone();
     let display_power = DisplayPower::watch();
     // What the engine was last told, so it's only told about changes.
     let spectrum_requested = Cell::new(None);
     let poll_timer = event_poll_timer.clone();
+    let plugins_for_poll = plugins.clone();
+    let queue_for_poll = queue.clone();
 
     let clock = engine.clock().clone();
     let shown_position = Cell::new(Duration::ZERO);
@@ -2263,33 +2691,64 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let settings_window_weak = settings_window.as_weak();
     let initial_poll_interval = poll_interval(settings.borrow().visualization_fps);
     let apply_rates = apply_rates.clone();
+    let engine_for_control = engine.clone();
     event_poll_timer.start(TimerMode::Repeated, initial_poll_interval, move || {
         let Some(window) = window_weak.upgrade() else {
             return;
         };
-        if load_guard.evaluate(std::time::Instant::now()).is_some() {
+        let chosen_rates = {
+            let settings = settings.borrow();
+            [settings.visualization_fps, settings.vinyl_fps]
+        };
+        // The screen's refresh rate, read with each load sample: no rate
+        // goes above it (frames past it are never shown).
+        let refresh = || {
+            use slint::winit_030::WinitWindowAccessor;
+            let millihertz = window.window().with_winit_window(|winit| winit.current_monitor()?.refresh_rate_millihertz());
+            crate::load_guard::refresh_rate(millihertz.flatten())
+        };
+        if load_guard.evaluate(std::time::Instant::now(), &chosen_rates, refresh) {
             apply_rates();
         }
         // Spectrum updates can arrive several per tick; only the newest is
         // worth drawing.
         let mut latest_spectrum = None;
         let mut playlist_changed = false;
+        // The queue's rows are built once, after every event is in.
+        let mut queue_changed = false;
         while let Some(event) = engine.try_recv_event() {
             match event {
                 EngineEvent::SpectrumUpdate { bars, peaks } => latest_spectrum = Some((bars, peaks)),
+                EngineEvent::QueueUpdated { queued, upcoming } => {
+                    queue_for_poll.set_state(queued, upcoming);
+                    queue_changed = true;
+                }
                 EngineEvent::OutputDeviceChanged { name, fallback } => {
                     audio_output_events.device_changed(&name, fallback);
                 }
+                EngineEvent::StopAfterCurrentChanged(stop) => {
+                    stop_after_current_for_poll.set(stop);
+                    if let Some(window) = window_weak_for_stop.upgrade() {
+                        window.set_stop_after_current(stop);
+                    }
+                }
                 event => {
                     playlist_changed |= matches!(event, EngineEvent::PlaylistUpdated { .. });
+                    queue_changed |= matches!(
+                        event,
+                        EngineEvent::PlaylistUpdated { .. } | EngineEvent::TrackChanged { .. } | EngineEvent::PlaybackStateChanged(_)
+                    );
                     if let EngineEvent::PlaybackStateChanged(state) = event {
                         playback_state.set(state);
                     }
+                    plugins_for_poll.engine_event(&event);
                     if let EngineEvent::TrackChanged { track, .. } = &event {
                         if let Some(previous) = listening.borrow_mut().take() {
                             previous.finish(&play_count_store);
                         }
-                        *listening.borrow_mut() = Some(Listening::new(track));
+                        let now = Listening::new(track);
+                        lastfm_for_poll.now_playing(now.scrobble.clone());
+                        *listening.borrow_mut() = Some(now);
                     }
                     if let Some(media) = media_keys.borrow_mut().as_mut() {
                         match &event {
@@ -2331,6 +2790,14 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                 }
             }
         }
+        if queue_changed {
+            let mut state = playlist_view_state.borrow_mut();
+            let state = &mut *state;
+            // Stopped: nothing is playing, though the track stays loaded.
+            let current = current_track.borrow();
+            let current = current.as_ref().filter(|_| playback_state.get() != PlaybackState::Stopped);
+            queue_for_poll.refresh(&window, &state.tracks, current, &mut state.covers, &window.get_playlist_name());
+        }
         // Tracks added or loaded: put them where the kept sort says. The
         // reorder comes back as one more update, already in order.
         if playlist_changed {
@@ -2367,24 +2834,42 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             elapsed: position,
         });
         if let Some(listening) = listening.borrow_mut().as_mut() {
-            listening.tick(position, playback_state.get() == PlaybackState::Playing, &play_count_store);
+            if listening.tick(position, playback_state.get() == PlaybackState::Playing, &play_count_store) {
+                // Counted here: sent to Last.fm too, if connected.
+                lastfm_for_poll.played(listening.scrobble.clone());
+            }
         }
         // Not shown while the system says it can't be seen, and shown as
         // soon as it can. (A window starved of frames still is: that keeps a
         // frame asked for, which a Wayland compositor answers once the
         // window is in sight again.)
-        let unseen = occluded.get() || out_of_sight.get(&window) || display_power.is_off();
+        //
+        // With a skin showing, the classic window is hidden: what counts is
+        // the skin's window, which shows the position and lyric line (set
+        // here, and passed on to it) but none of the classic panels.
+        let skin = skins_for_poll.window().and_then(|skin| skin.upgrade());
+        let unseen = match &skin {
+            Some(skin) => skin_occluded.borrow().get() || out_of_sight.get(skin.window()),
+            None => occluded.get() || out_of_sight.get(window.window()),
+        } || display_power.is_off();
+        if skin.is_some() {
+            skins_for_poll.set_in_sight(!unseen);
+        }
         // The VNL panel's record, below the display's own rate, turns by
         // this tick too (see `VinylClock`): it then comes at the higher of
         // the two rates, and the visualizations update only at theirs --
         // one rhythm, so their frames and the record's are the same frames.
         let (visualization_fps, vinyl_fps) = {
             let settings = settings.borrow();
-            (load_guard.capped(settings.visualization_fps), load_guard.capped(settings.vinyl_fps))
+            (load_guard.capped(settings.visualization_fps), load_guard.capped_vinyl(settings.vinyl_fps))
         };
-        let vinyl_ticks = vinyl_fps < 120
-            && playback_state.get() == PlaybackState::Playing
-            && window.get_panel_slots().iter().any(|slot| slot.kind == "vinyl");
+        // The focus view covers the panels (they aren't drawn under it):
+        // only what it shows itself counts as on screen.
+        let focus_open = window.get_focus_open();
+        let classic = skin.is_none();
+        let panel_shown = |kind: &str| classic && !focus_open && window.get_panel_slots().iter().any(|slot| slot.kind == kind);
+        let vinyl_shown = panel_shown("vinyl") || (classic && focus_open && window.get_focus_tab() == "vinyl");
+        let vinyl_ticks = vinyl_fps < 120 && playback_state.get() == PlaybackState::Playing && vinyl_shown;
         let tick_fps = if vinyl_ticks { visualization_fps.max(vinyl_fps) } else { visualization_fps };
         let now = std::time::Instant::now();
         // Half a tick early still counts: the tick after would be later.
@@ -2407,10 +2892,13 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             frames.changed();
         }
         if frames.take_probe() {
-            window.window().request_redraw();
+            match &skin {
+                Some(skin) => skin.window().request_redraw(),
+                None => window.window().request_redraw(),
+            }
         }
         let hidden = unseen || frames.starved();
-        let spectrum_shown = window.get_panel_slots().iter().any(|slot| slot.kind == "spectrum");
+        let spectrum_shown = settings.borrow().show_visualizations && panel_shown("spectrum");
         let want_spectrum = spectrum_shown && !hidden;
         if spectrum_requested.replace(Some(want_spectrum)) != Some(want_spectrum) {
             engine.send(EngineCommand::SetSpectrumEnabled(want_spectrum));
@@ -2424,13 +2912,15 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         }
         track_panels.poll(&window);
         lyrics_editor.poll(&window, &track_panels, position);
-        let actions: Vec<MediaAction> = media_keys
+        let mut actions: Vec<MediaAction> = media_keys
             .borrow()
             .as_ref()
             .map(|media| std::iter::from_fn(|| media.try_recv()).collect())
             .unwrap_or_default();
+        actions.extend(std::iter::from_fn(|| hotkeys_for_poll.try_recv()));
         for action in actions {
-            apply_media_action(&window, &clock, action);
+            let shown = skin.as_ref().map_or(window.window(), |skin| skin.window());
+            apply_media_action(&window, shown, &clock, action);
         }
         while let Some(event) = presence.try_recv_event() {
             if let Some(settings_window) = settings_window_weak.upgrade() {
@@ -2456,6 +2946,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     });
 
     UiHandles {
+        skins,
+        queue: queue.clone(),
+        lastfm,
+        lastfm_timer,
         event_poll_timer,
         properties_window,
         about_window,
@@ -2468,12 +2962,273 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         logo_timer,
         logo_preview_window,
         stats_window,
+        docs_window,
+        _docs: docs,
+        main_window: window.as_weak(),
+        engine: engine_for_control,
+        plugins,
         playlist_manager_window,
         playlists,
         media_keys_timer,
         properties_editor,
+        replaygain,
+        converter,
+        global_hotkeys,
         listening: listening_at_quit.0,
         store: listening_at_quit.1,
+        settings: listening_at_quit.2,
+    }
+}
+
+/// The sleep timer (Playback > Sleep Timer...; see `crate::sleep_timer`):
+/// its dialog, and the timer that fades the music out and pauses it.
+/// Rename by Tags: a song's right-click opens the "rename" overlay for the
+/// songs chosen; its pattern previewed as it's typed, then the files
+/// renamed and everything kept about them following (see `rename_files`).
+fn wire_rename(
+    window: &MainWindow,
+    engine: &Rc<PlaybackEngine>,
+    store: &Rc<Store>,
+    settings: &Rc<RefCell<Settings>>,
+    playlist_view_state: &Rc<RefCell<PlaylistViewState>>,
+    show_overlay: &Rc<dyn Fn(&'static str)>,
+    notice: &Rc<StatusNotice>,
+) {
+    use crate::rename_files;
+    /// Lines of the preview.
+    const PREVIEW: usize = 6;
+    let chosen: Rc<RefCell<Vec<engine::Track>>> = Rc::default();
+    window.set_rename_fields(rename_files::FIELDS.into());
+    {
+        let (chosen, settings, state, show_overlay) =
+            (chosen.clone(), settings.clone(), playlist_view_state.clone(), show_overlay.clone());
+        let window_weak = window.as_weak();
+        window.on_row_rename_clicked(move |index| {
+            let Some(window) = window_weak.upgrade() else { return };
+            let tracks: Vec<engine::Track> = {
+                let state = state.borrow();
+                state.targets(index as usize).iter().filter_map(|&i| state.tracks.get(i).cloned()).collect()
+            };
+            if tracks.is_empty() {
+                return;
+            }
+            let pattern = settings.borrow().rename_pattern.clone();
+            window.set_rename_heading(
+                if tracks.len() == 1 { "Rename 1 file by its tags".to_string() } else { format!("Rename {} files by their tags", tracks.len()) }
+                    .into(),
+            );
+            window.set_rename_preview(rename_files::preview(&pattern, &tracks, PREVIEW).into());
+            window.set_rename_pattern(pattern.into());
+            *chosen.borrow_mut() = tracks;
+            show_overlay("rename");
+        });
+    }
+    {
+        let chosen = chosen.clone();
+        let window_weak = window.as_weak();
+        window.on_rename_pattern_edited(move |pattern| {
+            if let Some(window) = window_weak.upgrade() {
+                window.set_rename_preview(rename_files::preview(&pattern, &chosen.borrow(), PREVIEW).into());
+            }
+        });
+    }
+    {
+        let (engine, store, settings, notice) = (engine.clone(), store.clone(), settings.clone(), notice.clone());
+        let window_weak = window.as_weak();
+        window.on_rename_confirmed(move |pattern| {
+            let Some(window) = window_weak.upgrade() else { return };
+            // A pattern that doesn't read: said in the preview, the overlay
+            // left open to fix it.
+            if let Some(track) = chosen.borrow().first() {
+                if let Err(e) = rename_files::format(&pattern, &track.metadata, &track.path) {
+                    window.set_rename_preview(format!("The pattern doesn't read: {e}.").into());
+                    return;
+                }
+            }
+            let done = rename_files::rename(&pattern, &chosen.take());
+            if !done.moved.is_empty() {
+                store.rename_paths(&done.moved);
+                engine.send(EngineCommand::RenameFiles(done.moved.clone()));
+            }
+            for (path, e) in &done.failed {
+                tracing::warn!("{} not renamed: {e}", path.display());
+            }
+            settings.borrow_mut().rename_pattern = pattern.to_string();
+            settings.borrow().save(&store);
+            notice.show(rename_files::summary(&done));
+            window.invoke_modal_closed("rename".into());
+        });
+    }
+}
+
+fn wire_sleep_timer(window: &MainWindow, engine: &Rc<PlaybackEngine>, show_overlay: &Rc<dyn Fn(&'static str)>, notice: &Rc<StatusNotice>) {
+    use crate::sleep_timer::{describe, SleepTimer, Tick};
+    /// How often it's ticked while it waits: for the time left shown.
+    const WAITING_TICK: Duration = Duration::from_secs(1);
+    /// How often while it fades: often enough to sound smooth.
+    const FADING_TICK: Duration = Duration::from_millis(50);
+
+    let sleep = Rc::new(RefCell::new(SleepTimer::default()));
+    let ticker = Rc::new(Timer::default());
+    // The minutes last set, for the dialog to start at next time.
+    let last_minutes = Rc::new(Cell::new(30));
+    // The volume to play at: the window's, which the fade never changes
+    // (it scales what the engine plays), so it's there to go back to.
+    let restore_volume = {
+        let engine = engine.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(window) = window_weak.upgrade() {
+                engine.send(EngineCommand::SetVolume(window.get_volume()));
+            }
+        }
+    };
+    let tick: Rc<dyn Fn()> = {
+        let sleep = sleep.clone();
+        let engine = engine.clone();
+        let notice = notice.clone();
+        let window_weak = window.as_weak();
+        let ticker = Rc::downgrade(&ticker);
+        let restore_volume = restore_volume.clone();
+        Rc::new(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let now = std::time::Instant::now();
+            match sleep.borrow_mut().tick(now, window.get_is_playing()) {
+                Tick::Off => {
+                    if let Some(ticker) = ticker.upgrade() {
+                        ticker.stop();
+                    }
+                }
+                Tick::Waiting(_) => {}
+                Tick::Fade(gain) => {
+                    engine.send(EngineCommand::SetVolume(window.get_volume() * gain));
+                    if let Some(ticker) = ticker.upgrade() {
+                        if ticker.interval() != FADING_TICK {
+                            ticker.set_interval(FADING_TICK);
+                        }
+                    }
+                }
+                Tick::Done => {
+                    // (Paused by hand meanwhile: nothing to pause, and the
+                    // notice doesn't claim it did.)
+                    let paused = window.get_is_playing();
+                    if paused {
+                        window.invoke_menu_pause_clicked();
+                    }
+                    // After the pause: the next song starts at the volume set.
+                    restore_volume();
+                    if let Some(ticker) = ticker.upgrade() {
+                        ticker.stop();
+                    }
+                    if paused {
+                        tracing::info!("sleep timer: paused");
+                        notice.show("Sleep timer: paused. Good night.");
+                    } else {
+                        tracing::info!("sleep timer: ended, nothing playing");
+                        notice.show("Sleep timer ended.");
+                    }
+                }
+            }
+            window.set_sleep_timer_left(sleep.borrow().remaining(now).map(describe).unwrap_or_default().into());
+        })
+    };
+    {
+        let window_weak = window.as_weak();
+        let show_overlay = show_overlay.clone();
+        let last_minutes = last_minutes.clone();
+        window.on_sleep_timer_clicked(move || {
+            if let Some(window) = window_weak.upgrade() {
+                window.set_sleep_timer_minutes(last_minutes.get());
+            }
+            show_overlay("sleep-timer");
+        });
+    }
+    {
+        let sleep = sleep.clone();
+        let ticker = ticker.clone();
+        let notice = notice.clone();
+        let restore_volume = restore_volume.clone();
+        window.on_sleep_timer_started(move |minutes| {
+            let max_minutes = (crate::sleep_timer::MAX.as_secs() / 60) as i32;
+            let minutes = minutes.clamp(1, max_minutes);
+            last_minutes.set(minutes);
+            let now = std::time::Instant::now();
+            // Set again mid-fade: back to the volume set, then the new wait.
+            if sleep.borrow_mut().cancel() {
+                restore_volume();
+            }
+            sleep.borrow_mut().set(Duration::from_secs(minutes as u64 * 60), now);
+            let tick_now = tick.clone();
+            ticker.start(TimerMode::Repeated, WAITING_TICK, move || tick_now());
+            tick();
+            let left = sleep.borrow().remaining(now).map(describe).unwrap_or_default();
+            tracing::info!("sleep timer: pausing in {left}");
+            notice.show(format!("Sleep timer: pausing in {left}."));
+        });
+    }
+    {
+        let window_weak = window.as_weak();
+        let notice = notice.clone();
+        window.on_sleep_timer_turned_off(move || {
+            if sleep.borrow_mut().cancel() {
+                restore_volume();
+            }
+            ticker.stop();
+            if let Some(window) = window_weak.upgrade() {
+                window.set_sleep_timer_left("".into());
+            }
+            notice.show("Sleep timer off.");
+        });
+    }
+}
+
+/// Shares the year in review's summary card, at `area` in the window, as
+/// `how` says: "save" (asks where) or "copy". Says how it went, for under
+/// the card ("" when the save was called off).
+fn share_review(window: &MainWindow, how: &str, area: crate::share_card::Area) -> String {
+    let card = window
+        .window()
+        .take_snapshot()
+        .map_err(|e| e.to_string())
+        .and_then(|shot| {
+            image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec()).ok_or_else(|| "an odd snapshot".to_string())
+        })
+        .and_then(|shot| {
+            crate::share_card::cut_out(&shot, area, window.window().scale_factor()).ok_or_else(|| "the card isn't in view".to_string())
+        });
+    let card = match card {
+        Ok(card) => card,
+        Err(e) => {
+            tracing::warn!("couldn't take the year in review's card: {e}");
+            return format!("Couldn't take the picture: {e}");
+        }
+    };
+    match how {
+        "copy" => match crate::share_card::copy(&card) {
+            Ok(()) => "Copied: paste it anywhere.".into(),
+            Err(e) => {
+                tracing::warn!("couldn't copy the year in review's card: {e}");
+                format!("Couldn't copy it: {e}")
+            }
+        },
+        "save" => {
+            let mut dialog = platform::file_dialog_over(window.window())
+                .set_title("Save the card")
+                .add_filter("PNG image", &["png"])
+                .set_file_name(crate::share_card::file_name(window.get_year_review().year));
+            if let Some(dir) = crate::share_card::downloads_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(path) = dialog.save_file() else { return String::new() };
+            match crate::share_card::save(&card, &path) {
+                Ok(path) => format!("Saved to {}", path.display()),
+                Err(e) => {
+                    tracing::warn!("couldn't save the year in review's card to {}: {e}", path.display());
+                    format!("Couldn't save it: {e}")
+                }
+            }
+        }
+        _ => String::new(),
     }
 }
 
@@ -2719,6 +3474,8 @@ impl TrackPanels {
         // the cover art, which can be large); `poll` shows them.
         *self.lyrics_text.borrow_mut() = None;
         self.set_lyrics(window, None, "");
+        // Every song's lyrics can be edited: a CUE sheet's song keeps them
+        // in its own `.lrc` file (see `engine::write_lyrics`).
         window.set_lyrics_editable(true);
         let path = track.path.clone();
         let results = self.lyrics_results.0.clone();
@@ -3138,7 +3895,8 @@ fn track_info_rows(track: &Track) -> Vec<InfoRow> {
 /// on-screen controls, so both behave identically. Seeks go from the
 /// `clock`, not the window: media keys work while it's minimized, when
 /// the position isn't shown.
-fn apply_media_action(window: &MainWindow, clock: &PlaybackClock, action: MediaAction) {
+/// `shown` is the window showing: the classic one, or a skin's.
+fn apply_media_action(window: &MainWindow, shown: &slint::Window, clock: &PlaybackClock, action: MediaAction) {
     match action {
         MediaAction::Play => window.invoke_menu_play_clicked(),
         MediaAction::Pause => window.invoke_menu_pause_clicked(),
@@ -3155,22 +3913,27 @@ fn apply_media_action(window: &MainWindow, clock: &PlaybackClock, action: MediaA
             window.set_volume(volume);
             window.invoke_volume_changed(volume);
         }
-        MediaAction::Raise => raise(window),
+        MediaAction::ChangeVolume(by) => {
+            let volume = (window.get_volume() + by).clamp(0.0, 1.0);
+            window.set_volume(volume);
+            window.invoke_volume_changed(volume);
+        }
+        MediaAction::Raise => raise(shown),
         MediaAction::Quit => window.invoke_exit_clicked(),
     }
 }
 
-/// Brings the main window to the front, minimized or not. Slint's `show`
+/// Brings the main window (a skin's, when one shows) to the front, minimized or not. Slint's `show`
 /// only maps a hidden window; un-minimizing and focusing it is up to
 /// winit. On Wayland, an app can neither tell it's minimized nor raise
 /// itself outright: it asks the compositor to activate the window, which
 /// restores it -- or, if the compositor won't hand focus over, flags it in
 /// the task bar instead. winit only makes that request when asked for the
 /// user's attention (its `focus_window` does nothing there).
-fn raise(window: &MainWindow) {
+fn raise(window: &slint::Window) {
     use slint::winit_030::WinitWindowAccessor;
     let _ = window.show();
-    window.window().with_winit_window(|winit| {
+    window.with_winit_window(|winit| {
         // `None` on Wayland, which would only warn that it can't.
         if winit.is_minimized() == Some(true) {
             winit.set_minimized(false);
@@ -3190,16 +3953,16 @@ fn raise(window: &MainWindow) {
 /// The main window's native handle where the OS media controls need one
 /// (Windows' SMTC) or it's asked about (`is_cloaked`); `None` elsewhere.
 #[cfg(windows)]
-fn native_window_handle(window: &MainWindow) -> Option<*mut std::ffi::c_void> {
+fn native_window_handle(window: &slint::Window) -> Option<*mut std::ffi::c_void> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match window.window().window_handle().window_handle().ok()?.as_raw() {
+    match window.window_handle().window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
         _ => None,
     }
 }
 
 #[cfg(not(windows))]
-fn native_window_handle(_window: &MainWindow) -> Option<*mut std::ffi::c_void> {
+fn native_window_handle(_window: &slint::Window) -> Option<*mut std::ffi::c_void> {
     None
 }
 
@@ -3229,7 +3992,7 @@ impl LyricsEditor {
         self.window.set_text(text.into());
         self.window.set_status("".into());
         self.window.set_busy(false);
-        let _ = self.window.show();
+        crate::platform::show_in_front(self.window.window());
         self.window.invoke_place_cursor(0);
     }
 
@@ -3664,28 +4427,348 @@ fn drop_label(drop: Drop, target: PanelKind) -> String {
     }
 }
 
+/// View > Layouts: the built-in layouts and the plugins', as menu titles.
+fn show_layout_presets(window: &MainWindow, extensions: &crate::ui_extensions::UiExtensions) {
+    let titles: Vec<slint::SharedString> = extensions.presets().into_iter().map(|preset| preset.title.into()).collect();
+    window.set_layout_presets(ModelRc::from(Rc::new(VecModel::from(titles))));
+}
+
+/// Puts `layout` in the window, keeping what's there now first as the
+/// user's own if it's theirs: View > Layouts > My Layout brings it back.
+/// One of the layouts offered never is. One chosen from View > Layouts and
+/// changed since is only while nothing else is kept: trying the layouts
+/// offered, changed or not, never loses the one the user made.
+pub(crate) fn choose_layout(
+    settings: &RefCell<Settings>,
+    store: &Store,
+    extensions: &crate::ui_extensions::UiExtensions,
+    layout: Layout,
+) {
+    let mut settings = settings.borrow_mut();
+    let offered = extensions.presets().iter().any(|preset| preset.layout == settings.layout);
+    if !offered && (!settings.layout_chosen || settings.own_layout.is_none()) {
+        settings.own_layout = Some(settings.layout.clone());
+    }
+    settings.layout = layout;
+    settings.layout_chosen = true;
+    settings.save(store);
+}
+
+/// View > Layouts (see `show_layout_presets` and `choose_layout`), and
+/// saving the layout to a file or opening one: how a plugin's layout is
+/// made, and tried.
+fn wire_layout_presets(
+    window: &MainWindow,
+    settings: &Rc<RefCell<Settings>>,
+    store: &Rc<Store>,
+    extensions: &Rc<crate::ui_extensions::UiExtensions>,
+    relayout: &Rc<dyn Fn()>,
+    notice: &Rc<StatusNotice>,
+) {
+    show_layout_presets(window, extensions);
+    window.set_has_own_layout(settings.borrow().own_layout.is_some());
+    {
+        let (settings, store, extensions, relayout) = (settings.clone(), store.clone(), extensions.clone(), relayout.clone());
+        let window_weak = window.as_weak();
+        window.on_layout_preset_chosen(move |index| {
+            let preset = usize::try_from(index).ok().and_then(|i| extensions.presets().into_iter().nth(i));
+            let Some(preset) = preset else { return };
+            choose_layout(&settings, &store, &extensions, preset.layout);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_has_own_layout(settings.borrow().own_layout.is_some());
+            }
+            relayout();
+        });
+    }
+    {
+        let (settings, store, relayout) = (settings.clone(), store.clone(), relayout.clone());
+        window.on_own_layout_chosen(move || {
+            let own = settings.borrow().own_layout.clone();
+            if let Some(own) = own {
+                let mut chosen = settings.borrow_mut();
+                chosen.layout = own;
+                chosen.layout_chosen = false;
+                drop(chosen);
+                settings.borrow().save(&store);
+                relayout();
+            }
+        });
+    }
+    {
+        let notice = notice.clone();
+        let settings = settings.clone();
+        let window_weak = window.as_weak();
+        window.on_layout_save_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let chosen = platform::file_dialog_over(window.window())
+                .set_title("Save the layout")
+                .set_file_name("layout.json")
+                .add_filter("Layout", &["json"])
+                .save_file();
+            if let Some(path) = chosen {
+                let json = settings.borrow().layout.to_pretty_json();
+                match std::fs::write(&path, json) {
+                    Ok(()) => notice.show(format!("Layout saved to {}", path.display())),
+                    Err(e) => notice.show(format!("Couldn't save the layout: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let notice = notice.clone();
+        let (settings, store, extensions, relayout) = (settings.clone(), store.clone(), extensions.clone(), relayout.clone());
+        let window_weak = window.as_weak();
+        window.on_layout_open_clicked(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let chosen = platform::file_dialog_over(window.window())
+                .set_title("Open a layout")
+                .add_filter("Layout", &["json"])
+                .pick_file();
+            let Some(path) = chosen else { return };
+            match open_layout_file(&path) {
+                Ok(layout) => {
+                    choose_layout(&settings, &store, &extensions, layout);
+                    window.set_has_own_layout(settings.borrow().own_layout.is_some());
+                    relayout();
+                }
+                Err(e) => notice.show(e),
+            }
+        });
+    }
+}
+
+/// Skins (`crate::skins`): the plugins' skins offered in Preferences >
+/// Appearance, the one chosen shown once the app starts
+/// ([`crate::skins::Skins::show_at_start`]), and why one isn't, if it isn't.
+fn wire_skins(
+    window: &MainWindow,
+    settings_window: &SettingsWindow,
+    settings: &Rc<RefCell<Settings>>,
+    store: &Rc<Store>,
+    extensions: &Rc<crate::ui_extensions::UiExtensions>,
+    notice: &Rc<StatusNotice>,
+) -> Rc<crate::skins::Skins> {
+    let skins = crate::skins::Skins::new(window, settings.clone(), store.clone(), crate::settings::config_dir().join("skin-api"));
+    skins.set_available(extensions.skins());
+    let show_choices = {
+        let (skins, settings_window) = (Rc::downgrade(&skins), settings_window.as_weak());
+        move || {
+            let (Some(skins), Some(settings_window)) = (skins.upgrade(), settings_window.upgrade()) else { return };
+            let available = skins.available();
+            let chosen = skins.chosen();
+            let titles: Vec<slint::SharedString> =
+                std::iter::once("Classic".to_string()).chain(available.iter().map(|s| s.title())).map(Into::into).collect();
+            settings_window.set_skin_choices(ModelRc::from(Rc::new(VecModel::from(titles))));
+            let index = available.iter().position(|s| s.id() == chosen).map_or(0, |i| i + 1);
+            settings_window.set_skin_index(index as i32);
+            settings_window.set_skin_error(skins.error().into());
+        }
+    };
+    show_choices();
+    skins.on_change(show_choices);
+    {
+        let notice = notice.clone();
+        skins.on_error(move |message| {
+            // The first line in the status bar; all of it in Preferences.
+            notice.show(message.lines().next().unwrap_or_default().to_string());
+        });
+    }
+    {
+        let skins = Rc::downgrade(&skins);
+        settings_window.on_skin_chosen(move |index| {
+            let Some(skins) = skins.upgrade() else { return };
+            let id = match usize::try_from(index - 1) {
+                Ok(i) => skins.available().get(i).map(crate::skins::SkinFile::id).unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            skins.choose(&id);
+        });
+    }
+    {
+        let (skins, extensions_weak) = (Rc::downgrade(&skins), Rc::downgrade(extensions));
+        extensions.on_change(move || {
+            if let (Some(skins), Some(extensions)) = (skins.upgrade(), extensions_weak.upgrade()) {
+                skins.set_available(extensions.skins());
+            }
+        });
+    }
+    skins
+}
+
+/// Connects Preferences > Integrations > Last.fm to `crate::lastfm`, and
+/// starts the timer handling its replies (resting while there are none).
+fn wire_lastfm(
+    settings_window: &SettingsWindow,
+    store: Rc<Store>,
+    settings: Rc<RefCell<Settings>>,
+) -> (Rc<crate::lastfm::LastFm>, Rc<Timer>) {
+    use crate::lastfm::{LastFm, Status};
+    // Tests never reach the real Last.fm.
+    #[cfg(not(test))]
+    let transport: Box<dyn crate::lastfm::Transport> = Box::new(crate::lastfm::Http::default());
+    #[cfg(test)]
+    let transport: Box<dyn crate::lastfm::Transport> = Box::new(NoNetwork);
+    let lastfm = LastFm::new(store, settings.clone(), transport, Box::new(platform::open_url));
+    settings_window.set_lastfm_built_in_account(crate::lastfm::has_built_in_account());
+    settings_window.set_lastfm_api_key(settings.borrow().lastfm_api_key.clone().into());
+    settings_window.set_lastfm_api_secret(settings.borrow().lastfm_api_secret.clone().into());
+    let timer = Rc::new(Timer::default());
+    {
+        let weak = settings_window.as_weak();
+        let lastfm_weak = Rc::downgrade(&lastfm);
+        let timer_weak = Rc::downgrade(&timer);
+        lastfm.on_status(move |status: &Status| {
+            if let Some(window) = weak.upgrade() {
+                window.set_lastfm_connected(status.connected);
+                window.set_lastfm_connecting(status.connecting);
+                window.set_lastfm_status(status.text.clone().into());
+            }
+            // Something to wait for: the timer runs until there isn't.
+            if let (Some(timer), Some(lastfm)) = (timer_weak.upgrade(), lastfm_weak.upgrade()) {
+                start_lastfm_timer(&timer, &lastfm);
+            }
+        });
+    }
+    let on = |f: fn(&LastFm)| {
+        let weak = Rc::downgrade(&lastfm);
+        move || {
+            if let Some(lastfm) = weak.upgrade() {
+                f(&lastfm);
+            }
+        }
+    };
+    settings_window.on_lastfm_connect_clicked(on(LastFm::connect));
+    settings_window.on_lastfm_cancel_clicked(on(LastFm::cancel));
+    settings_window.on_lastfm_disconnect_clicked(on(LastFm::disconnect));
+    for secret in [false, true] {
+        let settings = settings.clone();
+        let lastfm = Rc::downgrade(&lastfm);
+        let edited = move |text: slint::SharedString| {
+            {
+                let mut settings = settings.borrow_mut();
+                let field = if secret { &mut settings.lastfm_api_secret } else { &mut settings.lastfm_api_key };
+                *field = text.trim().to_string();
+            }
+            if let Some(lastfm) = lastfm.upgrade() {
+                settings.borrow().save(&lastfm.store());
+                lastfm.account_changed();
+            }
+        };
+        if secret {
+            settings_window.on_lastfm_api_secret_edited(edited);
+        } else {
+            settings_window.on_lastfm_api_key_edited(edited);
+        }
+    }
+    // Plays left waiting from before: sent now.
+    lastfm.poll();
+    start_lastfm_timer(&timer, &lastfm);
+    (lastfm, timer)
+}
+
+/// Polls Last.fm's replies once a second while it has any to wait for.
+fn start_lastfm_timer(timer: &Rc<Timer>, lastfm: &Rc<crate::lastfm::LastFm>) {
+    if timer.running() || !lastfm.wants_poll() {
+        return;
+    }
+    let lastfm = Rc::downgrade(lastfm);
+    let stop = Rc::downgrade(timer);
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(lastfm) = lastfm.upgrade() else { return };
+        lastfm.poll();
+        if !lastfm.wants_poll() {
+            if let Some(timer) = stop.upgrade() {
+                timer.stop();
+            }
+        }
+    });
+}
+
+/// Last.fm in tests: never reached.
+#[cfg(test)]
+struct NoNetwork;
+
+#[cfg(test)]
+impl crate::lastfm::Transport for NoNetwork {
+    fn post(&self, _: &[(String, String)]) -> Result<String, String> {
+        Err("no network in tests".into())
+    }
+}
+
+/// A short notice in the status bar ("Queued: Night Train"), over the
+/// now-playing line for [`StatusNotice::SHOWN_FOR`], then gone: a new one
+/// takes its place and starts the time again. A held one ("Editing
+/// layout: …") stays until released, short notices passing over it.
+pub struct StatusNotice {
+    window: slint::Weak<MainWindow>,
+    timer: Timer,
+    held: Rc<RefCell<slint::SharedString>>,
+}
+
+impl StatusNotice {
+    pub const SHOWN_FOR: Duration = Duration::from_secs(4);
+
+    pub fn new(window: &MainWindow) -> Rc<Self> {
+        Rc::new(Self { window: window.as_weak(), timer: Timer::default(), held: Rc::default() })
+    }
+
+    /// Shows `text` until [`Self::release`], however long that is.
+    pub fn hold(&self, text: impl Into<slint::SharedString>) {
+        *self.held.borrow_mut() = text.into();
+        self.timer.stop();
+        if let Some(window) = self.window.upgrade() {
+            window.set_status_notice(self.held.borrow().clone());
+        }
+    }
+
+    /// Lets go of a held notice: the now-playing line is back.
+    pub fn release(&self) {
+        self.hold(slint::SharedString::default());
+    }
+
+    pub fn show(&self, text: impl Into<slint::SharedString>) {
+        let Some(window) = self.window.upgrade() else { return };
+        window.set_status_notice(text.into());
+        let (window, held) = (self.window.clone(), self.held.clone());
+        self.timer.start(TimerMode::SingleShot, Self::SHOWN_FOR, move || {
+            if let Some(window) = window.upgrade() {
+                window.set_status_notice(held.borrow().clone());
+            }
+        });
+    }
+}
+
+/// A layout file (View > Layouts > Open Layout File), or what's wrong.
+pub(crate) fn open_layout_file(path: &std::path::Path) -> Result<Layout, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    Layout::from_file_json(&text).ok_or_else(|| format!("{} isn't a layout this player can read", path.display()))
+}
+
 /// Connects the layout menus, panel-area resizes and divider drags. The
 /// layout itself lives in `settings` (it's saved with them).
+#[allow(clippy::too_many_arguments)]
 fn wire_layout(
     window: &MainWindow,
+    settings_window: &SettingsWindow,
     engine: &Rc<PlaybackEngine>,
     settings: &Rc<RefCell<Settings>>,
     store: &Rc<Store>,
     track_panels: &Rc<TrackPanels>,
+    extensions: &Rc<crate::ui_extensions::UiExtensions>,
+    notice: &Rc<StatusNotice>,
 ) {
     let slots = Rc::new(VecModel::<PanelSlot>::default());
     let dividers = Rc::new(VecModel::<LayoutDivider>::default());
     window.set_panel_slots(ModelRc::from(slots.clone()));
     window.set_layout_dividers(ModelRc::from(dividers.clone()));
-    window.set_panel_choices(ModelRc::from(Rc::new(VecModel::from(
-        PanelKind::ALL
-            .iter()
-            .map(|kind| PanelChoice {
-                id: kind.id().into(),
-                label: kind.label().into(),
-            })
-            .collect::<Vec<_>>(),
-    ))));
+    // "Replace with…": the built-in panels, then the plugins' (which come
+    // and go with their plugins: see `show_extensions` below).
+    let panel_choices = |extensions: &crate::ui_extensions::UiExtensions| {
+        let kinds = PanelKind::ALL.into_iter().chain(extensions.panels().into_iter().map(|panel| panel.kind));
+        let choices: Vec<PanelChoice> = kinds.map(|kind| PanelChoice { id: kind.id().into(), label: kind.label().into() }).collect();
+        ModelRc::from(Rc::new(VecModel::from(choices)))
+    };
+    window.set_panel_choices(panel_choices(extensions));
     let state = Rc::new(RefCell::new(LayoutState {
         area: (window.get_panel_area_width(), window.get_panel_area_height()),
         placement: Placement::default(),
@@ -3704,12 +4787,23 @@ fn wire_layout(
         let settings = settings.clone();
         let engine = engine.clone();
         let track_panels = track_panels.clone();
+        let extensions = extensions.clone();
         let window_weak = window.as_weak();
         Rc::new(move || {
-            let layout = settings.borrow().layout.clone();
+            let (layout, show_visualizations) = {
+                let settings = settings.borrow();
+                (settings.layout.clone(), settings.show_visualizations)
+            };
             let mut state = state.borrow_mut();
             let (width, height) = state.area;
-            state.placement = layout.place(width, height);
+            // Visualizations off, the bottom becomes one slim bar: no
+            // spectrum; no waveform where there's a seek slider already
+            // (without one, its place stays, as a plain seek bar); and no
+            // cover beside them when the ART tab has it. Their room goes to
+            // the panels above (see `layout::place_hiding`).
+            let hidden = hidden_panels(&layout, show_visualizations);
+            let hidden = hidden.as_slice();
+            state.placement = layout.place_hiding(width, height, hidden);
             sync_model(
                 &slots,
                 state
@@ -3728,6 +4822,7 @@ fn wire_layout(
                             move_side_by_side: moves.axis == Some(Axis::Horizontal),
                             can_move_back: moves.can_move_back,
                             can_move_forward: moves.can_move_forward,
+                            plugin_index: extensions.panel_index(slot.kind).map_or(-1, |i| i as i32),
                         }
                     })
                     .collect(),
@@ -3750,6 +4845,11 @@ fn wire_layout(
                     .collect(),
             );
             if let Some(window) = window_weak.upgrade() {
+                // The year in review's card goes in the title bar, when the
+                // layout has one showing (see `PlaybackButtons`).
+                window.set_now_playing_shown(state.placement.slots.iter().any(|slot| {
+                    slot.kind == PanelKind::NowPlaying && slot.rect.width > 0.0 && slot.rect.height > 0.0
+                }));
                 window.set_tab_strips(ModelRc::from(Rc::new(VecModel::from(
                     state
                         .placement
@@ -3778,7 +4878,8 @@ fn wire_layout(
             // (The spectrum is switched by the event poll, which also knows
             // whether the window can be seen at all.)
             let (waveform, album_art, biography) = (
-                visible(PanelKind::Waveform),
+                // Shown as a plain seek slider when visualizations are off.
+                visible(PanelKind::Waveform) && show_visualizations,
                 // The vinyl's label is the cover too.
                 visible(PanelKind::AlbumArt) || visible(PanelKind::Vinyl),
                 visible(PanelKind::Biography),
@@ -3807,6 +4908,88 @@ fn wire_layout(
         })
     };
     relayout();
+    {
+        let relayout: Rc<dyn Fn()> = relayout.clone();
+        wire_layout_presets(window, settings, store, extensions, &relayout, notice);
+    }
+    {
+        // Plugins' panels came or went: the menus offer them, and a slot
+        // with one finds it (or says its plugin isn't running).
+        let window_weak = window.as_weak();
+        let relayout = relayout.clone();
+        let extensions_weak = Rc::downgrade(extensions);
+        extensions.on_change(move || {
+            let (Some(window), Some(extensions)) = (window_weak.upgrade(), extensions_weak.upgrade()) else { return };
+            window.set_panel_choices(panel_choices(&extensions));
+            show_layout_presets(&window, &extensions);
+            relayout();
+        });
+    }
+
+    // Preferences > Visualizations > Show the waveform and spectrum: off, the
+    // waveform panel is a plain seek slider and the spectrum panel empty,
+    // and neither is worked out (the spectrum's switch is the event poll's).
+    window.set_show_visualizations(settings.borrow().show_visualizations);
+    settings_window.set_show_visualizations(settings.borrow().show_visualizations);
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let relayout = relayout.clone();
+        let window_weak = window.as_weak();
+        settings_window.on_show_visualizations_toggled(move |on| {
+            settings.borrow_mut().show_visualizations = on;
+            settings.borrow().save(&store);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_show_visualizations(on);
+            }
+            relayout();
+        });
+    }
+
+    // The cover behind the focus view: whether, and how much shows.
+    {
+        let settings = settings.borrow();
+        window.set_focus_backdrop(settings.focus_backdrop);
+        window.set_focus_backdrop_opacity(settings.focus_backdrop_opacity as f32 / 100.0);
+        settings_window.set_focus_backdrop(settings.focus_backdrop);
+        settings_window.set_focus_backdrop_opacity(settings.focus_backdrop_opacity as i32);
+    }
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let window_weak = window.as_weak();
+        let settings_window_weak = settings_window.as_weak();
+        settings_window.on_focus_backdrop_toggled(move |on| {
+            settings.borrow_mut().focus_backdrop = on;
+            settings.borrow().save(&store);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_focus_backdrop(on);
+            }
+            // For the opacity's box, which only takes input while it's on.
+            if let Some(settings_window) = settings_window_weak.upgrade() {
+                settings_window.set_focus_backdrop(on);
+            }
+        });
+    }
+    {
+        let settings = settings.clone();
+        let store = store.clone();
+        let window_weak = window.as_weak();
+        let settings_window_weak = settings_window.as_weak();
+        settings_window.on_focus_backdrop_opacity_changed(move |percent| {
+            let range = crate::settings::FOCUS_BACKDROP_OPACITY;
+            let percent = (percent.max(0) as u32).clamp(*range.start(), *range.end());
+            settings.borrow_mut().focus_backdrop_opacity = percent;
+            settings.borrow().save(&store);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_focus_backdrop_opacity(percent as f32 / 100.0);
+            }
+            // Typed past the ends: shown as kept.
+            if let Some(settings_window) = settings_window_weak.upgrade() {
+                settings_window.set_focus_backdrop_opacity(percent as i32);
+            }
+        });
+    }
 
     // Applies a structural edit to the panel at `slot_index`, then saves.
     let edit_slot = {
@@ -3839,6 +5022,7 @@ fn wire_layout(
         });
     }
     {
+        let notice = notice.clone();
         let state = state.clone();
         let window_weak = window.as_weak();
         window.on_layout_edit_toggled(move || {
@@ -3852,14 +5036,12 @@ fn wire_layout(
             if let Some(window) = window_weak.upgrade() {
                 window.set_drop_preview(DropPreview::default());
                 window.set_layout_editing(editing);
-                window.set_status_text(
-                    if editing {
-                        "Editing layout: drag the dividers to resize, right-click a panel to change it."
-                    } else {
-                        "Layout saved."
-                    }
-                    .into(),
-                );
+                if editing {
+                    notice.hold("Editing layout: drag the dividers to resize, right-click a panel to change it.");
+                } else {
+                    notice.release();
+                    notice.show("Layout saved.");
+                }
             }
         });
     }
@@ -4070,6 +5252,7 @@ fn wire_layout(
         });
     }
     {
+        let notice = notice.clone();
         let state = state.clone();
         let settings = settings.clone();
         let store = store.clone();
@@ -4097,9 +5280,7 @@ fn wire_layout(
             settings.borrow_mut().layout.drop_panel(&from, &onto, drop);
             settings.borrow().save(&store);
             relayout();
-            if let Some(window) = window_weak.upgrade() {
-                window.set_status_text(format!("Moved {}.", moved.label()).into());
-            }
+            notice.show(format!("Moved {}.", moved.label()));
         });
     }
     {
@@ -4153,36 +5334,63 @@ const OUT_OF_SIGHT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 /// occlusion events, and minimizing on X11 brings neither -- or, on
 /// Windows, cloaked, as on another virtual desktop, which no event says.
 /// Asking X11 is a round trip to the server, so the answer is kept for a
-/// moment. (Wayland doesn't say; there `FrameWatch` notices instead.)
+/// moment -- for the window it was asked of: the classic window and a
+/// skin's take turns.
 #[derive(Default)]
 struct OutOfSightCheck {
-    last: Cell<Option<(std::time::Instant, bool)>>,
+    /// When it was asked, of which window (its address), and the answer.
+    last: Cell<Option<(std::time::Instant, usize, bool)>>,
 }
 
 impl OutOfSightCheck {
-    fn get(&self, window: &MainWindow) -> bool {
+    fn get(&self, window: &slint::Window) -> bool {
         use slint::winit_030::WinitWindowAccessor;
-        if let Some((at, out_of_sight)) = self.last.get() {
-            if at.elapsed() < OUT_OF_SIGHT_CHECK_INTERVAL {
+        let which = std::ptr::from_ref(window) as usize;
+        if let Some((at, of, out_of_sight)) = self.last.get() {
+            if of == which && at.elapsed() < OUT_OF_SIGHT_CHECK_INTERVAL {
                 return out_of_sight;
             }
         }
-        let out_of_sight = window.window().is_minimized()
+        let out_of_sight = window.is_minimized()
             || window
-                .window()
                 .with_winit_window(|winit| winit.is_minimized())
                 .flatten()
                 .unwrap_or(false)
             || is_cloaked(window);
-        self.last.set(Some((std::time::Instant::now(), out_of_sight)));
+        self.last.set(Some((std::time::Instant::now(), which, out_of_sight)));
         out_of_sight
     }
+}
+
+/// Watches a skin's window as the classic one is watched: every frame
+/// drawn told to `frames`, the GPU's errors survived (see
+/// `report_renderer`), and whether it's covered kept in `occluded`.
+fn watch_skin_window(window: &slint::Window, frames: Rc<FrameWatch>, occluded: Rc<Cell<bool>>) {
+    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+    let result = window.set_rendering_notifier(move |state, api| match state {
+        slint::RenderingState::AfterRendering => frames.drawn(),
+        slint::RenderingState::RenderingSetup => {
+            if let slint::GraphicsAPI::WGPU30 { device, .. } = api {
+                survive_gpu_errors(device);
+            }
+        }
+        _ => {}
+    });
+    if let Err(e) = result {
+        tracing::debug!("skin window: no rendering notifier: {e}");
+    }
+    window.on_winit_window_event(move |_, event| {
+        if let WindowEvent::Occluded(now) = event {
+            occluded.set(*now);
+        }
+        EventResult::Propagate
+    });
 }
 
 /// Whether Windows keeps the window from being shown though it's open --
 /// on another virtual desktop, say.
 #[cfg(windows)]
-fn is_cloaked(window: &MainWindow) -> bool {
+fn is_cloaked(window: &slint::Window) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     let Some(hwnd) = native_window_handle(window) else {
@@ -4202,7 +5410,7 @@ fn is_cloaked(window: &MainWindow) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_cloaked(_window: &MainWindow) -> bool {
+fn is_cloaked(_window: &slint::Window) -> bool {
     false
 }
 
@@ -4228,6 +5436,9 @@ struct Listening {
     /// The play's row in the log, once counted.
     log_id: Option<i64>,
     saved_seconds: i64,
+    /// The play as Last.fm takes it (started now), or `None` for a song it
+    /// wouldn't (see `lastfm::Scrobble::of`).
+    scrobble: Option<crate::lastfm::Scrobble>,
 }
 
 impl Listening {
@@ -4236,7 +5447,9 @@ impl Listening {
 
     fn new(track: &engine::Track) -> Self {
         let m = &track.metadata;
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         Self {
+            scrobble: crate::lastfm::Scrobble::of(track, started),
             play: crate::stats::Play {
                 played_at: 0,
                 path: track.path.to_string_lossy().into_owned(),
@@ -4255,8 +5468,9 @@ impl Listening {
         }
     }
 
-    /// The playback position now, and whether it's playing.
-    fn tick(&mut self, position: Duration, playing: bool, store: &Store) {
+    /// The playback position now, and whether it's playing. `true` the
+    /// moment it counts as a play.
+    fn tick(&mut self, position: Duration, playing: bool, store: &Store) -> bool {
         // Only time that passed while playing: not a seek, not a pause.
         if let Some(last) = self.last_position.replace(position) {
             let step = position.saturating_sub(last);
@@ -4275,6 +5489,7 @@ impl Listening {
                 self.play.seconds = seconds;
                 self.log_id = store.log_play(&self.play);
                 self.saved_seconds = seconds;
+                return true;
             }
             Some(id) if seconds - self.saved_seconds >= Self::SAVE_EVERY => {
                 store.set_play_seconds(id, seconds);
@@ -4282,6 +5497,7 @@ impl Listening {
             }
             _ => {}
         }
+        false
     }
 
     /// The track is over: its last listened time saved.
@@ -4423,7 +5639,7 @@ impl SpectrumDisplay {
 /// Makes `model` hold `rows`, updating changed rows in place when the
 /// length is unchanged so a repeater bound to it keeps its elements (and
 /// their state, like the playlist's scroll position).
-fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+pub(crate) fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() != rows.len() {
         model.set_vec(rows);
         return;
@@ -4743,6 +5959,8 @@ fn apply_event(
             };
             show_loading(window, &title, done, total);
         }
+        // Kept, so it's measured once (see `wire_loudness`).
+        EngineEvent::LoudnessMeasured(known) => store.save_loudness(&known),
         EngineEvent::WaveformReady { index, channels } => {
             if playlist_view_state.borrow().current_index == Some(index) {
                 let paths: Vec<slint::SharedString> =
@@ -4753,7 +5971,10 @@ fn apply_event(
             }
         }
         // Coalesced and applied by the poll timer instead (see `wire`).
-        EngineEvent::SpectrumUpdate { .. } | EngineEvent::OutputDeviceChanged { .. } => {}
+        EngineEvent::SpectrumUpdate { .. }
+        | EngineEvent::StopAfterCurrentChanged(_)
+        | EngineEvent::OutputDeviceChanged { .. }
+        | EngineEvent::QueueUpdated { .. } => {}
     }
 }
 
@@ -4820,9 +6041,8 @@ mod tests {
         let mut listening = Listening::new(&track);
         // A second at a time: counted as a play at half the track (30 s),
         // then saved again at 45 s; quit at 50 s.
-        for second in 0..=50 {
-            listening.tick(Duration::from_secs(second), true, &store);
-        }
+        let counted: Vec<u64> = (0..=50).filter(|&second| listening.tick(Duration::from_secs(second), true, &store)).collect();
+        assert_eq!(counted, [30], "counted once, at half the track");
         let seconds = || store.plays_between(0, i64::MAX).iter().map(|play| play.seconds).collect::<Vec<_>>();
         assert_eq!(seconds(), vec![45]);
         listening.finish(&store);
@@ -4906,5 +6126,88 @@ mod tests {
             waveform_outline_path(&channel),
             "M 0 -0.500 L 1 -1.000 L 1 1.000 L 0 0.250 Z"
         );
+    }
+
+    /// Visualizations off in the default layout: the bottom is one slim
+    /// bar -- the seek slider and the playback options -- with no cover
+    /// beside it (the ART tab still has it), and the panels above get the
+    /// rest. On again, everything is back where it was.
+    #[test]
+    fn visualizations_off_leave_one_slim_bar_at_the_bottom() {
+        let layout = Layout::default_with(true, true);
+        let (width, height) = (1384.0, 724.0);
+        let kinds = |p: &Placement| p.slots.iter().map(|s| s.kind).collect::<Vec<_>>();
+        let slot = |p: &Placement, kind: PanelKind| p.slots.iter().find(|s| s.kind == kind).map(|s| s.rect);
+
+        let off = layout.place_hiding(width, height, &hidden_panels(&layout, false));
+        for gone in [PanelKind::Spectrum, PanelKind::Waveform] {
+            assert!(!kinds(&off).contains(&gone), "{gone:?} still shown");
+        }
+        // The cover is only in the ART tab now, not at the bottom.
+        let covers: Vec<_> = off.slots.iter().filter(|s| s.kind == PanelKind::AlbumArt).collect();
+        assert!(covers.iter().all(|s| s.rect.y < height / 2.0), "a cover still at the bottom");
+        // The seek bar and the playback options share one slim row, both
+        // their usual height, at the very bottom above the status bar.
+        let seek = slot(&off, PanelKind::SeekSlider).unwrap();
+        let options = slot(&off, PanelKind::PlaybackOptions).unwrap();
+        let status = slot(&off, PanelKind::StatusBar).unwrap();
+        assert_eq!(seek.height, 22.0);
+        assert_eq!((options.y, options.height), (seek.y, seek.height));
+        assert!(options.width > 100.0, "the options squeezed: {}", options.width);
+        assert_eq!(seek.y + seek.height, status.y);
+        assert_eq!(status.y + status.height, height);
+        // The playlist above takes everything else.
+        let playlist = slot(&off, PanelKind::Playlist).unwrap();
+        assert_eq!(playlist.y + playlist.height, seek.y);
+
+        let on = layout.place_hiding(width, height, &hidden_panels(&layout, true));
+        assert_eq!(on.slots, layout.place(width, height).slots);
+        assert!(slot(&on, PanelKind::Playlist).unwrap().height + 200.0 < playlist.height);
+    }
+
+    /// A cover that's nowhere else stays when the visualizations go off;
+    /// so does the waveform (as a plain seek bar) without a seek slider.
+    #[test]
+    fn visualizations_off_keep_what_has_nowhere_else_to_be() {
+        let layout = Layout {
+            root: crate::layout::Node::Split {
+                axis: Axis::Vertical,
+                children: [(PanelKind::AlbumArt, 1.0), (PanelKind::Waveform, 0.0), (PanelKind::Spectrum, 0.0)]
+                    .into_iter()
+                    .map(|(kind, weight)| crate::layout::Child {
+                        size: if weight > 0.0 { crate::layout::Size::Weight(weight) } else { crate::layout::Size::Fixed(80.0) },
+                        node: crate::layout::Node::Panel(kind),
+                    })
+                    .collect(),
+            },
+            version: crate::layout::LAYOUT_VERSION,
+        };
+        assert_eq!(hidden_panels(&layout, false), [PanelKind::Spectrum]);
+        assert!(hidden_panels(&layout, true).is_empty());
+
+        // A cover of its own beside the playlist, with an ART tab too: it
+        // stays.
+        use crate::layout::{Child, Node, Size};
+        let layout = Layout {
+            root: Node::Split {
+                axis: Axis::Vertical,
+                children: vec![
+                    Child {
+                        size: Size::Weight(1.0),
+                        node: Node::Split {
+                            axis: Axis::Horizontal,
+                            children: vec![
+                                Child { size: Size::Weight(1.0), node: Node::Tabs { tabs: vec![Node::Panel(PanelKind::AlbumArt)], active: 0 } },
+                                Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::Playlist) },
+                                Child { size: Size::Weight(1.0), node: Node::Panel(PanelKind::AlbumArt) },
+                            ],
+                        },
+                    },
+                    Child { size: Size::Fixed(80.0), node: Node::Panel(PanelKind::Spectrum) },
+                ],
+            },
+            version: crate::layout::LAYOUT_VERSION,
+        };
+        assert_eq!(hidden_panels(&layout, false), [PanelKind::Spectrum]);
     }
 }

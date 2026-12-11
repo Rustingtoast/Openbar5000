@@ -1,35 +1,18 @@
 // The main window's modal overlays (see `app::wiring`, "Overlays"): the
-// first-start welcome, what's new in a release, and the year in review
-// with its announcement. One shows at a time; each closes with Esc or a
-// click outside it, and the next waiting takes its place.
+// first-start welcome, what's new in a release, and the year in review's
+// announcement (the review itself: `year_review.slint`). One shows at a
+// time; each closes with Esc or (but the welcome) a click outside it, and
+// the next waiting takes its place.
 
-import { Button } from "std-widgets.slint";
+import { Button, LineEdit, SpinBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { StatRow } from "stats_window.slint";
 
-/// The year in review's figures (see `app::stats`).
-export struct YearReview {
-    year: int,
-    minutes: string,
-    plays: string,
-    songs: string,
-    artists: string,
-    top-song: string,
-    top-song-by: string,
-    top-song-plays: string,
-    top-artist: string,
-    top-artist-plays: string,
-    genres: [StatRow],
-    top-songs: [StatRow],
-    mood: string,
-    busiest-day: string,
-    busiest-month: string,
-}
-
-/// What's new in a release: a feature and a line or two about it.
+/// What's new in a release: a feature, a line or two about it, and its
+/// picture's name ("" for none; see `WhatsNewOverlay.picture`).
 export struct WhatsNewItem {
     title: string,
     text: string,
+    picture: string,
 }
 
 /// A small holographic card with a sparkle: the year in review.
@@ -65,7 +48,7 @@ export component ShinyCard inherits Rectangle {
 
 /// The dimmed backdrop and the card on it, for every overlay: a click on
 /// the backdrop or Esc closes it.
-component Modal inherits Rectangle {
+export component Modal inherits Rectangle {
     callback dismissed();
     /// Keys other than Esc, for the overlay to use.
     callback key(KeyEvent) -> EventResult;
@@ -73,11 +56,16 @@ component Modal inherits Rectangle {
     in property <length> card-height: 520px;
     in property <brush> card-background: Theme.bg-raised;
     in property <length> card-radius: 16px;
+    /// Whether a click beside the card closes it (Esc always does).
+    in property <bool> backdrop-closes: true;
 
     background: #000000a0;
-    // The backdrop: clicking it closes.
+    // The backdrop: clicking it closes (if it may), and catches clicks
+    // meant for nothing else either way.
     TouchArea {
-        clicked => { root.dismissed(); }
+        clicked => {
+            if root.backdrop-closes { root.dismissed(); }
+        }
         scroll-event(event) => { return accept; }
     }
     keys := FocusScope {
@@ -103,164 +91,6 @@ component Modal inherits Rectangle {
         // Clicks on the card stay on it.
         TouchArea {}
         @children
-    }
-}
-
-/// Year in review: one slide after another, Wrapped-style. Click (or →)
-/// for the next, ← for the one before.
-export component YearReviewOverlay inherits Rectangle {
-    in property <YearReview> review;
-    callback closed();
-
-    property <int> slide: 0;
-    property <int> slides: 7;
-    property <[brush]> backgrounds: [
-        @linear-gradient(160deg, #3a1c71 0%, #d76d77 55%, #ffaf7b 100%),
-        @linear-gradient(160deg, #0f2027 0%, #2c5364 55%, #1db954 100%),
-        @linear-gradient(160deg, #42275a 0%, #734b6d 50%, #ff6f91 100%),
-        @linear-gradient(160deg, #141e30 0%, #243b55 50%, #6dd5ed 100%),
-        @linear-gradient(160deg, #1f1c2c 0%, #928dab 100%),
-        @linear-gradient(160deg, #0b486b 0%, #f56217 100%),
-        @linear-gradient(160deg, #3a1c71 0%, #c79bff 50%, #ffd36e 100%),
-    ];
-    function next() {
-        if root.slide + 1 < root.slides { root.slide += 1; } else { root.closed(); }
-    }
-    function back() {
-        if root.slide > 0 { root.slide -= 1; }
-    }
-
-    modal := Modal {
-        card-width: 400px;
-        card-height: 600px;
-        card-background: root.backgrounds[root.slide];
-        dismissed => { root.closed(); }
-        key(event) => {
-            if event.text == Key.RightArrow || event.text == " " || event.text == Key.Return { root.next(); return accept; }
-            if event.text == Key.LeftArrow { root.back(); return accept; }
-            return reject;
-        }
-
-        // Thirds to click: the left one back, the rest on.
-        TouchArea {
-            clicked => {
-                if self.mouse-x < self.width / 3 { root.back(); } else { root.next(); }
-            }
-        }
-
-        // Progress, as stories show it.
-        HorizontalLayout {
-            y: 12px;
-            height: 4px;
-            padding-left: 14px;
-            padding-right: 14px;
-            spacing: 4px;
-            for i in root.slides: Rectangle {
-                border-radius: 2px;
-                background: i <= root.slide ? #ffffffee : #ffffff55;
-            }
-        }
-
-        VerticalLayout {
-            padding: 28px;
-            padding-top: 40px;
-            spacing: 14px;
-            alignment: center;
-
-            if root.slide == 0: VerticalLayout {
-                spacing: 10px;
-                Text { text: "Your"; font-size: 26px; color: #ffffffcc; font-weight: 600; }
-                Text { text: root.review.year; font-size: 72px; font-weight: 900; color: white; }
-                Text { text: "in music"; font-size: 30px; font-weight: 800; color: white; }
-                Rectangle { height: 18px; }
-                Text { text: root.review.minutes; font-size: 44px; font-weight: 900; color: #ffe08a; wrap: word-wrap; }
-                Text { text: "minutes of music, over " + root.review.plays + " plays."; font-size: 16px; color: white; wrap: word-wrap; }
-            }
-            if root.slide == 1: VerticalLayout {
-                spacing: 10px;
-                Text { text: "Your song of the year"; font-size: 18px; color: #ffffffcc; font-weight: 600; }
-                Text { text: root.review.top-song; font-size: 34px; font-weight: 900; color: white; wrap: word-wrap; }
-                Text { text: root.review.top-song-by; font-size: 18px; color: white; wrap: word-wrap; }
-                Rectangle { height: 10px; }
-                Text { text: root.review.top-song-plays; font-size: 16px; color: #b6ffcf; wrap: word-wrap; }
-            }
-            if root.slide == 2: VerticalLayout {
-                spacing: 10px;
-                Text { text: "Your artist of the year"; font-size: 18px; color: #ffffffcc; font-weight: 600; }
-                Text { text: root.review.top-artist; font-size: 38px; font-weight: 900; color: white; wrap: word-wrap; }
-                Text { text: root.review.top-artist-plays; font-size: 16px; color: white; wrap: word-wrap; }
-                Rectangle { height: 10px; }
-                Text { text: "Out of " + root.review.artists + " artists you listened to."; font-size: 15px; color: #ffd6e3; wrap: word-wrap; }
-            }
-            if root.slide == 3: VerticalLayout {
-                spacing: 10px;
-                Text { text: "Your sound"; font-size: 30px; font-weight: 900; color: white; }
-                if root.review.genres.length == 0: Text {
-                    text: "Your songs don't have their genres tagged -- add them in Properties, and next year shows your sound.";
-                    color: white;
-                    wrap: word-wrap;
-                }
-                for genre[i] in root.review.genres: VerticalLayout {
-                    spacing: 3px;
-                    HorizontalLayout {
-                        Text { text: (i + 1) + ". " + genre.name; font-size: 17px; font-weight: 700; color: white; horizontal-stretch: 1; overflow: elide; }
-                        Text { text: genre.value; font-size: 13px; color: #ffffffcc; }
-                    }
-                    Rectangle {
-                        height: 6px;
-                        border-radius: 3px;
-                        background: #ffffff33;
-                        Rectangle { x: 0; width: parent.width * genre.share; border-radius: 3px; background: #6dd5ed; }
-                    }
-                }
-            }
-            if root.slide == 4: VerticalLayout {
-                spacing: 10px;
-                Text { text: "Your top 5"; font-size: 30px; font-weight: 900; color: white; }
-                for song[i] in root.review.top-songs: HorizontalLayout {
-                    spacing: 10px;
-                    Text { text: i + 1; font-size: 26px; font-weight: 900; color: #ffffffaa; width: 26px; }
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: song.name; font-size: 16px; font-weight: 700; color: white; overflow: elide; }
-                        Text { text: song.by; font-size: 12px; color: #ffffffcc; overflow: elide; }
-                    }
-                }
-            }
-            if root.slide == 5: VerticalLayout {
-                spacing: 10px;
-                Text { text: "You're a"; font-size: 20px; color: #ffffffcc; font-weight: 600; }
-                Text { text: root.review.mood; font-size: 40px; font-weight: 900; color: white; wrap: word-wrap; }
-                Rectangle { height: 10px; }
-                Text { text: root.review.busiest-month; font-size: 16px; color: white; wrap: word-wrap; }
-                Text { text: root.review.busiest-day; font-size: 16px; color: white; wrap: word-wrap; }
-            }
-            if root.slide == 6: VerticalLayout {
-                spacing: 12px;
-                HorizontalLayout { alignment: center; ShinyCard { width: 72px; height: 96px; } }
-                Rectangle { height: 8px; }
-                Text { text: "Thanks for listening"; font-size: 30px; font-weight: 900; color: white; horizontal-alignment: center; wrap: word-wrap; }
-                Text {
-                    text: root.review.songs + " songs, " + root.review.artists + " artists, " + root.review.minutes + " minutes. Here's to next year's.";
-                    font-size: 15px;
-                    color: white;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: center;
-                    Button { text: "Close"; clicked => { root.closed(); } }
-                }
-            }
-        }
-
-        Text {
-            x: parent.width - self.preferred-width - 14px;
-            y: parent.height - self.preferred-height - 12px;
-            text: root.slide + 1 < root.slides ? "Click for more \u{203a}" : "";
-            font-size: 11px;
-            color: #ffffffaa;
-        }
     }
 }
 
@@ -294,7 +124,7 @@ export component ReviewAnnounceOverlay inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: "See it again any time until the end of January: click the shiny card by the playback buttons, or View \u{203a} Year in Review.";
+                text: "See it again any time until the end of January: click the shiny card by the playback buttons, or View \u{203a} Year in Review \u{203a} " + root.year + ".";
                 font-size: 12px;
                 color: Theme.text-muted;
                 horizontal-alignment: center;
@@ -310,55 +140,164 @@ export component ReviewAnnounceOverlay inherits Rectangle {
     }
 }
 
-/// What's new in this release, shown once after updating to it.
+/// What's new in this release, shown once after updating to it: a tab per
+/// feature down the side, its picture and words beside them.
 export component WhatsNewOverlay inherits Rectangle {
     in property <string> version;
     in property <[WhatsNewItem]> items;
     callback closed();
 
+    property <int> current: 0;
+    property <WhatsNewItem> shown: root.items[root.current];
+
+    /// The pictures the notes name (`app::release_notes`; a test there
+    /// checks each is here).
+    pure function picture(name: string) -> image {
+        return name == "queue" ? @image-url("assets/whats-new/queue.jpg")
+            : name == "focus" ? @image-url("assets/whats-new/focus.jpg")
+            : name == "lyrics" ? @image-url("assets/whats-new/lyrics.jpg")
+            : name == "layouts" ? @image-url("assets/whats-new/layouts.jpg")
+            : name == "plugins" ? @image-url("assets/whats-new/plugins.jpg")
+            : name == "skins" ? @image-url("assets/whats-new/skins.jpg")
+            : name == "year-review" ? @image-url("assets/whats-new/year-review.jpg")
+            : name == "docs" ? @image-url("assets/whats-new/docs.jpg")
+            : @image-url("");
+    }
+
+    function go(by: int) {
+        root.current = Math.clamp(root.current + by, 0, root.items.length - 1);
+    }
+
     Modal {
-        card-width: 520px;
-        // As tall as the notes need, up to a point (then they scroll).
-        card-height: Math.min(720px, 150px + root.items.length * 62px);
+        card-width: 820px;
+        card-height: 560px;
         dismissed => { root.closed(); }
-        VerticalLayout {
-            padding: 22px;
-            spacing: 12px;
-            Text { text: "New in " + root.version; font-size: 22px; font-weight: 800; color: Theme.text-primary; }
-            Flickable {
-                vertical-stretch: 1;
-                content-height: list.preferred-height;
-                list := VerticalLayout {
-                    width: parent.width;
-                    spacing: 12px;
-                    alignment: start;
-                    for item in root.items: HorizontalLayout {
-                        spacing: 10px;
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            y: 6px;
-                            border-radius: 4px;
-                            background: Theme.accent;
-                        }
-                        VerticalLayout {
+        key(event) => {
+            if event.text == Key.DownArrow || event.text == Key.RightArrow { root.go(1); return accept; }
+            if event.text == Key.UpArrow || event.text == Key.LeftArrow { root.go(-1); return accept; }
+            reject
+        }
+        HorizontalLayout {
+            // The tabs.
+            Rectangle {
+                width: 220px;
+                background: Theme.bg-sunken;
+                VerticalLayout {
+                    padding: 18px;
+                    padding-right: 10px;
+                    spacing: 4px;
+                    Text {
+                        text: "New in " + root.version;
+                        font-size: 20px;
+                        font-weight: 800;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 8px; }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: tabs.preferred-height;
+                        tabs := VerticalLayout {
+                            width: parent.width;
                             spacing: 2px;
-                            Text { text: item.title; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
-                            Text { text: item.text; color: Theme.text-muted; wrap: word-wrap; font-size: 12px; }
+                            alignment: start;
+                            for item[i] in root.items: Rectangle {
+                                height: label.preferred-height + 14px;
+                                border-radius: 6px;
+                                background: i == root.current ? Theme.accent.transparentize(0.8) : tab-touch.has-hover ? Theme.text-muted.transparentize(0.88) : transparent;
+                                accessible-role: tab;
+                                accessible-label: item.title;
+                                accessible-item-selected: i == root.current;
+                                accessible-action-default => { root.current = i; }
+                                Rectangle {
+                                    x: 0;
+                                    width: 3px;
+                                    height: parent.height - 12px;
+                                    border-radius: 1.5px;
+                                    background: i == root.current ? Theme.accent : transparent;
+                                }
+                                label := Text {
+                                    x: 12px;
+                                    width: parent.width - 18px;
+                                    text: item.title;
+                                    color: i == root.current ? Theme.text-primary : Theme.text-muted;
+                                    font-weight: i == root.current ? 700 : 400;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                tab-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.current = i; }
+                                }
+                            }
                         }
                     }
                 }
             }
-            HorizontalLayout {
-                alignment: end;
-                Button { text: "Got it"; primary: true; clicked => { root.closed(); } }
+            // The feature.
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                if root.shown.picture != "": Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 120px;
+                    border-radius: 10px;
+                    background: #0c0c0e;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.picture(root.shown.picture);
+                        image-fit: contain;
+                        accessible-role: image;
+                        accessible-label: root.shown.title;
+                    }
+                }
+                Text {
+                    text: root.shown.title;
+                    font-size: 20px;
+                    font-weight: 800;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+                if root.shown.picture != "": Text {
+                    text: root.shown.text;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                // Without a picture, the words take its room (and scroll if
+                // they need more).
+                if root.shown.picture == "": Flickable {
+                    vertical-stretch: 1;
+                    content-height: words.preferred-height;
+                    words := Text {
+                        width: parent.width;
+                        text: root.shown.text;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: (root.current + 1) + " / " + root.items.length;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.current > 0: Button { text: "Back"; clicked => { root.go(-1); } }
+                    if root.current + 1 < root.items.length: Button { text: "Next"; clicked => { root.go(1); } }
+                    Button { text: "Got it"; primary: true; clicked => { root.closed(); } }
+                }
             }
         }
     }
 }
 
 /// The first start: what the app does, page by page, with a picture of
-/// each. Skip (top right) ends it at once.
+/// each. Skip (top right) ends it at once; a click beside it doesn't (it's
+/// easily missed), only Skip, finishing or Esc.
 export component WelcomeOverlay inherits Rectangle {
     callback closed();
 
@@ -371,27 +310,33 @@ export component WelcomeOverlay inherits Rectangle {
         },
         {
             title: "Your music, your way",
-            text: "Drop files or folders in, or add your music folders under Preferences \u{203a} Media Library -- they're kept up to date. Playlists live in the playlist manager; right-click a song for much more.",
+            text: "Drop files or folders in, or add your music folders under Preferences \u{203a} Media Library -- they're kept up to date. Playlists live in the playlist manager; right-click a song to Play Next, Add to Queue and much more.",
             image: @image-url("assets/welcome/playlist.jpg"),
         },
         {
+            title: "Up next, and the focus view",
+            text: "The queue button by the progress bar shows what plays next. Beside it, the focus view: a big, quiet view of the song with its cover, record or lyrics, and the queue at the side.",
+            image: @image-url("assets/whats-new/focus.jpg"),
+        },
+        {
             title: "Records and lyrics",
-            text: "The VNL panel puts the album on a turntable -- give each record its own colour or picture under Customize Vinyl. The LYR panel follows the song, with a scroll look if you like.",
+            text: "The VNL panel puts the album on a turntable -- give each record its own colour or picture under Customize Vinyl. The LYR panel follows the song, in the look you like: a scroll, a prompter, a big LCD or a segment display.",
             image: @image-url("assets/welcome/vinyl.jpg"),
         },
         {
             title: "Arrange it all",
-            text: "View \u{203a} Edit Layout: move, split, resize and swap panels -- the spectrum, waveform, equalizer, artist info and more. Panels you don't use cost nothing.",
+            text: "View \u{203a} Layouts has ready-made layouts to start from; View \u{203a} Edit Layout moves, splits, resizes and swaps panels -- the spectrum, waveform, equalizer, queue and more. Panels you don't use cost nothing.",
             image: @image-url("assets/welcome/layout.jpg"),
         },
         {
             title: "Make it yours",
-            text: "Themes (or your own, as CSS), app icons with holiday looks, and your listening stats with a year in review each December. All in Preferences and the View menu.",
+            text: "Themes (or your own, as CSS), app icons with holiday looks, and your listening stats with a year in review each December. Plugins add more: panels, layouts, themes and effects, in the Plugins menu.",
             image: @image-url("assets/welcome/themes.jpg"),
         },
     ];
 
     Modal {
+        backdrop-closes: false;
         card-width: 640px;
         card-height: 560px;
         dismissed => { root.closed(); }
@@ -455,6 +400,219 @@ export component WelcomeOverlay inherits Rectangle {
                     clicked => {
                         if root.page + 1 < root.pages.length { root.page += 1; } else { root.closed(); }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A ready-made time in the sleep timer: lit while it's what's set.
+component TimeChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 30px;
+    horizontal-stretch: 1;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.text-muted.transparentize(0.6);
+    background: root.selected ? Theme.accent.transparentize(0.8) : touch.has-hover ? Theme.text-primary.transparentize(0.92) : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.text;
+        color: root.selected ? Theme.text-primary : Theme.text-muted;
+        font-weight: root.selected ? 700 : 400;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Playback > Sleep Timer...: how long until the music fades out and
+/// pauses, up to 12 hours (see `app::sleep_timer`).
+export component SleepTimerOverlay inherits Rectangle {
+    /// How long is left, when it's set already ("" when it isn't).
+    in property <string> left;
+    /// What the fields start at, in minutes.
+    in property <int> start-minutes: 30;
+    /// Set, for this many minutes.
+    callback started(int);
+    callback turn-off();
+    callback closed();
+
+    property <int> hours: Math.floor(root.start-minutes / 60);
+    property <int> minutes: Math.mod(root.start-minutes, 60);
+    property <int> total: root.hours * 60 + root.minutes;
+    // Twelve hours is as long as it goes.
+    changed hours => { if root.hours >= 12 { root.minutes = 0; } }
+
+    function pick(minutes: int) {
+        root.hours = Math.floor(minutes / 60);
+        root.minutes = Math.mod(minutes, 60);
+    }
+
+    Modal {
+        card-width: 420px;
+        // As tall as what's in it: the text wraps differently with another
+        // font or scale, so a fixed height cut the buttons off.
+        card-height: content.preferred-height;
+        dismissed => { root.closed(); }
+        key(event) => {
+            if event.text == Key.Return && root.total > 0 {
+                root.started(root.total);
+                return accept;
+            }
+            return reject;
+        }
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text {
+                text: "Sleep timer";
+                font-size: 20px;
+                font-weight: 800;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: root.left != ""
+                    ? "On: pausing in " + root.left + ". Set a new time, or turn it off."
+                    : "The music fades out and pauses after this long (up to 12 hours):";
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            // The time, first and in the middle: typed or stepped.
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                SpinBox {
+                    width: 110px;
+                    minimum: 0;
+                    maximum: 12;
+                    value <=> root.hours;
+                    accessible-label: "Hours";
+                }
+                Text { text: "h"; color: Theme.text-muted; vertical-alignment: center; }
+                Rectangle { width: 10px; }
+                SpinBox {
+                    width: 110px;
+                    minimum: 0;
+                    maximum: root.hours >= 12 ? 0 : 59;
+                    step-size: 5;
+                    value <=> root.minutes;
+                    accessible-label: "Minutes";
+                }
+                Text { text: "min"; color: Theme.text-muted; vertical-alignment: center; }
+            }
+            // Under it, set apart: the usual times, one click each.
+            HorizontalLayout {
+                spacing: 10px;
+                padding-top: 4px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Rectangle { height: 1px; background: Theme.text-muted.transparentize(0.65); }
+                }
+                Text {
+                    text: "Quick pick";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Rectangle { height: 1px; background: Theme.text-muted.transparentize(0.65); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                TimeChip { text: "15 min"; selected: root.total == 15; clicked => { root.pick(15); } }
+                TimeChip { text: "30 min"; selected: root.total == 30; clicked => { root.pick(30); } }
+                TimeChip { text: "45 min"; selected: root.total == 45; clicked => { root.pick(45); } }
+                TimeChip { text: "1 h"; selected: root.total == 60; clicked => { root.pick(60); } }
+                TimeChip { text: "2 h"; selected: root.total == 120; clicked => { root.pick(120); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px;
+                if root.left != "": Button { text: "Turn Off"; clicked => { root.turn-off(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Cancel"; clicked => { root.closed(); } }
+                Button {
+                    text: root.left != "" ? "Set New Time" : "Start";
+                    primary: true;
+                    enabled: root.total > 0;
+                    clicked => { root.started(root.total); }
+                }
+            }
+        }
+    }
+}
+
+/// Rename by Tags (a song's right-click): a pattern, what it makes of the
+/// first few songs' names, and Rename.
+export component RenameOverlay inherits Rectangle {
+    /// "Rename 12 files by their tags".
+    in property <string> heading;
+    in-out property <string> pattern;
+    /// What the pattern makes of the first few names, or what's wrong.
+    in property <string> preview;
+    /// The fields a pattern can use.
+    in property <string> fields;
+    callback pattern-edited(string);
+    callback renamed(string);
+    callback closed();
+
+    Modal {
+        card-width: 620px;
+        card-height: content.preferred-height;
+        dismissed => { root.closed(); }
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text {
+                text: root.heading;
+                font-size: 20px;
+                font-weight: 800;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: "Each file is renamed in its folder, its extension kept. A part in [ ] is left out when a field in it is empty. Fields: " + root.fields;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            pattern-edit := LineEdit {
+                text <=> root.pattern;
+                edited(text) => { root.pattern-edited(text); }
+                accepted(text) => { root.renamed(text); }
+                init => { self.focus(); }
+            }
+            Rectangle {
+                background: Theme.bg-base;
+                border-radius: 8px;
+                min-height: 120px;
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.preview;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button {
+                    text: "Cancel";
+                    clicked => { root.closed(); }
+                }
+                Button {
+                    text: "Rename";
+                    primary: true;
+                    clicked => { root.renamed(root.pattern); }
                 }
             }
         }

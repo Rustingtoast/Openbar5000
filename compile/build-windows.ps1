@@ -24,14 +24,65 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 Write-Host "==> Building Openbar5000 (release) for Windows..."
 Push-Location $RepoRoot
 try {
-    cargo build --release --locked -p app
+    cargo build --release --locked -p app --bin openbar5000
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "cargo build failed (exit code $LASTEXITCODE)."
+        exit 1
+    }
 }
 finally {
     Pop-Location
 }
 
+$Exe = Join-Path $RepoRoot "target\release\openbar5000.exe"
+
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-Copy-Item (Join-Path $RepoRoot "target\release\openbar5000.exe") (Join-Path $DistDir "openbar5000.exe") -Force
+Get-ChildItem -Path $DistDir -Filter *.dll | Remove-Item -Force
+Copy-Item $Exe (Join-Path $DistDir "openbar5000.exe") -Force
+
+# The program must start on a fresh Windows, which has no Visual C++
+# runtime (MSVCP140.dll and the like): the DLLs it needs go next to it, and
+# into the installer ("app-local" deployment, which Microsoft allows for
+# these redistributable files). dumpbin lists what it needs; the DLLs come
+# from the Visual Studio build tools the Rust MSVC toolchain needs anyway.
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $VsWhere)) {
+    Write-Error "vswhere.exe not found: install the Visual Studio build tools (C++ workload)."
+    exit 1
+}
+$DumpBin = & $VsWhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+# The newest redistributable files only: they must be at least as new as
+# the build tools that made the program (an older MSVCP140.dll can lack
+# what it calls). Visual Studio keeps older versions' folders around too,
+# and Spectre-mitigated copies, which the official redistributable doesn't
+# install.
+$CrtDirs = & $VsWhere -latest -products * -find "VC\Redist\MSVC\**\x64\Microsoft.VC*.CRT" |
+    Where-Object { $_ -notmatch '\\onecore\\|\\debug_nonredist\\|\\spectre\\' -and $_ -match '\\MSVC\\(\d+(\.\d+)+)\\' } |
+    Sort-Object { [version]([regex]::Match($_, '\\MSVC\\(\d+(\.\d+)+)\\').Groups[1].Value) } -Descending |
+    Select-Object -First 1
+if (-not $DumpBin -or -not $CrtDirs) {
+    Write-Error "dumpbin or the Visual C++ redistributable files weren't found in the Visual Studio build tools."
+    exit 1
+}
+$Needed = & $DumpBin /nologo /dependents $Exe |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -match '^(msvcp|vcruntime|concrt|vccorlib)\d.*\.dll$' }
+foreach ($Dll in $Needed) {
+    $Found = $CrtDirs | ForEach-Object { Join-Path $_ $Dll } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Found) {
+        Write-Error "openbar5000.exe needs $Dll, which isn't among the Visual C++ redistributable files ($($CrtDirs -join ', '))."
+        exit 1
+    }
+    Copy-Item $Found $DistDir -Force
+    Write-Host "==> Runtime: $Dll (from $Found)"
+}
+# vcruntime140.dll loads vcruntime140_1.dll itself, without the program
+# listing it: it goes along whenever its partner does.
+if ($Needed -contains "VCRUNTIME140.dll" -or $Needed -contains "vcruntime140.dll") {
+    $Extra = $CrtDirs | ForEach-Object { Join-Path $_ "vcruntime140_1.dll" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($Extra) { Copy-Item $Extra $DistDir -Force; Write-Host "==> Runtime: vcruntime140_1.dll" }
+}
+
 Write-Host "==> Binary: $DistDir\openbar5000.exe"
 
 if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {

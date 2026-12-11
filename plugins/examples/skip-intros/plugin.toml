@@ -1,0 +1,8 @@
+id = "skip-intros"
+name = "Skip Intros"
+version = "1.0.0"
+author = "Openbar5000"
+description = "Remembers where a song's intro ends and starts there next time."
+api = 1
+permissions = ["tracks", "playback", "menu"]
+script = "main.lua"

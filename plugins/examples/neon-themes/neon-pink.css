@@ -1,0 +1,14 @@
+/* Neon Pink: a theme from a plugin, written like any Openbar5000 CSS theme
+   (see Preferences > Appearance > Download Example CSS). */
+:root {
+  --theme-name: "Neon Pink";
+  --bg-base: #120a18;
+  --bg-raised: #1a0f22;
+  --bg-sunken: #0b0610;
+  --text-primary: #fbe9ff;
+  --text-muted: #a98bb5;
+  --accent: #ff3ea5;
+  --accent-text: #120a18;
+  --waveform-unplayed: #3c2648;
+  --spectrum-bar: #34203f;
+}

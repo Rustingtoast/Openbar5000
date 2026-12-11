@@ -2,10 +2,13 @@
 //! the system's default output (and its changes); picking a device sticks
 //! to it, falling back to the default while it's unplugged. The switching
 //! itself happens in the engine (`EngineCommand::SetOutputDevice`).
+//!
+//! Also even loudness across songs (see [`wire_loudness`]) and crossfading
+//! (see [`wire_crossfade`]).
 
 use crate::settings::Settings;
 use crate::store::Store;
-use engine::{EngineCommand, OutputDeviceInfo, PlaybackEngine};
+use engine::{CrossfadeSettings, EngineCommand, LoudnessMode, OutputDeviceInfo, PlaybackEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -77,6 +80,79 @@ fn list_devices() -> Listing {
     (engine::output_devices(), engine::default_output_device().map(|d| d.name))
 }
 
+/// The modes in Preferences > Output's "Even out" box, in its order.
+const LOUDNESS_MODES: [LoudnessMode; 3] = [LoudnessMode::Off, LoudnessMode::Track, LoudnessMode::Album];
+
+/// Even loudness: the engine told the saved mode and every song measured
+/// before (before any song plays, so the first is already at its level),
+/// and the box in Preferences.
+fn wire_loudness(preferences: &SettingsWindow, engine: &Rc<PlaybackEngine>, store: &Rc<Store>, settings: &Rc<RefCell<Settings>>) {
+    let mode = settings.borrow().loudness;
+    engine.send(EngineCommand::SetLoudnessMode(mode));
+    engine.send(EngineCommand::KnownLoudness(store.known_loudness()));
+    preferences.set_loudness_index(LOUDNESS_MODES.iter().position(|m| *m == mode).unwrap_or(1) as i32);
+    let (engine, store, settings) = (engine.clone(), store.clone(), settings.clone());
+    preferences.on_loudness_chosen(move |index| {
+        let Some(&mode) = usize::try_from(index).ok().and_then(|i| LOUDNESS_MODES.get(i)) else {
+            return;
+        };
+        settings.borrow_mut().loudness = mode;
+        settings.borrow().save(&store);
+        engine.send(EngineCommand::SetLoudnessMode(mode));
+    });
+}
+
+/// The engine's crossfade settings from the saved ones.
+pub(crate) fn crossfade_settings(settings: &Settings) -> CrossfadeSettings {
+    // Off: no fade (the length is kept for turning it on again).
+    let seconds = if settings.crossfade { settings.crossfade_seconds as f32 } else { 0.0 };
+    CrossfadeSettings { seconds, within_albums: settings.crossfade_within_albums }
+}
+
+/// Crossfading: the engine told the saved settings (before any song plays),
+/// and Preferences' switch, fade length and same-album box.
+fn wire_crossfade(preferences: &SettingsWindow, engine: &Rc<PlaybackEngine>, store: &Rc<Store>, settings: &Rc<RefCell<Settings>>) {
+    engine.send(EngineCommand::SetCrossfade(crossfade_settings(&settings.borrow())));
+    preferences.set_crossfade_max_seconds(engine::MAX_CROSSFADE_SECONDS as i32);
+    preferences.set_crossfade(settings.borrow().crossfade);
+    preferences.set_crossfade_seconds(settings.borrow().crossfade_seconds as i32);
+    preferences.set_crossfade_within_albums(settings.borrow().crossfade_within_albums);
+    let apply = {
+        let (engine, store, settings) = (engine.clone(), store.clone(), settings.clone());
+        move || {
+            settings.borrow().save(&store);
+            engine.send(EngineCommand::SetCrossfade(crossfade_settings(&settings.borrow())));
+        }
+    };
+    {
+        let (settings, apply, weak) = (settings.clone(), apply.clone(), preferences.as_weak());
+        preferences.on_crossfade_seconds_changed(move |seconds| {
+            let seconds = (seconds.max(1) as u32).min(engine::MAX_CROSSFADE_SECONDS as u32);
+            settings.borrow_mut().crossfade_seconds = seconds;
+            apply();
+            // Typed past the ends: shown as kept.
+            if let Some(preferences) = weak.upgrade() {
+                preferences.set_crossfade_seconds(seconds as i32);
+            }
+        });
+    }
+    {
+        let (settings, apply, weak) = (settings.clone(), apply.clone(), preferences.as_weak());
+        preferences.on_crossfade_toggled(move |on| {
+            settings.borrow_mut().crossfade = on;
+            apply();
+            if let Some(preferences) = weak.upgrade() {
+                preferences.set_crossfade(on);
+            }
+        });
+    }
+    let settings = settings.clone();
+    preferences.on_crossfade_within_albums_toggled(move |on| {
+        settings.borrow_mut().crossfade_within_albums = on;
+        apply();
+    });
+}
+
 impl AudioOutput {
     pub fn wire(
         preferences: &SettingsWindow,
@@ -97,6 +173,8 @@ impl AudioOutput {
         *output.me.borrow_mut() = Rc::downgrade(&output);
         let saved = output.settings.borrow().output_device.clone();
         output.engine.send(EngineCommand::SetOutputDevice(saved));
+        wire_loudness(preferences, &output.engine, &output.store, &output.settings);
+        wire_crossfade(preferences, &output.engine, &output.store, &output.settings);
         output.refresh();
 
         let weak = Rc::downgrade(&output);

@@ -85,3 +85,42 @@ pub extern "C" fn openbar5000_plugin_entry(host_abi_version: u32) -> *const Plug
     }
     &MANIFEST
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_speaks_this_abi_only() {
+        let manifest = unsafe { &*openbar5000_plugin_entry(ABI_VERSION) };
+        assert!((manifest.min_host_abi..=manifest.max_host_abi).contains(&ABI_VERSION));
+        assert_eq!(manifest.header.struct_size, std::mem::size_of::<PluginManifest>());
+        let name = unsafe { std::slice::from_raw_parts(manifest.name_utf8, manifest.name_len) };
+        assert_eq!(name, b"gain-dsp");
+        assert!(manifest.create_decoder.is_none() && manifest.create_output.is_none());
+        // A host of another major version is turned down.
+        assert!(openbar5000_plugin_entry(ABI_VERSION + (1 << 16)).is_null());
+    }
+
+    #[test]
+    fn its_effect_turns_the_sound_down_and_is_freed() {
+        let handle = unsafe { create_dsp() };
+        let vtable = unsafe { &*handle.vtable };
+        let mut buf = [0u8; 64];
+        let len = unsafe { (vtable.name)(handle.instance, buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(&buf[..len], b"Gain (plugin)");
+        // A name buffer too small for it gets what fits.
+        let mut short = [0u8; 4];
+        assert_eq!(unsafe { (vtable.name)(handle.instance, short.as_mut_ptr(), short.len()) }, 4);
+        assert_eq!(&short, b"Gain");
+
+        let mut samples = [1.0f32, -1.0, 0.5, 0.0];
+        unsafe { (vtable.process)(handle.instance, samples.as_mut_ptr(), samples.len(), 2) };
+        assert_eq!(samples, [0.8, -0.8, 0.4, 0.0]);
+        // Nothing to forget; it plays on the same after.
+        unsafe { (vtable.reset)(handle.instance) };
+        unsafe { (vtable.process)(handle.instance, samples.as_mut_ptr(), 0, 2) };
+        assert_eq!(samples[0], 0.8);
+        unsafe { (vtable.destroy)(handle.instance) };
+    }
+}
