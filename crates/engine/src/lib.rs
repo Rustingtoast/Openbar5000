@@ -25,6 +25,7 @@ mod commands;
 mod crossfade;
 mod cue;
 mod events;
+mod folder_art;
 mod library;
 mod loudness;
 mod metadata;

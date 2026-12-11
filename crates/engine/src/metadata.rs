@@ -57,6 +57,19 @@ fn shared_cover_thumbnail(bytes: &[u8]) -> Option<Arc<CoverThumbnail>> {
         bytes.hash(&mut hasher);
         hasher.finish()
     };
+    shared_thumbnail(key, || cover_thumbnail(bytes))
+}
+
+/// The thumbnail of the cover image in the folder of the song at `path`
+/// (see `folder_art`), made once per image however many songs share it.
+fn folder_thumbnail(path: &Path) -> Option<Arc<CoverThumbnail>> {
+    let image = crate::folder_art::folder_cover(path)?;
+    let (key, bytes) = crate::folder_art::read_image(&image)?;
+    shared_thumbnail(key, || cover_thumbnail(&bytes))
+}
+
+/// The thumbnail cached under `key`, made by `make` the first time.
+fn shared_thumbnail(key: u64, make: impl FnOnce() -> Option<CoverThumbnail>) -> Option<Arc<CoverThumbnail>> {
     let slot = {
         let mut cache = COVER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
@@ -65,7 +78,7 @@ fn shared_cover_thumbnail(bytes: &[u8]) -> Option<Arc<CoverThumbnail>> {
         }
         cache.entry(key).or_default().clone()
     };
-    slot.get_or_init(|| cover_thumbnail(bytes).map(Arc::new)).clone()
+    slot.get_or_init(|| make().map(Arc::new)).clone()
 }
 
 /// Reads `path`'s embedded cover art at up to `max_size` px on its longest
@@ -77,8 +90,12 @@ pub fn load_cover_art(path: &Path, max_size: u32) -> Option<CoverThumbnail> {
     if let Some((_, track)) = crate::cue::find_cue_track(path) {
         return load_cover_art(&track.file, max_size);
     }
-    let tagged_file = lofty::read_from_path(path).ok()?;
-    scaled_cover(first_picture(&tagged_file)?, max_size)
+    let embedded = lofty::read_from_path(path).ok().and_then(|tagged| scaled_cover(first_picture(&tagged)?, max_size));
+    // None of its own: the folder's.
+    embedded.or_else(|| {
+        let (_, bytes) = crate::folder_art::read_image(&crate::folder_art::folder_cover(path)?)?;
+        scaled_cover(&bytes, max_size)
+    })
 }
 
 /// Field names lyrics are stored under, compared with [`lyrics_key`]
@@ -583,6 +600,8 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         ),
     };
 
+    // None of its own: the folder's (see `folder_art`).
+    let cover_thumbnail = cover_thumbnail.or_else(|| folder_thumbnail(path));
     TrackMetadata {
         title,
         artist,
@@ -875,6 +894,34 @@ mod tests {
         for (file_type, label) in labels {
             assert_eq!(format_label(file_type), label);
         }
+    }
+
+    /// Songs without art of their own show their folder's `cover.png`,
+    /// decoded once for all of them; a song's own art wins over it.
+    #[test]
+    fn a_folders_cover_is_used_when_a_song_has_none() {
+        let first = temp_file("folder-art-a.wav", &wav(8000, 1, 800, |_, _| 0.0));
+        let dir = first.parent().unwrap().to_path_buf();
+        let second = dir.join("b.wav");
+        std::fs::copy(&first, &second).unwrap();
+        assert!(load_metadata(&first).cover_thumbnail.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("cover.png"), png(200, 100)).unwrap();
+        let (a, b) = (load_metadata(&first), load_metadata(&second));
+        let thumb = a.cover_thumbnail.expect("the folder's cover");
+        assert_eq!((thumb.width, thumb.height), (COVER_THUMBNAIL_SIZE, COVER_THUMBNAIL_SIZE / 2));
+        assert!(Arc::ptr_eq(&thumb, &b.cover_thumbnail.unwrap()), "decoded once");
+        assert_eq!(load_cover_art(&first, 150).map(|c| (c.width, c.height)), Some((150, 75)));
+
+        // A song with its own picture keeps it.
+        let own = dir.join("own.flac");
+        std::fs::write(&own, minimal_flac()).unwrap();
+        let edit = crate::TagEdit { fields: Vec::new(), pictures: vec![(crate::PictureKind::Front, Some(png(50, 50)))] };
+        crate::edit_tags(&own, &edit).unwrap();
+        let mine = load_metadata(&own).cover_thumbnail.unwrap();
+        assert_eq!((mine.width, mine.height), (50, 50));
+        assert_eq!(load_cover_art(&own, 300).map(|c| c.width), Some(50));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An album's covers are decoded once: every track embedding the same
