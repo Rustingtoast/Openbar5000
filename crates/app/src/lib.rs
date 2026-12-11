@@ -6,6 +6,7 @@
 mod app_tests;
 mod artist_info;
 mod audio_output;
+mod auto_playlist;
 mod color_picker;
 mod control;
 mod crash_report;

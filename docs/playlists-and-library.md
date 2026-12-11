@@ -22,6 +22,31 @@ Playlists can be brought in from other players and taken to them, as **M3U** (`.
 
 Songs from a [CUE sheet](playback.md#cue-sheets) are saved the way Openbar5000 names them (`Album.cue/3`). Openbar5000 reads them back as those songs, but other players can't play them.
 
+## Auto-playlists
+
+An **auto-playlist** is a search of your media library that stays up to date: "the 50 most played", "never played", "jazz from before 1970". It's made anew each time you show it, and when the library changes.
+
+**File › New Auto-Playlist...** makes one, starting with your most played songs, and opens the **Playlist Manager** with it chosen. Below the list, change its search and press Enter or **Apply**: the line under it says how many songs it finds, or what it didn't understand. Rename it like any playlist. Auto-playlists are marked **Auto** in the manager.
+
+A search is words and conditions, all of which a song must match:
+
+| Write | Finds |
+|---|---|
+| `miles blue` | songs with both words in the title, artist, album or genre |
+| `"kind of blue"` | those words together |
+| `artist:davis`, `album:`, `albumartist:`, `title:`, `genre:`, `path:` | the word in that field only (`path:` the file's folder or name) |
+| `year>=1990`, `year:2001`, `track:1`, `disc:2` | by number: `:` is equal, and `<`, `<=`, `>`, `>=` |
+| `plays:0`, `plays>10` | by how often you've played it |
+| `length<4:00`, `length>600` | by length, as minutes:seconds or seconds |
+| `played<30d`, `played>1y` | played within the last 30 days, or not for a year (or never); `h`, `d`, `w`, `m`, `y` |
+| `-genre:rock`, `-live` | a `-` leaves out what it matches |
+| `sort:plays`, `sort:-plays`, `sort:played`, `sort:year`, `sort:length`, `sort:title`, `sort:artist`, `sort:album`, `sort:random` | the order (a `-` turns it round); otherwise the library's order |
+| `limit:50` | at most this many songs |
+
+For example: `plays>0 sort:-plays limit:50` (the most played), `plays:0 sort:random limit:100` (100 songs you've never played), `genre:jazz year<1970`, `played>6m sort:-plays limit:30` (favourites you haven't heard for half a year).
+
+Songs added to an auto-playlist by hand, or removed from it, are there until it's made anew.
+
 ## Grouping and sorting
 
 The playlist can show songs under album headers (**album view**) or one per row (**list view**): **Preferences › Appearance**.

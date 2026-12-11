@@ -163,6 +163,12 @@ const MIGRATIONS: &[&str] = &[
         played_at    INTEGER NOT NULL
     );
     "#,
+    // v11: auto-playlists (see `auto_playlist`): a playlist with a search
+    // is made anew from the media library each time it's shown. NULL for
+    // the others.
+    r#"
+    ALTER TABLE playlists ADD COLUMN query TEXT;
+    "#,
 ];
 
 /// The playlist every database starts with (migration v1).
@@ -735,7 +741,7 @@ impl Store {
     pub fn playlists(&self) -> Vec<PlaylistInfo> {
         let result = (|| -> rusqlite::Result<Vec<PlaylistInfo>> {
             let mut stmt = self.conn.prepare(
-                "SELECT p.id, p.name, COUNT(t.path) FROM playlists p
+                "SELECT p.id, p.name, COUNT(t.path), p.query FROM playlists p
                  LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
                  GROUP BY p.id ORDER BY p.id",
             )?;
@@ -744,6 +750,7 @@ impl Store {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     count: row.get::<_, i64>(2)? as usize,
+                    query: row.get(3)?,
                 })
             })?;
             rows.collect()
@@ -755,7 +762,7 @@ impl Store {
         // There's always at least one.
         if playlists.is_empty() {
             let id = self.create_playlist("Default", &[]);
-            playlists.push(PlaylistInfo { id, name: "Default".into(), count: 0 });
+            playlists.push(PlaylistInfo { id, name: "Default".into(), count: 0, query: None });
         }
         playlists
     }
@@ -769,6 +776,32 @@ impl Store {
         let id = self.conn.last_insert_rowid();
         self.save_playlist(id, paths);
         id
+    }
+
+    /// Makes playlist `id` an auto-playlist searching for `query` (see
+    /// `auto_playlist`), or an ordinary one with `None`.
+    pub fn set_playlist_query(&self, id: i64, query: Option<&str>) {
+        if let Err(e) = self.conn.execute("UPDATE playlists SET query = ?1 WHERE id = ?2", params![query, id]) {
+            tracing::warn!("failed to save a playlist's search: {e}");
+        }
+    }
+
+    /// Every song's play statistics, by path.
+    pub fn all_play_stats(&self) -> std::collections::HashMap<PathBuf, PlayStats> {
+        let result = (|| -> rusqlite::Result<std::collections::HashMap<PathBuf, PlayStats>> {
+            let mut stmt = self.conn.prepare("SELECT path, count, first_played, last_played FROM play_stats")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    PathBuf::from(row.get::<_, String>(0)?),
+                    PlayStats { count: row.get::<_, i64>(1)? as u64, first_played: row.get(2)?, last_played: row.get(3)? },
+                ))
+            })?;
+            rows.collect()
+        })();
+        result.unwrap_or_else(|e| {
+            tracing::warn!("failed to read play statistics: {e}");
+            Default::default()
+        })
     }
 
     pub fn rename_playlist(&self, id: i64, name: &str) {
@@ -861,6 +894,8 @@ pub struct PlaylistInfo {
     pub id: i64,
     pub name: String,
     pub count: usize,
+    /// An auto-playlist's search (see `auto_playlist`).
+    pub query: Option<String>,
 }
 
 fn parse_or_black(hex: &str) -> slint::Color {
@@ -1067,7 +1102,7 @@ mod tests {
     fn playlists_can_be_created_renamed_and_deleted() {
         let store = Store::open_in_memory().unwrap();
         // Every database starts with the Default playlist.
-        assert_eq!(store.playlists(), vec![PlaylistInfo { id: DEFAULT_PLAYLIST_ID, name: "Default".into(), count: 0 }]);
+        assert_eq!(store.playlists(), vec![PlaylistInfo { id: DEFAULT_PLAYLIST_ID, name: "Default".into(), count: 0, query: None }]);
 
         let chill = store.create_playlist("Chill", &[PathBuf::from("/m/a.flac"), PathBuf::from("/m/b.flac")]);
         store.rename_playlist(chill, "Chill Evening");

@@ -1,4 +1,4 @@
-import { LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export struct PlaylistManagerRow {
@@ -6,6 +6,9 @@ export struct PlaylistManagerRow {
     count: string,
     /// The playlist being shown in the main window.
     active: bool,
+    /// An auto-playlist: made from the media library by this search.
+    auto: bool,
+    query: string,
 }
 
 /// File > Playlist Manager... (issue #33): every playlist with its track
@@ -15,7 +18,7 @@ export component PlaylistManagerWindow inherits Window {
     title: "Playlist Manager";
     icon: Theme.logo;
     preferred-width: 640px;
-    preferred-height: 380px;
+    preferred-height: 520px;
     min-width: 360px;
     min-height: 220px;
     max-width: 100000px;
@@ -35,6 +38,9 @@ export component PlaylistManagerWindow inherits Window {
     /// The row being renamed in place, or -1.
     in-out property <int> renaming: -1;
     in property <bool> can-paste;
+    /// What the selected auto-playlist's search finds, or what's wrong
+    /// with it.
+    in property <string> query-status;
 
     callback activate(int);
     callback rename(int, string);
@@ -43,6 +49,16 @@ export component PlaylistManagerWindow inherits Window {
     callback cut(int);
     callback copy(int);
     callback paste();
+    callback create-auto();
+    /// The search of the auto-playlist at a row, changed (Enter or Apply).
+    callback query-edited(int, string);
+    /// An auto-playlist's row chosen: its search's status wanted.
+    callback query-shown(int);
+    changed selected => {
+        if root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].auto {
+            root.query-shown(root.selected);
+        }
+    }
 
     property <bool> can-remove: root.rows.length > 1;
 
@@ -78,6 +94,7 @@ export component PlaylistManagerWindow inherits Window {
         ContextMenuArea {
             Menu {
                 MenuItem { title: "Create New"; activated => { root.create-new(); } }
+                MenuItem { title: "Create New Auto-Playlist"; activated => { root.create-auto(); } }
                 MenuItem { title: "Paste"; enabled: root.can-paste; activated => { root.paste(); } }
             }
 
@@ -106,6 +123,7 @@ export component PlaylistManagerWindow inherits Window {
                                 MenuItem { title: "Rename"; activated => { root.selected = i; root.renaming = i; } }
                                 MenuItem { title: "Remove"; enabled: root.can-remove; activated => { root.remove(i); } }
                                 MenuItem { title: "Create New"; activated => { root.create-new(); } }
+                                MenuItem { title: "Create New Auto-Playlist"; activated => { root.create-auto(); } }
                                 MenuSeparator {}
                                 MenuItem { title: "Cut"; enabled: root.can-remove; activated => { root.cut(i); } }
                                 MenuItem { title: "Copy"; activated => { root.copy(i); } }
@@ -129,7 +147,7 @@ export component PlaylistManagerWindow inherits Window {
                                 padding-left: 8px;
                                 padding-right: 12px;
                                 if root.renaming != i: Text {
-                                    text: row.name;
+                                    text: row.auto ? row.name + "   \u{2022} Auto" : row.name;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -158,6 +176,43 @@ export component PlaylistManagerWindow inherits Window {
                                     color: row.active ? Theme.accent : Theme.text-primary;
                                 }
                             }
+                        }
+                    }
+                }
+                // The selected auto-playlist's search.
+                if root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].auto: Rectangle {
+                    background: Theme.bg-raised;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        Text {
+                            text: "Search of \u{201c}" + root.rows[root.selected].name + "\u{201d}";
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            query-edit := LineEdit {
+                                horizontal-stretch: 1;
+                                text: root.rows[root.selected].query;
+                                placeholder-text: "e.g. genre:jazz year<1970 sort:random limit:30";
+                                accepted(text) => { root.query-edited(root.selected, text); }
+                            }
+                            Button {
+                                text: "Apply";
+                                clicked => { root.query-edited(root.selected, query-edit.text); }
+                            }
+                        }
+                        Text {
+                            text: root.query-status;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                        }
+                        Text {
+                            text: "Words search titles, artists, albums and genres. Also artist:, album:, title:, genre:, path:, and year, plays, length (4:00), played (30d, 1y) with : < > <= >=. A - leaves out what it finds; sort: plays, played, year, length, title, artist, album or random (-plays: most first); limit: a number. Made anew each time the playlist is shown.";
+                            wrap: word-wrap;
+                            font-size: 11px;
+                            color: Theme.text-muted;
                         }
                     }
                 }

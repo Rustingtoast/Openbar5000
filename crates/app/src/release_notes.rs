@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Auto-playlists",
+        text: "File \u{203a} New Auto-Playlist makes a playlist that's a search of your library, kept up to date: the most played, songs not heard for a year, jazz from the sixties. Change its search in the Playlist Manager.",
+        picture: "",
+    },
+    Note {
         title: "Opus, AIFF and more",
         text: "Opus (.opus), AIFF (.aiff), CAF (.caf), MP2 and Matroska/WebM audio files now play, and show their length and format in the playlist. A song is no longer cut short when the next one has another sample rate.",
         picture: "",

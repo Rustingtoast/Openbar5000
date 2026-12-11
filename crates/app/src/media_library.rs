@@ -629,6 +629,9 @@ impl MediaLibrary {
             return;
         }
         self.store.update_library(&result.upserts, &result.removed);
+        // After the view below, an auto-playlist shown finds its songs anew.
+        let playlists = self.playlists.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || playlists.library_changed());
         {
             let mut tracks = self.tracks.borrow_mut();
             let removed: HashSet<&PathBuf> = result.removed.iter().collect();

@@ -87,6 +87,10 @@ impl Playlists {
         }
         on!(main.on_playlist_chosen, |p, index| p.activate_index(index));
         on!(main.on_new_playlist_clicked, |p| p.new_playlist());
+        on!(main.on_new_auto_playlist_clicked, |p| p.new_auto_playlist());
+        on!(manager.on_create_auto, |p| p.new_auto_playlist());
+        on!(manager.on_query_edited, |p, index, text| p.set_query(index, &text));
+        on!(manager.on_query_shown, |p, index| p.show_query_status(index));
         on!(main.on_playlist_manager_clicked, |p| p.open_manager());
         on!(manager.on_activate, |p, index| p.activate_index(index));
         on!(manager.on_rename, |p, index, name| p.rename(index, &name));
@@ -131,6 +135,8 @@ impl Playlists {
                     name: p.name.as_str().into(),
                     count: p.count.to_string().into(),
                     active: !library && p.id == active,
+                    query: p.query.clone().unwrap_or_default().into(),
+                    auto: p.query.is_some(),
                 })
                 .collect::<Vec<_>>(),
         ))));
@@ -160,12 +166,98 @@ impl Playlists {
         self.active.set(id);
         self.settings.borrow_mut().active_playlist = id;
         self.settings.borrow().save(&self.store);
-        let paths = self.store.playlist_paths(id, false);
+        let paths = self.paths_of(id);
         self.engine.send(EngineCommand::SwitchPlaylist { id, paths });
         // Commands are handled in order: whatever is sent from now on
         // applies to this playlist.
         self.held.set(id);
         self.refresh();
+    }
+
+    /// Playlist `id`'s songs: an auto-playlist's found afresh in the media
+    /// library, another's as saved.
+    fn paths_of(&self, id: i64) -> Vec<PathBuf> {
+        let query = self.list.borrow().iter().find(|p| p.id == id).and_then(|p| p.query.clone());
+        match query.map(|text| crate::auto_playlist::Query::parse(&text)) {
+            Some(Ok(query)) => self.found(&query),
+            // A search that no longer reads (made by a later version, say):
+            // its songs as last found.
+            Some(Err(e)) => {
+                tracing::warn!("auto-playlist {id}: {e}");
+                self.store.playlist_paths(id, false)
+            }
+            None => self.store.playlist_paths(id, false),
+        }
+    }
+
+    /// What `query` finds in the media library now.
+    fn found(&self, query: &crate::auto_playlist::Query) -> Vec<PathBuf> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        crate::auto_playlist::run(query, &self.store.library_tracks(), &self.store.all_play_stats(), now)
+    }
+
+    /// The media library changed: an auto-playlist shown is made anew.
+    pub fn library_changed(&self) {
+        let id = self.active.get();
+        let auto = self.list.borrow().iter().any(|p| p.id == id && p.query.is_some());
+        if auto && id == self.held.get() {
+            self.engine.send(EngineCommand::SwitchPlaylist { id, paths: self.paths_of(id) });
+        }
+    }
+
+    /// A new auto-playlist, starting with the most played songs, shown at
+    /// once and chosen in the Playlist Manager to change its search.
+    pub fn new_auto_playlist(&self) {
+        let name = unique_name("Most Played", &self.names());
+        let id = self.store.create_playlist(&name, &[]);
+        self.store.set_playlist_query(id, Some(crate::auto_playlist::DEFAULT_QUERY));
+        self.refresh();
+        self.activate(id);
+        if let Some(index) = self.list.borrow().iter().position(|p| p.id == id) {
+            self.manager.set_selected(index as i32);
+        }
+        self.manager.set_query_status(self.query_status(crate::auto_playlist::DEFAULT_QUERY).into());
+        self.open_manager();
+    }
+
+    /// What the search `text` finds, or what's wrong with it, said in the
+    /// Playlist Manager.
+    fn query_status(&self, text: &str) -> String {
+        match crate::auto_playlist::Query::parse(text) {
+            Ok(query) => match self.found(&query).len() {
+                0 => "Finds no songs in the media library.".to_string(),
+                1 => "Finds 1 song.".to_string(),
+                n => format!("Finds {n} songs."),
+            },
+            Err(e) => e,
+        }
+    }
+
+    /// The status of the search of the auto-playlist at `index`.
+    fn show_query_status(&self, index: i32) {
+        let query = usize::try_from(index).ok().and_then(|i| self.list.borrow().get(i).and_then(|p| p.query.clone()));
+        if let Some(query) = query {
+            self.manager.set_query_status(self.query_status(&query).into());
+        }
+    }
+
+    /// The auto-playlist at `index` searches for `text` from now on --
+    /// unless it can't be understood, which is said instead.
+    fn set_query(&self, index: i32, text: &str) {
+        let Some(id) = self.id_at(index) else { return };
+        let text = text.trim();
+        let status = self.query_status(text);
+        self.manager.set_query_status(status.into());
+        if crate::auto_playlist::Query::parse(text).is_err() {
+            return;
+        }
+        self.store.set_playlist_query(id, Some(text));
+        self.refresh();
+        if id == self.active.get() && id == self.held.get() {
+            self.engine.send(EngineCommand::SwitchPlaylist { id, paths: self.paths_of(id) });
+        }
     }
 
     /// Plays `paths` from `start` in the throwaway "Library" playlist,

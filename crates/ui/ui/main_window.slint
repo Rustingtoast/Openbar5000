@@ -350,6 +350,7 @@ export component MainWindow inherits Window {
     callback next-clicked();
     callback previous-clicked();
     callback random-clicked();
+    callback new-auto-playlist-clicked();
     // Playback > Stop After Current and Shuffle by Album (both ways: a
     // checkable item flips its own check, and the app sets them too).
     in-out property <bool> stop-after-current;
@@ -557,6 +558,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Open Folder..."; activated => { root.open-folder-clicked(); } }
             MenuSeparator {}
             MenuItem { title: "New Playlist"; activated => { root.new-playlist-clicked(); } }
+            MenuItem { title: "New Auto-Playlist..."; activated => { root.new-auto-playlist-clicked(); } }
             MenuItem { title: "Playlist Manager..."; activated => { root.playlist-manager-clicked(); } }
             MenuItem { title: "Import Playlist..."; activated => { root.import-playlist-clicked(); } }
             MenuItem { title: "Export Playlist..."; activated => { root.export-playlist-clicked(); } }

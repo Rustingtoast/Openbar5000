@@ -3,6 +3,7 @@
 //! back as the same songs.
 
 use super::*;
+use slint::Model;
 use crate::playlists::{export, export_entries, export_file_name};
 
 fn track(path: &Path) -> engine::Track {
@@ -104,4 +105,63 @@ fn exported_songs_carry_artist_title_and_length() {
     assert_eq!(export_file_name("Road Trip"), "Road Trip.m3u8");
     assert_eq!(export_file_name("AC/DC: Best?"), "AC-DC- Best-.m3u8");
     assert_eq!(export_file_name(" .. "), "Playlist.m3u8");
+}
+
+/// File > New Auto-Playlist: a playlist that's a search of the media
+/// library, changed in the Playlist Manager; one that can't be understood
+/// is said and changes nothing.
+#[test]
+fn an_auto_playlist_is_a_search_of_the_library() {
+    let app = App::new();
+    app.past_overlays();
+    let folder = app.dir.join("music");
+    let song = |name: &str, genre: &str, year: &str| {
+        let path = folder.join(name);
+        silence(&path, 1);
+        crate::media_library::LibraryTrack {
+            path,
+            modified: 0,
+            size: 0,
+            tags: engine::LibraryTags {
+                title: name.into(),
+                artist: "Someone".into(),
+                album_artist: String::new(),
+                album: genre.into(),
+                track_number: Some(1),
+                disc_number: None,
+                date: year.into(),
+                genre: genre.into(),
+                duration: std::time::Duration::from_secs(1),
+            },
+        }
+    };
+    let songs = [song("a.wav", "Jazz", "1959"), song("b.wav", "Jazz", "2004"), song("c.wav", "Rock", "1971")];
+    app.store.update_library(&songs, &[]);
+
+    app.window.invoke_new_auto_playlist_clicked();
+    let manager = &app.handles.playlist_manager_window;
+    assert!(manager.window().is_visible(), "opened to change its search");
+    let selected = manager.get_selected();
+    let row = manager.get_rows().row_data(selected as usize).unwrap();
+    assert!(row.auto && row.query == crate::auto_playlist::DEFAULT_QUERY, "{row:?}");
+    assert_eq!(app.window.get_playlist_name().as_str(), "Most Played");
+    // Nothing played yet: the most played are none.
+    assert!(manager.get_query_status().contains("no songs"), "{}", manager.get_query_status());
+
+    manager.invoke_query_edited(selected, "genre:jazz year<2000".into());
+    assert_eq!(manager.get_query_status().as_str(), "Finds 1 song.");
+    app.wait_for("the song found", |app| app.titles() == ["a"]);
+    manager.invoke_query_edited(selected, "-rock sort:-year".into());
+    app.wait_for("both jazz songs, newest first", |app| app.titles() == ["b", "a"]);
+
+    // Not understood: said, and the search stays as it was.
+    manager.invoke_query_edited(selected, "yeer>2000".into());
+    assert!(manager.get_query_status().contains("yeer"), "{}", manager.get_query_status());
+    assert_eq!(manager.get_rows().row_data(selected as usize).unwrap().query.as_str(), "-rock sort:-year");
+
+    // Found anew when shown again, with the library's songs then.
+    app.store.update_library(&[song("d.wav", "Jazz", "2020")], &[]);
+    app.window.invoke_new_playlist_clicked();
+    app.handles.playlists.activate(app.store.playlists().iter().find(|p| p.query.is_some()).unwrap().id);
+    app.wait_for("the new song too", |app| app.titles() == ["d", "b", "a"]);
 }
