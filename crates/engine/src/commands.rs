@@ -148,6 +148,9 @@ pub enum EngineCommand {
     /// Re-reads tag metadata for every playlist entry from disk, keeping
     /// order and what's playing.
     RefreshMetadata,
+    /// Files renamed on disk (old path, new path): the playlist's songs
+    /// follow, where they are, playing on.
+    RenameFiles(Vec<(std::path::PathBuf, std::path::PathBuf)>),
     /// Appends a track to the playback queue: queued tracks play next, in
     /// order, ahead of whatever the playback mode would otherwise pick.
     EnqueueIndex(usize),

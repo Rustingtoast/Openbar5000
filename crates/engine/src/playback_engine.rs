@@ -694,6 +694,20 @@ fn handle_command(
             // Its ReplayGain tags may have changed.
             update_loudness(state);
         }
+        EngineCommand::RenameFiles(moves) => {
+            let moves: HashMap<_, _> = moves.into_iter().collect();
+            if state.playlist.rename_files(&moves) {
+                send_playlist_update(state, event_tx);
+            }
+            // A rename keeps a file's size and change time: what it
+            // measured still holds.
+            for (old, new) in moves {
+                if let Some(mut known) = state.loudness_known.remove(&old) {
+                    known.path = new.clone();
+                    state.loudness_known.insert(new, known);
+                }
+            }
+        }
         EngineCommand::EnqueueIndex(index) => {
             if index < state.playlist.len() {
                 state.queue.push_back(index);

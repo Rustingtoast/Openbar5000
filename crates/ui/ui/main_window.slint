@@ -21,7 +21,7 @@ import { PlaylistManagerWindow, PlaylistManagerRow } from "playlist_manager_wind
 import { CrashReportWindow } from "crash_report_window.slint";
 import { ColorPickerWindow } from "color_picker_window.slint";
 import { StatsWindow, StatRow, StatBar } from "stats_window.slint";
-import { ReviewAnnounceOverlay, WhatsNewOverlay, WelcomeOverlay, WhatsNewItem, SleepTimerOverlay } from "overlays.slint";
+import { ReviewAnnounceOverlay, WhatsNewOverlay, WelcomeOverlay, WhatsNewItem, SleepTimerOverlay, RenameOverlay } from "overlays.slint";
 import { YearReviewOverlay, YearReview } from "year_review.slint";
 import { DocsWindow, DocBlock } from "docs_window.slint";
 import { QueueView, QueueRow } from "queue_view.slint";
@@ -366,6 +366,14 @@ export component MainWindow inherits Window {
     callback row-properties-clicked(int);
     callback row-replaygain-clicked(int, string);
     callback row-convert-clicked(int, string);
+    callback row-rename-clicked(int);
+    // Rename by Tags (the "rename" overlay, see `app::rename_files`).
+    in property <string> rename-heading;
+    in-out property <string> rename-pattern;
+    in property <string> rename-preview;
+    in property <string> rename-fields;
+    callback rename-pattern-edited(string);
+    callback rename-confirmed(string);
     callback row-open-folder-clicked(int);
     callback row-remove-clicked(int);
     callback row-cut-clicked(int);
@@ -740,6 +748,7 @@ export component MainWindow inherits Window {
                 row-properties-clicked(i) => { root.row-properties-clicked(i); }
                 row-replaygain-clicked(i, scan) => { root.row-replaygain-clicked(i, scan); }
                 row-convert-clicked(i, format) => { root.row-convert-clicked(i, format); }
+                row-rename-clicked(i) => { root.row-rename-clicked(i); }
                 row-vinyl-clicked(i) => { root.row-vinyl-clicked(i); }
                 row-share-album-clicked(i) => { root.row-share-album-clicked(i); }
                 row-open-folder-clicked(i) => { root.row-open-folder-clicked(i); }
@@ -1538,6 +1547,17 @@ export component MainWindow inherits Window {
         share-status: root.review-share-status;
         closed => { root.modal-closed("year-review"); }
         share(how, x, y, width, height) => { root.review-shared(how, x, y, width, height); }
+    }
+    if root.modal == "rename": RenameOverlay {
+        width: root.width;
+        height: root.height;
+        heading: root.rename-heading;
+        pattern <=> root.rename-pattern;
+        preview: root.rename-preview;
+        fields: root.rename-fields;
+        pattern-edited(text) => { root.rename-pattern-edited(text); }
+        renamed(text) => { root.rename-confirmed(text); }
+        closed => { root.modal-closed("rename"); }
     }
     if root.modal == "sleep-timer": SleepTimerOverlay {
         width: root.width;

@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Rename files by their tags",
+        text: "Select songs, right-click \u{203a} Rename by Tags: a pattern like %tracknumber% - %title% names the files, with a preview. Playlists, play counts and history follow them.",
+        picture: "",
+    },
+    Note {
         title: "Convert to FLAC or WAV",
         text: "Select songs, right-click \u{203a} Convert: they're written anew into a folder you choose, lossless, with their tags and cover. A CUE album comes out as one file per song.",
         picture: "",

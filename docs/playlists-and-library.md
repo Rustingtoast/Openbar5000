@@ -69,6 +69,17 @@ The search box above the playlist filters it as you type.
 
 A song without a cover of its own shows the picture in its folder: `cover.jpg`, `folder.jpg`, `front.jpg`, `album.jpg` or `albumart.jpg` (or `.png`, `.jpeg`), as rippers and other players save it. For an album split into disc folders (`CD1`, `Disc 2`), the picture in the folder above is used. A song's own cover always wins.
 
+## Renaming files by their tags
+
+Select songs, right-click and choose **Rename by Tags…**. Type a **pattern** for the new names; the songs' names before and after show under it as you type. Press **Rename** (or Enter).
+
+- Fields go between percent signs: `%title%`, `%artist%`, `%albumartist%`, `%album%`, `%tracknumber%` (two digits: 07), `%discnumber%`, `%date%`, `%year%`, `%genre%`, `%composer%`, `%filename%` (the name it has now).
+- A part in square brackets is left out when a field in it is empty: `[%discnumber%.]%tracknumber% - %title%` gives "2.07 - Song" on a two-disc album and "07 - Song" on another.
+- Files stay in their folders and keep their extension. Characters no file name may hold (`/ \ : * ? " < > |`) become `_`.
+- A song's `.lrc` lyrics file is renamed with it. Its places in playlists, the media library, its play count and history, and its measured loudness all follow it, playing on if it's playing.
+- A name that's taken is never written over: that song is left as it was, and the note says so. Songs of a CUE album aren't files of their own, so they're left too.
+- The pattern is kept for next time.
+
 ## Converting songs
 
 Select songs in the playlist, right-click and choose **Convert › to FLAC…** or **Convert › to WAV…**, then pick the folder the new files go into. The songs themselves are left as they are.

@@ -4,7 +4,7 @@
 // time; each closes with Esc or (but the welcome) a click outside it, and
 // the next waiting takes its place.
 
-import { Button, SpinBox } from "std-widgets.slint";
+import { Button, LineEdit, SpinBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 /// What's new in a release: a feature, a line or two about it, and its
@@ -544,6 +544,75 @@ export component SleepTimerOverlay inherits Rectangle {
                     primary: true;
                     enabled: root.total > 0;
                     clicked => { root.started(root.total); }
+                }
+            }
+        }
+    }
+}
+
+/// Rename by Tags (a song's right-click): a pattern, what it makes of the
+/// first few songs' names, and Rename.
+export component RenameOverlay inherits Rectangle {
+    /// "Rename 12 files by their tags".
+    in property <string> heading;
+    in-out property <string> pattern;
+    /// What the pattern makes of the first few names, or what's wrong.
+    in property <string> preview;
+    /// The fields a pattern can use.
+    in property <string> fields;
+    callback pattern-edited(string);
+    callback renamed(string);
+    callback closed();
+
+    Modal {
+        card-width: 620px;
+        card-height: content.preferred-height;
+        dismissed => { root.closed(); }
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text {
+                text: root.heading;
+                font-size: 20px;
+                font-weight: 800;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: "Each file is renamed in its folder, its extension kept. A part in [ ] is left out when a field in it is empty. Fields: " + root.fields;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            pattern-edit := LineEdit {
+                text <=> root.pattern;
+                edited(text) => { root.pattern-edited(text); }
+                accepted(text) => { root.renamed(text); }
+                init => { self.focus(); }
+            }
+            Rectangle {
+                background: Theme.bg-base;
+                border-radius: 8px;
+                min-height: 120px;
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.preview;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button {
+                    text: "Cancel";
+                    clicked => { root.closed(); }
+                }
+                Button {
+                    text: "Rename";
+                    primary: true;
+                    clicked => { root.renamed(root.pattern); }
                 }
             }
         }

@@ -34,6 +34,7 @@ mod playlists;
 mod properties;
 mod queue;
 mod release_notes;
+mod rename_files;
 mod replaygain_tags;
 #[cfg(test)]
 mod review_screenshots;

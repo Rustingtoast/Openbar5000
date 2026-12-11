@@ -289,6 +289,34 @@ impl Store {
     }
 
     /// Adds or updates `upserts` and drops `removed`, in one transaction.
+    /// Files renamed (old path, new path): everything kept about them
+    /// follows -- their places in playlists, the library, play statistics
+    /// and history, measured loudness, a record's look of their own. All
+    /// or nothing.
+    pub fn rename_paths(&self, moves: &[(PathBuf, PathBuf)]) {
+        let result = (|| -> rusqlite::Result<()> {
+            let tx = self.conn.unchecked_transaction()?;
+            for (old_path, new_path) in moves {
+                let (old, new) = (old_path.to_string_lossy(), new_path.to_string_lossy());
+                tx.execute("UPDATE playlist_tracks SET path = ?2 WHERE path = ?1", params![old, new])?;
+                tx.execute("UPDATE play_log SET path = ?2 WHERE path = ?1", params![old, new])?;
+                // Keyed by path: whatever a file of the new name left
+                // behind gives way.
+                for table in ["library_tracks", "play_stats", "loudness"] {
+                    tx.execute(&format!("UPDATE OR REPLACE {table} SET path = ?2 WHERE path = ?1"), params![old, new])?;
+                }
+                tx.execute(
+                    "UPDATE OR REPLACE vinyl_styles SET key = ?2 WHERE key = ?1",
+                    params![crate::vinyl_style::track_key(old_path), crate::vinyl_style::track_key(new_path)],
+                )?;
+            }
+            tx.commit()
+        })();
+        if let Err(e) = result {
+            tracing::warn!("couldn't follow renamed files: {e}");
+        }
+    }
+
     pub fn update_library(&self, upserts: &[LibraryTrack], removed: &[PathBuf]) {
         let result = (|| -> rusqlite::Result<()> {
             let tx = self.conn.unchecked_transaction()?;

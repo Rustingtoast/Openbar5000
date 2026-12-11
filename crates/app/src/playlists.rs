@@ -276,6 +276,13 @@ impl Playlists {
         }
     }
 
+    /// The named playlist shown (or last shown, while the library's songs
+    /// are).
+    #[cfg(test)]
+    pub fn active_id(&self) -> i64 {
+        self.active.get()
+    }
+
     /// The engine says it holds playlist `id` (`PlaylistUpdated`).
     pub fn engine_reported(&self, id: i64) {
         self.held.set(id);

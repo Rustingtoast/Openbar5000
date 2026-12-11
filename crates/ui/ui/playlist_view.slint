@@ -66,6 +66,7 @@ export component PlaylistView inherits Rectangle {
     callback row-replaygain-clicked(int, string);
     /// Convert the songs: "flac" or "wav".
     callback row-convert-clicked(int, string);
+    callback row-rename-clicked(int);
     /// "Customize Vinyl…": Properties on its Vinyl tab.
     callback row-vinyl-clicked(int);
     /// "Share Album": its album, artist and songs onto the clipboard.
@@ -237,6 +238,7 @@ export component PlaylistView inherits Rectangle {
                         MenuItem { title: "Share Album"; activated => { root.row-share-album-clicked(row.track-index); } }
                         if !row.is-header: MenuSeparator {}
                         if !row.is-header: MenuItem { title: "Customize Vinyl\u{2026}"; activated => { root.row-vinyl-clicked(row.track-index); } }
+                        if !row.is-header: MenuItem { title: "Rename by Tags\u{2026}"; activated => { root.row-rename-clicked(row.track-index); } }
                         if !row.is-header: Menu {
                             title: "Convert";
                             MenuItem { title: "to FLAC\u{2026}"; activated => { root.row-convert-clicked(row.track-index, "flac"); } }

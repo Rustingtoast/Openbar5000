@@ -193,6 +193,19 @@ impl Playlist {
         }
     }
 
+    /// Songs whose files were renamed get their new paths (`moves`: old to
+    /// new); `true` if any did.
+    pub fn rename_files(&mut self, moves: &std::collections::HashMap<PathBuf, PathBuf>) -> bool {
+        let mut renamed = false;
+        for track in &mut self.tracks {
+            if let Some(new) = moves.get(&track.path) {
+                track.path = new.clone();
+                renamed = true;
+            }
+        }
+        renamed
+    }
+
     /// Takes every song out.
     pub fn clear(&mut self) {
         self.tracks.clear();

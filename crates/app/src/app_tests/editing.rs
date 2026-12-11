@@ -494,3 +494,45 @@ fn songs_are_converted_into_a_folder() {
     assert_eq!(std::fs::read(&one).unwrap(), before, "the song itself as it was");
     assert_eq!(app.handles.converter.suggested_folder(&[one]), Some(out), "the next dialog starts there");
 }
+
+/// Rename by Tags: the overlay previews the pattern as it's typed; Rename
+/// renames the files, and the playlist, the play counts and the saved
+/// playlist follow them; the pattern is kept for next time.
+#[test]
+fn files_are_renamed_by_their_tags_and_their_history_follows() {
+    let app = App::new();
+    app.past_overlays();
+    let old = app.dir.join("music/track1.wav");
+    silence(&old, 1);
+    let edit = engine::TagEdit {
+        fields: vec![(engine::TagField::Title, "Night Train".into()), (engine::TagField::TrackNumber, "7".into())],
+        pictures: Vec::new(),
+    };
+    engine::edit_tags(&old, &edit).unwrap();
+    app.open(&[&old]);
+    app.wait_for("the song", |app| app.titles() == ["Night Train"]);
+    app.store.record_play(&old, 1_700_000_000);
+
+    app.window.invoke_row_rename_clicked(0);
+    assert_eq!(app.window.get_modal().as_str(), "rename");
+    assert_eq!(app.window.get_rename_heading().as_str(), "Rename 1 file by its tags");
+    assert_eq!(app.window.get_rename_preview().as_str(), "track1.wav  \u{2192}  07 - Night Train.wav");
+    app.window.set_rename_pattern("%title% (%mood%)".into());
+    app.window.invoke_rename_pattern_edited("%title% (%mood%)".into());
+    assert!(app.window.get_rename_preview().contains("no %mood%"), "{}", app.window.get_rename_preview());
+    app.window.invoke_rename_confirmed("%title% (%mood%)".into());
+    assert_eq!(app.window.get_modal().as_str(), "rename", "left open to fix it");
+    assert!(old.exists());
+
+    app.window.invoke_rename_confirmed("%tracknumber%. %title%".into());
+    let new = app.dir.join("music/07. Night Train.wav");
+    assert!(new.exists() && !old.exists());
+    assert_ne!(app.window.get_modal().as_str(), "rename");
+    assert_eq!(app.window.get_status_notice().as_str(), "1 file renamed.");
+    assert_eq!(app.store.play_stats(&new).map(|s| s.count), Some(1), "its play count along");
+    app.wait_for("the playlist's song renamed", |app| app.handles.plugins.playlist().first().is_some_and(|t| Path::new(&t.path) == new));
+    app.wait_for("the saved playlist too", |app| {
+        app.store.playlist_paths(app.handles.playlists.active_id(), true) == [new.clone()]
+    });
+    assert_eq!(app.saved().rename_pattern, "%tracknumber%. %title%");
+}

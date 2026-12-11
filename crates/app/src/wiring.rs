@@ -707,6 +707,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     let notice = StatusNotice::new(window);
     let show_overlay_dyn: Rc<dyn Fn(&'static str)> = show_overlay.clone();
     wire_sleep_timer(window, &engine, &show_overlay_dyn, &notice);
+    wire_rename(window, &engine, &store, &settings, &playlist_view_state, &show_overlay_dyn, &notice);
 
     // --- Plugins (see `crate::mods`) -------------------------------------
     // What plugins add to the window: their layouts and panels.
@@ -2969,6 +2970,85 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
 
 /// The sleep timer (Playback > Sleep Timer...; see `crate::sleep_timer`):
 /// its dialog, and the timer that fades the music out and pauses it.
+/// Rename by Tags: a song's right-click opens the "rename" overlay for the
+/// songs chosen; its pattern previewed as it's typed, then the files
+/// renamed and everything kept about them following (see `rename_files`).
+fn wire_rename(
+    window: &MainWindow,
+    engine: &Rc<PlaybackEngine>,
+    store: &Rc<Store>,
+    settings: &Rc<RefCell<Settings>>,
+    playlist_view_state: &Rc<RefCell<PlaylistViewState>>,
+    show_overlay: &Rc<dyn Fn(&'static str)>,
+    notice: &Rc<StatusNotice>,
+) {
+    use crate::rename_files;
+    /// Lines of the preview.
+    const PREVIEW: usize = 6;
+    let chosen: Rc<RefCell<Vec<engine::Track>>> = Rc::default();
+    window.set_rename_fields(rename_files::FIELDS.into());
+    {
+        let (chosen, settings, state, show_overlay) =
+            (chosen.clone(), settings.clone(), playlist_view_state.clone(), show_overlay.clone());
+        let window_weak = window.as_weak();
+        window.on_row_rename_clicked(move |index| {
+            let Some(window) = window_weak.upgrade() else { return };
+            let tracks: Vec<engine::Track> = {
+                let state = state.borrow();
+                state.targets(index as usize).iter().filter_map(|&i| state.tracks.get(i).cloned()).collect()
+            };
+            if tracks.is_empty() {
+                return;
+            }
+            let pattern = settings.borrow().rename_pattern.clone();
+            window.set_rename_heading(
+                if tracks.len() == 1 { "Rename 1 file by its tags".to_string() } else { format!("Rename {} files by their tags", tracks.len()) }
+                    .into(),
+            );
+            window.set_rename_preview(rename_files::preview(&pattern, &tracks, PREVIEW).into());
+            window.set_rename_pattern(pattern.into());
+            *chosen.borrow_mut() = tracks;
+            show_overlay("rename");
+        });
+    }
+    {
+        let chosen = chosen.clone();
+        let window_weak = window.as_weak();
+        window.on_rename_pattern_edited(move |pattern| {
+            if let Some(window) = window_weak.upgrade() {
+                window.set_rename_preview(rename_files::preview(&pattern, &chosen.borrow(), PREVIEW).into());
+            }
+        });
+    }
+    {
+        let (engine, store, settings, notice) = (engine.clone(), store.clone(), settings.clone(), notice.clone());
+        let window_weak = window.as_weak();
+        window.on_rename_confirmed(move |pattern| {
+            let Some(window) = window_weak.upgrade() else { return };
+            // A pattern that doesn't read: said in the preview, the overlay
+            // left open to fix it.
+            if let Some(track) = chosen.borrow().first() {
+                if let Err(e) = rename_files::format(&pattern, &track.metadata, &track.path) {
+                    window.set_rename_preview(format!("The pattern doesn't read: {e}.").into());
+                    return;
+                }
+            }
+            let done = rename_files::rename(&pattern, &chosen.take());
+            if !done.moved.is_empty() {
+                store.rename_paths(&done.moved);
+                engine.send(EngineCommand::RenameFiles(done.moved.clone()));
+            }
+            for (path, e) in &done.failed {
+                tracing::warn!("{} not renamed: {e}", path.display());
+            }
+            settings.borrow_mut().rename_pattern = pattern.to_string();
+            settings.borrow().save(&store);
+            notice.show(rename_files::summary(&done));
+            window.invoke_modal_closed("rename".into());
+        });
+    }
+}
+
 fn wire_sleep_timer(window: &MainWindow, engine: &Rc<PlaybackEngine>, show_overlay: &Rc<dyn Fn(&'static str)>, notice: &Rc<StatusNotice>) {
     use crate::sleep_timer::{describe, SleepTimer, Tick};
     /// How often it's ticked while it waits: for the time left shown.
