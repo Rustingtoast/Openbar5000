@@ -54,7 +54,7 @@ pub use output::{default_output_device, output_devices, OutputDeviceInfo};
 pub use events::{EngineEvent, PlaybackState, UPCOMING_LIMIT};
 pub use library::{scan_audio_files, AUDIO_EXTENSIONS, OPENABLE_EXTENSIONS};
 pub use loudness::{
-    gain_factor, measure as measure_loudness, read_replaygain, FileStamp, KnownLoudness, LoudnessMode, MeasuredLoudness,
+    gain_factor, measure as measure_loudness, read_replaygain, replaygain_for, FileStamp, KnownLoudness, LoudnessMode, MeasuredLoudness,
     ReplayGainTags, REFERENCE_LUFS,
 };
 pub use metadata::{
@@ -68,7 +68,7 @@ pub use playlist_file::{
 };
 pub use spectrum::{SpectrumChannelMode, SpectrumConfig};
 pub use tag_editor::{
-    edit_tags, read_details, read_pictures, read_tag_fields, FileDetails, PictureInfo, PictureKind, TagEdit,
+    edit_tags, write_replaygain, read_details, read_pictures, read_tag_fields, FileDetails, PictureInfo, PictureKind, TagEdit,
     TagField,
 };
 pub use waveform::{compute_peaks, WaveformChannel};

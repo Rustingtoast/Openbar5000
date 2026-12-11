@@ -7,11 +7,13 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - Cross-platform audio playback (FLAC, MP3, WAV, AIFF, CAF, Ogg Vorbis, Opus, AAC, ALAC, MP2, Matroska/WebM audio, via [Symphonia](https://github.com/pdeljanov/Symphonia) and its pure-Rust Opus decoder); encoder delay and padding left out for gapless playback
 - Album-art, grouped playlist view with search
 - Real waveform seekbar (decoded peak data, not a mockup)
-- Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off
+- Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off; ReplayGain tags written into files and CUE sheets (right-click › ReplayGain)
 - Crossfade (equal power, 1-12 s, on by default and can be switched off; songs of one album run straight on unless asked)
 - CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet (a `.cue` next to it, or inside the FLAC), editable in Properties
 - Covers from the folder (`cover.jpg`, `folder.jpg`...) and lyrics from `.lrc` files for songs without their own
 - Playlist import and export as M3U/M3U8 and PLS files
+- Auto-playlists: a playlist that's a search of the library (most played, not heard for a year, a genre and decade...), kept up to date
+- Stop after current, and shuffle by album (whole albums in a random order)
 - Last.fm scrobbling, on top of the built-in statistics, with plays made offline sent later
 - Live spectrum analyzer (real FFT, with channel/amplitude/FFT-size/peak-gravity settings)
 - Dark/Light/One Dark/Dracula themes, plus fully custom user-defined themes

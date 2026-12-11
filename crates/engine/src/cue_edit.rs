@@ -11,6 +11,17 @@ use std::path::Path;
 use crate::cue::{cue_track, is_cue_sheet, read_cue_sheet};
 use crate::TagField;
 
+/// How a value is written.
+#[derive(Clone, Copy, PartialEq)]
+enum Quoting {
+    /// `"value"`.
+    Quoted,
+    /// Without quotes when it's one word (a number).
+    BareIfOneWord,
+    /// Without quotes, as EAC and foobar2000 write a gain (`-6.52 dB`).
+    Bare,
+}
+
 /// Where a field is written in a sheet: on the album or the song, as
 /// `COMMAND "value"` or `REM NAME value`.
 #[derive(Clone, Copy)]
@@ -19,12 +30,11 @@ struct Place {
     command: &'static str,
     /// For `REM` lines: the name after it.
     rem: Option<&'static str>,
-    /// Written without quotes (numbers).
-    bare: bool,
+    quoting: Quoting,
 }
 
 const fn place(on_song: bool, command: &'static str, rem: Option<&'static str>, bare: bool) -> Place {
-    Place { on_song, command, rem, bare }
+    Place { on_song, command, rem, quoting: if bare { Quoting::BareIfOneWord } else { Quoting::Quoted } }
 }
 
 /// Where `field` goes, or why it can't be changed.
@@ -56,18 +66,9 @@ fn also_read_from(place: Place) -> Option<(&'static str, Option<&'static str>)> 
 /// Writes `fields` into the sheet of the CUE song at `path` (an empty
 /// value removes the field). The sheet is replaced in one rename.
 pub fn edit_cue_song(path: &Path, fields: &[(TagField, String)]) -> Result<(), String> {
-    let (sheet_path, number) = cue_track(path).ok_or("not a CUE song")?;
-    if !is_cue_sheet(&sheet_path) {
-        return Err("This song's CUE sheet is inside its audio file, so its tags can't be changed here.".into());
-    }
-    // Checked first: a sheet that doesn't read isn't written.
-    let sheet = read_cue_sheet(&sheet_path)?;
-    if !sheet.tracks.iter().any(|t| t.number == number) {
-        return Err(format!("the CUE sheet has no song {number}"));
-    }
     let places = fields
         .iter()
-        .map(|(field, value)| place_of(*field).map(|place| (place, value.as_str())))
+        .map(|(field, value)| place_of(*field).map(|place| (place, value.clone())))
         .collect::<Result<Vec<_>, _>>()?;
     for (field, value) in fields {
         if matches!(field, TagField::DiscNumber | TagField::DiscTotal)
@@ -77,7 +78,39 @@ pub fn edit_cue_song(path: &Path, fields: &[(TagField, String)]) -> Result<(), S
             return Err(format!("“{}” isn't a disc number.", value.trim()));
         }
     }
+    rewrite(path, &places)
+}
 
+/// Writes ReplayGain `tags` into the sheet of the CUE song at `path`: its
+/// own gain and peak under its `TRACK`, the album's at the top (`None`
+/// removes one), as `REM REPLAYGAIN_TRACK_GAIN -6.52 dB`.
+pub fn write_cue_replaygain(path: &Path, tags: &crate::ReplayGainTags) -> Result<(), String> {
+    let rem = |on_song, name| Place { on_song, command: "REM", rem: Some(name), quoting: Quoting::Bare };
+    let gain = |value: Option<f32>| value.map(crate::loudness::gain_text).unwrap_or_default();
+    let peak = |value: Option<f32>| value.map(crate::loudness::peak_text).unwrap_or_default();
+    rewrite(
+        path,
+        &[
+            (rem(true, "REPLAYGAIN_TRACK_GAIN"), gain(tags.track_gain)),
+            (rem(true, "REPLAYGAIN_TRACK_PEAK"), peak(tags.track_peak)),
+            (rem(false, "REPLAYGAIN_ALBUM_GAIN"), gain(tags.album_gain)),
+            (rem(false, "REPLAYGAIN_ALBUM_PEAK"), peak(tags.album_peak)),
+        ],
+    )
+}
+
+/// Sets each place's line to its value ("" removes it) in the sheet of the
+/// CUE song at `path`, replacing the sheet in one rename.
+fn rewrite(path: &Path, places: &[(Place, String)]) -> Result<(), String> {
+    let (sheet_path, number) = cue_track(path).ok_or("not a CUE song")?;
+    if !is_cue_sheet(&sheet_path) {
+        return Err("This song's CUE sheet is inside its audio file, so its tags can't be changed here.".into());
+    }
+    // Checked first: a sheet that doesn't read isn't written.
+    let sheet = read_cue_sheet(&sheet_path)?;
+    if !sheet.tracks.iter().any(|t| t.number == number) {
+        return Err(format!("the CUE sheet has no song {number}"));
+    }
     let bytes = std::fs::read(&sheet_path).map_err(|e| format!("couldn't read {}: {e}", sheet_path.display()))?;
     let text = crate::cue::decode_text(&bytes);
     let (bom, text) = match text.strip_prefix('\u{feff}') {
@@ -86,7 +119,7 @@ pub fn edit_cue_song(path: &Path, fields: &[(TagField, String)]) -> Result<(), S
     };
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    for (place, value) in places {
+    for &(place, ref value) in places {
         if let Some((command, rem)) = also_read_from(place) {
             set_line(&mut lines, number, Place { command, rem, ..place }, "")?;
         }
@@ -146,7 +179,12 @@ fn set_line(lines: &mut Vec<String>, number: u32, place: Place, value: &str) -> 
     }
     // A CUE value can't hold a double quote or a line break.
     let clean: String = value.chars().map(|c| if c == '"' { '\'' } else if c.is_control() { ' ' } else { c }).collect();
-    let value = if place.bare && !clean.contains(char::is_whitespace) { clean } else { format!("\"{clean}\"") };
+    let bare = match place.quoting {
+        Quoting::Quoted => false,
+        Quoting::BareIfOneWord => !clean.contains(char::is_whitespace),
+        Quoting::Bare => true,
+    };
+    let value = if bare { clean } else { format!("\"{clean}\"") };
     let body = match place.rem {
         Some(rem) => format!("REM {rem} {value}"),
         None => format!("{} {value}", place.command),

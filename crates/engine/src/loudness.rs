@@ -59,8 +59,18 @@ pub struct MeasuredLoudness {
 }
 
 /// Reads `path`'s ReplayGain tags (all `None` when it has none, or can't
-/// be read).
+/// be read). A CUE song's are its sheet's, as written there.
 pub fn read_replaygain(path: &Path) -> ReplayGainTags {
+    if crate::cue::cue_track(path).is_some() {
+        return crate::cue::find_cue_track(path)
+            .map(|(sheet, track)| ReplayGainTags {
+                track_gain: track.track_gain,
+                track_peak: track.track_peak,
+                album_gain: sheet.album_gain,
+                album_peak: sheet.album_peak,
+            })
+            .unwrap_or_default();
+    }
     lofty::read_from_path(path).map(|file| replaygain_of(&file)).unwrap_or_default()
 }
 
@@ -234,6 +244,68 @@ impl LoudnessStage {
 /// Measures `path`'s loudness: its whole length, decoded. `None` if it
 /// can't be decoded, is silent, or `cancel` is set while it's at it.
 pub fn measure(path: &Path, cancel: &AtomicBool) -> Option<MeasuredLoudness> {
+    measure_blocks(path, cancel)?.finish()
+}
+
+/// ReplayGain tags for songs: each one's own gain and peak, and with
+/// `as_album` the album's -- its songs' loudness taken together, as if
+/// played as one, and the highest of their peaks -- the same for each. A
+/// song that can't be decoded (or is silent) gets none (`None`), and
+/// leaves the album's to the rest. `on_each` is called as each song is
+/// done; `None` for all of them once `cancel` is set.
+pub fn replaygain_for(
+    paths: &[PathBuf],
+    as_album: bool,
+    cancel: &AtomicBool,
+    mut on_each: impl FnMut(),
+) -> Vec<Option<ReplayGainTags>> {
+    let gain = |lufs: f32| (REFERENCE_LUFS - lufs).clamp(-MAX_TAG_GAIN_DB, MAX_TAG_GAIN_DB);
+    let mut meters = Vec::with_capacity(paths.len());
+    for path in paths {
+        let meter = measure_blocks(path, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return vec![None; paths.len()];
+        }
+        meters.push(meter);
+        on_each();
+    }
+    let album = as_album
+        .then(|| {
+            let blocks: Vec<f64> = meters.iter().flatten().flat_map(|m| m.blocks.iter().copied()).collect();
+            let peak = meters.iter().flatten().map(|m| m.peak).fold(0.0f32, f32::max);
+            integrated(&blocks).map(|lufs| (gain(lufs as f32), peak))
+        })
+        .flatten();
+    meters
+        .into_iter()
+        .map(|meter| {
+            let own = meter?.finish()?;
+            Some(ReplayGainTags {
+                track_gain: Some(gain(own.lufs)),
+                track_peak: Some(own.peak),
+                album_gain: album.map(|(gain, _)| gain),
+                album_peak: album.map(|(_, peak)| peak),
+            })
+        })
+        .collect()
+}
+
+/// A gain as ReplayGain tags hold it: `-6.52 dB`.
+pub(crate) fn gain_text(db: f32) -> String {
+    format!("{db:.2} dB")
+}
+
+/// A peak as ReplayGain tags hold it: `0.988525`.
+pub(crate) fn peak_text(peak: f32) -> String {
+    format!("{peak:.6}")
+}
+
+/// The most gain written into a tag, in dB: what a player does with more
+/// is its own business, but no real song is this far off.
+const MAX_TAG_GAIN_DB: f32 = 51.0;
+
+/// `path` decoded through a [`LoudnessMeter`], ready to be finished.
+fn measure_blocks(path: &Path, cancel: &AtomicBool) -> Option<LoudnessMeter> {
     let mut decoder = TrackDecoder::new();
     let info = decoder.open(path).ok()?;
     let mut meter = LoudnessMeter::new(info.sample_rate, info.channels);
@@ -247,7 +319,22 @@ pub fn measure(path: &Path, cancel: &AtomicBool) -> Option<MeasuredLoudness> {
             Ok(written) => meter.push(&buffer[..written]),
         }
     }
-    meter.finish()
+    Some(meter)
+}
+
+/// BS.1770's integrated loudness of blocks' mean squares, in LUFS: gated
+/// at -70 LUFS, then 10 LU under the loudness of what's left. `None` when
+/// nothing is above the gates (silence).
+fn integrated(blocks: &[f64]) -> Option<f64> {
+    let loudness = |power: f64| -0.691 + 10.0 * power.log10();
+    let mean = |blocks: &mut dyn Iterator<Item = f64>| {
+        let (sum, count) = blocks.fold((0.0, 0usize), |(s, n), p| (s + p, n + 1));
+        (count > 0).then(|| sum / count as f64)
+    };
+    let audible = || blocks.iter().copied().filter(|&p| p > 0.0 && loudness(p) > -70.0);
+    let relative_gate = loudness(mean(&mut audible())?) - 10.0;
+    let power = mean(&mut audible().filter(|&p| loudness(p) > relative_gate))?;
+    Some(loudness(power))
 }
 
 /// One biquad filter (direct form I), for the K-weighting.
@@ -372,15 +459,7 @@ impl LoudnessMeter {
     }
 
     fn finish(self) -> Option<MeasuredLoudness> {
-        let loudness = |power: f64| -0.691 + 10.0 * power.log10();
-        let mean = |blocks: &mut dyn Iterator<Item = f64>| {
-            let (sum, count) = blocks.fold((0.0, 0usize), |(s, n), p| (s + p, n + 1));
-            (count > 0).then(|| sum / count as f64)
-        };
-        let audible = || self.blocks.iter().copied().filter(|&p| p > 0.0 && loudness(p) > -70.0);
-        let relative_gate = loudness(mean(&mut audible())?) - 10.0;
-        let power = mean(&mut audible().filter(|&p| loudness(p) > relative_gate))?;
-        Some(MeasuredLoudness { lufs: loudness(power) as f32, peak: self.peak })
+        Some(MeasuredLoudness { lufs: integrated(&self.blocks)? as f32, peak: self.peak })
     }
 }
 

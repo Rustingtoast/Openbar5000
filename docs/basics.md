@@ -81,7 +81,7 @@ An **equalizer** turns certain pitches up or down: more bass, clearer voices, so
 - **Grouping**: showing a playlist's songs under album (or artist) headers.
 - **Lossless**: a format that keeps the sound exactly (FLAC, ALAC, WAV).
 - **Panel**: one part of the window, such as the playlist or the lyrics.
-- **ReplayGain**: tags saying how loud a song is, so players can play every song at the same loudness. See [Even loudness](playback.md#even-loudness).
+- **ReplayGain**: tags saying how loud a song is, so players can play every song at the same loudness. See [Even loudness](playback.md#even-loudness); Openbar5000 can also [write them](playback.md#writing-replaygain-tags).
 - **Skin**: a whole different window design, from a plugin. **Ctrl+Shift+K** (**Cmd+Shift+K** on a Mac) always brings back the classic one.
 - **Tags**: the details stored inside a music file (title, artist, album, cover, lyrics).
 - **Theme**: the colours of the window. See [Themes](themes.md).

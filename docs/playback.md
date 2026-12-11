@@ -23,6 +23,16 @@ Where does the loudness come from?
 
 A song is never turned up so far that it would clip (distort): if its loudest moment would go past full scale, it's turned up only as far as fits.
 
+### Writing ReplayGain tags
+
+Openbar5000's own measurements stay in the app. To put them into the files, where **Per album** and other players can use them too, select songs in the playlist, right-click and choose **ReplayGain**:
+
+- **Scan as Albums (by Tags)**: each song's loudness, and each album's. Songs are grouped by album artist (or artist) and album; songs without an album tag are grouped by folder. An album's loudness is worked out from all its songs together, as ReplayGain does.
+- **Scan Each Song**: only each song's own loudness. Album values already in the tags are kept.
+- **Remove ReplayGain Tags**: takes them out.
+
+Progress shows in the status bar, and a note says how many songs were written. The tags are the usual ones (`REPLAYGAIN_TRACK_GAIN -6.52 dB` and so on, at the -18 LUFS of ReplayGain 2.0), written into FLAC, MP3, WAV, AIFF and M4A files. For a CUE album they go into the `.cue` sheet, as EAC writes them. Other formats are reported as not written.
+
 ## Crossfade
 
 With **Crossfade songs** ticked, as a song ends, the next one fades in under it: one fades out while the other fades in, without a gap between them. **Fade** sets how long that takes, from 1 to 12 seconds (5 at first). It's on by default: untick **Crossfade songs** to have each song start only once the last has ended.

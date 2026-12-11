@@ -363,7 +363,15 @@ fn picture(kind: PictureKind, data: &[u8]) -> Result<Picture, String> {
 }
 
 /// Applies the field and picture edits to a generic tag.
-fn apply(tag: &mut Tag, edit: &TagEdit, with_pictures: bool) -> Result<(), String> {
+fn apply(tag: &mut Tag, edit: &TagEdit, replaygain: Option<&crate::ReplayGainTags>, with_pictures: bool) -> Result<(), String> {
+    if let Some(tags) = replaygain {
+        for (key, text) in replaygain_items(tags) {
+            tag.remove_key(key);
+            if let Some(text) = text {
+                tag.insert_text(key, text);
+            }
+        }
+    }
     for (field, value) in &edit.fields {
         let value = value.trim();
         tag.remove_key(field.key());
@@ -389,10 +397,19 @@ fn apply(tag: &mut Tag, edit: &TagEdit, with_pictures: bool) -> Result<(), Strin
     Ok(())
 }
 
+/// The ReplayGain tags' keys, each with its text (`None`: removed).
+fn replaygain_items(tags: &crate::ReplayGainTags) -> [(ItemKey, Option<String>); 4] {
+    use crate::loudness::{gain_text, peak_text};
+    [
+        (ItemKey::ReplayGainTrackGain, tags.track_gain.map(gain_text)),
+        (ItemKey::ReplayGainTrackPeak, tags.track_peak.map(peak_text)),
+        (ItemKey::ReplayGainAlbumGain, tags.album_gain.map(gain_text)),
+        (ItemKey::ReplayGainAlbumPeak, tags.album_peak.map(peak_text)),
+    ]
+}
+
 /// Writes `edit` into `path`. Supported: FLAC, MP3, WAV, AIFF, MP4/M4A.
 pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
-    use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
-
     if edit.is_empty() {
         return Ok(());
     }
@@ -403,6 +420,38 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
         }
         return crate::cue_edit::edit_cue_song(path, &edit.fields);
     }
+    write_tags(path, edit, None)
+}
+
+/// Writes ReplayGain `tags` into `path` (`None` ones removed), as
+/// foobar2000 does: `REPLAYGAIN_TRACK_GAIN` `-6.52 dB` and the rest. A CUE
+/// song's go into its sheet. The formats of [`edit_tags`].
+pub fn write_replaygain(path: &Path, tags: &crate::ReplayGainTags) -> Result<(), String> {
+    if crate::cue::cue_track(path).is_some() {
+        return crate::cue_edit::write_cue_replaygain(path, tags);
+    }
+    write_tags(path, &TagEdit::default(), Some(tags))?;
+    // A format whose tag has no place for them takes the rest and drops
+    // these quietly: said, rather than taken for done.
+    let back = crate::read_replaygain(path);
+    let near = |a: Option<f32>, b: Option<f32>| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.01,
+        (a, b) => a.is_none() == b.is_none(),
+    };
+    if near(back.track_gain, tags.track_gain)
+        && near(back.track_peak, tags.track_peak)
+        && near(back.album_gain, tags.album_gain)
+        && near(back.album_peak, tags.album_peak)
+    {
+        Ok(())
+    } else {
+        Err("this kind of file doesn't keep ReplayGain tags".into())
+    }
+}
+
+fn write_tags(path: &Path, edit: &TagEdit, replaygain: Option<&crate::ReplayGainTags>) -> Result<(), String> {
+    use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
+
     let kind = file_type(path).ok_or("not a recognised audio file")?;
     if !matches!(kind, FileType::Flac | FileType::Mpeg | FileType::Wav | FileType::Aiff | FileType::Mp4) {
         return Err(format!("editing tags in {} files isn't supported yet", format_label(kind)));
@@ -428,7 +477,7 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
             let tag = tag.unwrap_or_default();
             let options = id3_options(&tag);
             let (remainder, mut generic) = tag.split_tag();
-            apply(&mut generic, edit, true)?;
+            apply(&mut generic, edit, replaygain, true)?;
             Ok((remainder.merge_tag(generic), options))
         };
         let mut file = open_for_tags(&temp)?;
@@ -439,7 +488,7 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
                 let comments = flac.remove_vorbis_comments().unwrap_or_default();
                 let (remainder, mut generic) = comments.split_tag();
                 // FLAC keeps pictures in blocks of their own, below.
-                apply(&mut generic, edit, false)?;
+                apply(&mut generic, edit, replaygain, false)?;
                 flac.set_vorbis_comments(remainder.merge_tag(generic));
                 for (kind, data) in &edit.pictures {
                     flac.remove_picture_type(kind.picture_type());
@@ -456,6 +505,15 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
                 let mut mp3 = lofty::mpeg::MpegFile::read_from(&mut file, ParseOptions::new()).map_err(read_error)?;
                 let (tag, options) = edit_id3(mp3.remove_id3v2())?;
                 mp3.set_id3v2(tag);
+                // Gains in an APE tag too (as mp3gain writes them) would
+                // be read rather than these: they go.
+                if let (Some(tags), Some(ape)) = (replaygain, mp3.ape_mut()) {
+                    for (key, _) in replaygain_items(tags) {
+                        if let Some(name) = key.map_key(lofty::tag::TagType::Ape) {
+                            ape.remove(name);
+                        }
+                    }
+                }
                 mp3.save_to_path(&temp, options).map_err(write_error)?;
             }
             FileType::Wav => {
@@ -474,7 +532,7 @@ pub fn edit_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
                 let mut mp4 = lofty::mp4::Mp4File::read_from(&mut file, ParseOptions::new()).map_err(read_error)?;
                 let ilst = mp4.remove_ilst().unwrap_or_default();
                 let (remainder, mut generic) = ilst.split_tag();
-                apply(&mut generic, edit, true)?;
+                apply(&mut generic, edit, replaygain, true)?;
                 mp4.set_ilst(remainder.merge_tag(generic));
                 mp4.save_to_path(&temp, WriteOptions::default()).map_err(write_error)?;
             }
@@ -561,6 +619,64 @@ mod tests {
         let kinds: Vec<_> = read_pictures(&path).iter().map(|p| p.kind).collect();
         assert_eq!(kinds, [PictureKind::Back]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// ReplayGain tags go in, come back out, and are removed, in each
+    /// format the editor writes -- an MP3's APE ones (mp3gain's) too, so
+    /// they don't win over the new ones.
+    #[test]
+    fn replaygain_tags_round_trip_in_every_format_it_writes() {
+        use crate::test_files::*;
+        use crate::ReplayGainTags;
+        // An APE tag at the end, after the audio: mp3gain's.
+        let mut with_ape = mp3_with_id3v23(&[]);
+        let item = |key: &str, value: &str| {
+            let mut bytes = (value.len() as u32).to_le_bytes().to_vec();
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(key.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(value.as_bytes());
+            bytes
+        };
+        let items = item("REPLAYGAIN_TRACK_GAIN", "+9.00 dB");
+        let footer = |flags: u32| {
+            let mut bytes = b"APETAGEX".to_vec();
+            bytes.extend_from_slice(&2000u32.to_le_bytes());
+            bytes.extend_from_slice(&(items.len() as u32 + 32).to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&flags.to_le_bytes());
+            bytes.extend_from_slice(&[0; 8]);
+            bytes
+        };
+        with_ape.extend(footer(0xA000_0000));
+        with_ape.extend(&items);
+        with_ape.extend(footer(0x8000_0000));
+        let formats: [(&str, Vec<u8>); 5] = [
+            // With audio: a FLAC of tags only doesn't survive its tags
+            // getting shorter (lofty's), which no real one is.
+            ("song.flac", std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac")).unwrap()),
+            ("song.mp3", mp3_with_id3v23(&[])),
+            ("ape.mp3", with_ape),
+            ("song.aif", minimal_aiff()),
+            ("song.wav", std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_tone.wav")).unwrap()),
+        ];
+        let tags = ReplayGainTags { track_gain: Some(-6.52), track_peak: Some(0.988_525), album_gain: Some(-7.1), album_peak: Some(1.0) };
+        for (name, bytes) in formats {
+            let path = temp_file(&format!("replaygain-{name}"), &bytes);
+            if name == "ape.mp3" {
+                assert_eq!(crate::read_replaygain(&path).track_gain, Some(9.0), "the APE tag reads");
+            }
+            write_replaygain(&path, &tags).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let back = crate::read_replaygain(&path);
+            assert_eq!(back, tags, "{name}");
+            // Only the album's removed: the song's stay.
+            write_replaygain(&path, &ReplayGainTags { album_gain: None, album_peak: None, ..tags }).unwrap();
+            assert_eq!(crate::read_replaygain(&path), ReplayGainTags { album_gain: None, album_peak: None, ..tags }, "{name}");
+            write_replaygain(&path, &ReplayGainTags::default()).unwrap();
+            assert_eq!(crate::read_replaygain(&path), ReplayGainTags::default(), "{name}");
+            assert!(read_tag_fields(&path).is_ok(), "{name} still reads");
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 
     #[test]

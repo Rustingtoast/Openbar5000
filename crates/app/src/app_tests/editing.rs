@@ -440,3 +440,35 @@ fn preferences_change_what_they_say() {
     s.invoke_close_clicked();
     assert!(!s.window().is_visible());
 }
+
+/// A song's right-click › ReplayGain › Scan as Albums: the songs chosen are
+/// measured and their gains written into the files, the album's the same
+/// for both; Remove takes them out again. Progress, then the outcome, in
+/// the status bar.
+#[test]
+fn replaygain_tags_are_written_and_removed() {
+    let app = App::new();
+    app.past_overlays();
+    let (one, two) = (app.dir.join("album/one.wav"), app.dir.join("album/two.wav"));
+    tone(&one, 2);
+    tone(&two, 3);
+    app.open(&[&one, &two]);
+    app.wait_for("both songs", |app| app.playlist_len() == 2);
+    app.window.invoke_row_selected(0, false, false);
+    app.window.invoke_row_selected(1, false, true);
+
+    app.window.invoke_row_replaygain_clicked(0, "album".into());
+    assert!(app.handles.replaygain.running());
+    assert!(app.window.get_status_notice().starts_with("Measuring for ReplayGain"), "{}", app.window.get_status_notice());
+    app.wait_for("the tags written", |app| !app.handles.replaygain.running());
+    assert_eq!(app.window.get_status_notice().as_str(), "ReplayGain tags written to 2 songs.");
+    let (a, b) = (engine::read_replaygain(&one), engine::read_replaygain(&two));
+    // A quarter of full scale, mono: -15 LUFS, so 3 dB down to -18.
+    assert!(a.track_gain.is_some_and(|g| (g - -3.0).abs() < 0.2), "{a:?}");
+    assert!(a.album_gain.is_some() && a.album_gain == b.album_gain && a.album_peak == b.album_peak, "{a:?} {b:?}");
+
+    app.window.invoke_row_replaygain_clicked(1, "remove".into());
+    app.wait_for("the tags removed", |app| !app.handles.replaygain.running());
+    assert_eq!(engine::read_replaygain(&one), engine::ReplayGainTags::default());
+    assert_eq!(engine::read_replaygain(&two), engine::ReplayGainTags::default());
+}

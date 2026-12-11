@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Write ReplayGain tags",
+        text: "Select songs, right-click \u{203a} ReplayGain: their loudness is measured and written into the files, per song or as albums, for any player to use. CUE albums get it in their sheet.",
+        picture: "",
+    },
+    Note {
         title: "Auto-playlists",
         text: "File \u{203a} New Auto-Playlist makes a playlist that's a search of your library, kept up to date: the most played, songs not heard for a year, jazz from the sixties. Change its search in the Playlist Manager.",
         picture: "",

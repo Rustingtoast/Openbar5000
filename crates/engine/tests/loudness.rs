@@ -124,3 +124,104 @@ fn off_nothing_is_measured_and_a_tagged_song_never_is() {
     assert!(broken.is_empty(), "{broken:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A 16-bit stereo WAV of 997 Hz tones one after another, each
+/// `(amplitude, seconds)`.
+fn tones(path: &Path, parts: &[(f32, u32)]) {
+    let dir = path.parent().unwrap();
+    let mut data = Vec::new();
+    for (i, &(amplitude, seconds)) in parts.iter().enumerate() {
+        let part = dir.join(format!(".part{i}.wav"));
+        tone(&part, amplitude, seconds);
+        data.extend_from_slice(&std::fs::read(&part).unwrap()[44..]);
+        std::fs::remove_file(part).unwrap();
+    }
+    // The header of an empty one, its sizes then set.
+    tone(path, 0.0, 0);
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[4..8].copy_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    bytes[40..44].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&data);
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn near(value: Option<f32>, wanted: f32, what: &str) {
+    let value = value.unwrap_or_else(|| panic!("{what}: none"));
+    assert!((value - wanted).abs() < 0.1, "{what}: {value}, not {wanted}");
+}
+
+/// ReplayGain tags worked out for an album: each song brought to -18 LUFS
+/// on its own, and the album as one -- its songs' loudness taken together,
+/// not averaged -- with its highest peak. A song that doesn't decode gets
+/// none and doesn't count.
+#[test]
+fn an_albums_gain_takes_its_songs_together() {
+    let dir = scratch("replaygain-album");
+    let (quiet, loud, broken) = (dir.join("quiet.wav"), dir.join("loud.wav"), dir.join("broken.wav"));
+    tone(&quiet, 0.25, 3);
+    tone(&loud, 0.5, 3);
+    std::fs::write(&broken, b"not audio").unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut done = 0;
+    let found = engine::replaygain_for(&[quiet.clone(), loud.clone(), broken.clone()], true, &cancel, || done += 1);
+    assert_eq!(done, 3);
+    let (q, l) = (found[0].unwrap(), found[1].unwrap());
+    assert!(found[2].is_none());
+    // -12 and -6 LUFS.
+    near(q.track_gain, -6.0, "quiet's gain");
+    near(l.track_gain, -12.0, "loud's gain");
+    near(q.track_peak, 0.25, "quiet's peak");
+    // Together: 10 log10((1 + 4) / 2) = 3.98 dB over the quiet one.
+    near(q.album_gain, -18.0 + 12.0 - 3.98, "the album's gain");
+    assert_eq!((q.album_gain, q.album_peak), (l.album_gain, l.album_peak));
+    near(q.album_peak, 0.5, "the album's peak");
+
+    let songs = engine::replaygain_for(std::slice::from_ref(&quiet), false, &cancel, || {});
+    assert_eq!((songs[0].unwrap().album_gain, songs[0].unwrap().album_peak), (None, None), "songs only");
+
+    // Written, they're what the engine evens loudness out by.
+    engine::write_replaygain(&quiet, &q).unwrap();
+    assert_eq!(engine::read_replaygain(&quiet).album_gain.map(|g| (g * 100.0).round()), Some((q.album_gain.unwrap() * 100.0).round()));
+
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(engine::replaygain_for(&[loud], true, &cancel, || {}).iter().all(Option::is_none), "stopped");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A CUE album's ReplayGain tags go into its sheet: each song's under its
+/// TRACK, the album's at the top, as EAC writes them; the rest of the sheet
+/// as it was.
+#[test]
+fn a_cue_albums_replaygain_goes_into_its_sheet() {
+    let dir = scratch("replaygain-cue");
+    tones(&dir.join("album.wav"), &[(0.25, 3), (0.5, 3)]);
+    let sheet = dir.join("album.cue");
+    std::fs::write(
+        &sheet,
+        "PERFORMER \"Band\"\nTITLE \"Album\"\nFILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:03:00\n",
+    )
+    .unwrap();
+    let songs = [engine::cue_track_path(&sheet, 1), engine::cue_track_path(&sheet, 2)];
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let found = engine::replaygain_for(&songs, true, &cancel, || {});
+    near(found[0].unwrap().track_gain, -6.0, "one's gain");
+    near(found[1].unwrap().track_gain, -12.0, "two's gain");
+    for (song, tags) in songs.iter().zip(&found) {
+        engine::write_replaygain(song, tags.as_ref().unwrap()).unwrap();
+    }
+    let text = std::fs::read_to_string(&sheet).unwrap();
+    let album_gain = found[0].unwrap().album_gain.unwrap();
+    assert!(text.starts_with(&format!("PERFORMER \"Band\"\nTITLE \"Album\"\nREM REPLAYGAIN_ALBUM_GAIN {album_gain:.2} dB\nREM REPLAYGAIN_ALBUM_PEAK {:.6}\nFILE", found[0].unwrap().album_peak.unwrap())), "{text}");
+    assert!(text.contains("    TITLE \"Two\"\n    REM REPLAYGAIN_TRACK_GAIN -1"), "{text}");
+    for (song, tags) in songs.iter().zip(&found) {
+        let read = engine::load_metadata(song).replaygain;
+        near(read.track_gain, tags.unwrap().track_gain.unwrap(), "read back");
+        near(read.album_gain, album_gain, "the album's, read back");
+    }
+    // Removed again: the sheet as it was.
+    for song in &songs {
+        engine::write_replaygain(song, &engine::ReplayGainTags::default()).unwrap();
+    }
+    assert!(!std::fs::read_to_string(&sheet).unwrap().contains("REPLAYGAIN"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

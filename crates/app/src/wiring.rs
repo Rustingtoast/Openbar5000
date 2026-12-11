@@ -140,6 +140,8 @@ pub struct UiHandles {
     pub playlists: Rc<Playlists>,
     pub media_keys_timer: Rc<Timer>,
     pub properties_editor: Rc<PropertiesEditor>,
+    /// Writes ReplayGain tags (a song's right-click › ReplayGain).
+    pub replaygain: Rc<crate::replaygain_tags::ReplayGainWriter>,
     /// The track being listened to (shared with the event poll), and where
     /// its time goes: saved at quitting (see `quit`).
     listening: Rc<RefCell<Option<Listening>>>,
@@ -2018,6 +2020,20 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         });
     }
 
+    let replaygain = crate::replaygain_tags::ReplayGainWriter::new(notice.clone(), engine.clone());
+    {
+        // The selection, if the clicked track is in it.
+        let playlist_view_state = playlist_view_state.clone();
+        let replaygain = replaygain.clone();
+        window.on_row_replaygain_clicked(move |index, scan| {
+            let Some(scan) = crate::replaygain_tags::Scan::from_name(&scan) else { return };
+            let tracks = {
+                let state = playlist_view_state.borrow();
+                state.targets(index as usize).iter().filter_map(|&i| state.tracks.get(i).cloned()).collect::<Vec<_>>()
+            };
+            replaygain.start(scan, &tracks);
+        });
+    }
     {
         // The selection, if the clicked track is in it (issue #34).
         let playlist_view_state = playlist_view_state.clone();
@@ -2922,6 +2938,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         playlists,
         media_keys_timer,
         properties_editor,
+        replaygain,
         listening: listening_at_quit.0,
         store: listening_at_quit.1,
         settings: listening_at_quit.2,

@@ -33,6 +33,7 @@ mod playlists;
 mod properties;
 mod queue;
 mod release_notes;
+mod replaygain_tags;
 #[cfg(test)]
 mod review_screenshots;
 mod resources;
