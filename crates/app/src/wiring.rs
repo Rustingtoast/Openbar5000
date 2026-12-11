@@ -3298,9 +3298,9 @@ impl TrackPanels {
         // the cover art, which can be large); `poll` shows them.
         *self.lyrics_text.borrow_mut() = None;
         self.set_lyrics(window, None, "");
-        // Not a CUE sheet's song: its lyrics would go in the album's one
-        // file (see `engine::write_lyrics`).
-        window.set_lyrics_editable(engine::cue_track(&track.path).is_none());
+        // Every song's lyrics can be edited: a CUE sheet's song keeps them
+        // in its own `.lrc` file (see `engine::write_lyrics`).
+        window.set_lyrics_editable(true);
         let path = track.path.clone();
         let results = self.lyrics_results.0.clone();
         // Without a thread to read them on, the panel just shows none.

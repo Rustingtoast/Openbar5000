@@ -1,6 +1,6 @@
 //! Albums ripped as one file with a CUE sheet, in the app: opened as their
-//! songs, kept in the playlist across a restart, and shown -- not edited --
-//! in Properties.
+//! songs, kept in the playlist across a restart, their lyrics in `.lrc`
+//! files, and shown -- not edited -- in Properties.
 
 use super::*;
 use slint::Model;
@@ -37,10 +37,18 @@ fn a_sheet_opens_as_its_songs_and_is_kept_across_a_restart() {
     assert_eq!(header.group_title.as_str(), "The Band");
     assert!(header.group_subtitle.contains("Live Album"), "{}", header.group_subtitle);
 
-    // Lyrics can't be added to it: they'd go in the album's one file.
+    // Its lyrics: written in a file of its own, `live.02.lrc`.
     app.window.invoke_row_clicked(1);
     app.wait_for("the song to play", |app| app.window.get_track_title().as_str() == "The Hit");
-    assert!(!app.window.get_lyrics_editable());
+    app.wait_for("lyrics to be editable", |app| app.window.get_lyrics_editable());
+    app.window.invoke_edit_lyrics_clicked();
+    let editor = &app.handles.lyrics_editor_window;
+    editor.set_text("[00:00.10]la la\n[00:00.50]la".into());
+    editor.invoke_apply_clicked();
+    let lrc = sheet.with_file_name("live.02.lrc");
+    app.wait_for("the .lrc saved", |_| std::fs::read_to_string(&lrc).is_ok_and(|text| text.contains("la la")));
+    app.wait_for("the lyrics shown", |app| app.window.get_lyric_lines().row_count() == 2);
+    editor.invoke_cancel_clicked();
 
     app.tick(500);
     let app = app.restart();

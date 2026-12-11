@@ -154,10 +154,68 @@ fn vorbis_lyrics(tag: &lofty::ogg::tag::VorbisComments) -> Option<String> {
 /// fields it has no name for, such as the `UNSYNCED LYRICS` Vorbis comment
 /// foobar2000 and Qobuz write.
 pub fn read_lyrics(path: &Path) -> Option<String> {
-    // A CUE song: lyrics in its audio file would be the whole album's.
+    // A CUE song: lyrics in its audio file would be the whole album's; its
+    // own are in its `.lrc` file.
     if crate::cue::cue_track(path).is_some() {
-        return None;
+        return read_lyrics_file(path);
     }
+    embedded_lyrics(path).or_else(|| read_lyrics_file(path))
+}
+
+/// The `.lrc` (or `.txt`) file next to the song at `path` that holds its
+/// lyrics: `Song.lrc` for `Song.flac`, and for song 3 of `Album.cue` (or
+/// of an `Album.flac` with its sheet inside) `Album.03.lrc`.
+pub fn lyrics_file(path: &Path) -> Option<std::path::PathBuf> {
+    match crate::cue::cue_track(path) {
+        Some((sheet, number)) => {
+            let stem = sheet.file_stem()?.to_string_lossy().into_owned();
+            Some(sheet.with_file_name(format!("{stem}.{number:02}.lrc")))
+        }
+        None => Some(path.with_extension("lrc")),
+    }
+}
+
+/// The biggest lyrics file read: far more than any song's words.
+const MAX_LYRICS_FILE_BYTES: u64 = 1024 * 1024;
+
+/// The lyrics in the song's `.lrc` file -- or a `.txt` of the same name --
+/// if there is one (any encoding [`crate::cue::decode_text`] reads).
+fn read_lyrics_file(path: &Path) -> Option<String> {
+    let lrc = lyrics_file(path)?;
+    [lrc.clone(), lrc.with_extension("txt")].into_iter().find_map(|file| {
+        let metadata = std::fs::metadata(&file).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_LYRICS_FILE_BYTES {
+            return None;
+        }
+        let text = crate::cue::decode_text(&std::fs::read(&file).ok()?);
+        let text = text.trim_start_matches('\u{feff}');
+        (!text.trim().is_empty()).then(|| text.to_string())
+    })
+}
+
+/// Writes `lyrics` to the song's `.lrc` file, or removes it when they're
+/// empty.
+fn write_lyrics_file(path: &Path, lyrics: &str) -> Result<(), String> {
+    let file = lyrics_file(path).ok_or("not a file")?;
+    let lyrics = lyrics.trim_end();
+    if lyrics.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("couldn't remove {}: {e}", file.display())),
+            _ => Ok(()),
+        };
+    }
+    let name = file.file_name().ok_or("not a file")?.to_string_lossy().into_owned();
+    let partial = file.with_file_name(format!(".{name}.partial"));
+    std::fs::write(&partial, format!("{lyrics}\n"))
+        .and_then(|()| std::fs::rename(&partial, &file))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            format!("couldn't save {}: {e}", file.display())
+        })
+}
+
+/// The lyrics in the song file's own tags.
+fn embedded_lyrics(path: &Path) -> Option<String> {
     use lofty::config::ParseOptions;
     use lofty::file::{AudioFile, FileType};
 
@@ -252,17 +310,27 @@ fn set_vorbis_lyrics(tag: &mut lofty::ogg::tag::VorbisComments, lyrics: &str) {
 /// rename: a failure can't leave a half-written file, and a track that's
 /// playing keeps reading its old, unchanged data rather than a file being
 /// rewritten underneath it.
+///
+/// A CUE song's lyrics, a song's whose lyrics came from its `.lrc` file,
+/// and a format's whose tags aren't edited here are saved to that `.lrc`
+/// file instead (see [`lyrics_file`]).
 pub fn write_lyrics(path: &Path, lyrics: &str) -> Result<(), String> {
-    if crate::cue::cue_track(path).is_some() {
-        return Err("Lyrics can't be saved into a song of a CUE sheet: its songs share one audio file.".into());
-    }
     use lofty::config::{ParseOptions, WriteOptions};
     use lofty::file::{AudioFile, FileType};
     use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
 
+    // A CUE song's lyrics, or a file whose tags can't hold them here: in
+    // its `.lrc` file.
+    if crate::cue::cue_track(path).is_some() {
+        return write_lyrics_file(path, lyrics);
+    }
     let kind = file_type(path).ok_or("not a recognised audio file")?;
     if !matches!(kind, FileType::Flac | FileType::Mpeg | FileType::Wav | FileType::Aiff | FileType::Mp4) {
-        return Err(format!("saving lyrics into {kind:?} files isn't supported yet"));
+        return write_lyrics_file(path, lyrics);
+    }
+    // Its lyrics read from its `.lrc` file (none in its tags): kept there.
+    if embedded_lyrics(path).is_none() && lyrics_file(path).is_some_and(|file| file.is_file()) {
+        return write_lyrics_file(path, lyrics);
     }
     // The copy keeps the real extension: lofty picks the format by it.
     let stem = path.file_stem().ok_or("not a file")?.to_string_lossy();
@@ -998,15 +1066,67 @@ mod tests {
         }
     }
 
+    /// A format whose tags aren't edited here keeps its lyrics in a
+    /// `.lrc` file next to it; a file that isn't music gets none.
     #[test]
-    fn lyrics_arent_written_where_they_cant_be() {
+    fn lyrics_go_into_an_lrc_file_where_tags_cant_take_them() {
         let ape = temp_file("song.ape", b"MAC \x96\x0f\0\0\0\0\0\0");
-        assert!(write_lyrics(&ape, "x").unwrap_err().contains("isn't supported yet"));
         assert_eq!(read_lyrics(&ape), None);
+        write_lyrics(&ape, "[00:01.00]words\n\n").unwrap();
+        let lrc = ape.with_extension("lrc");
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "[00:01.00]words\n");
+        assert_eq!(read_lyrics(&ape).as_deref(), Some("[00:01.00]words\n"));
+        write_lyrics(&ape, "  ").unwrap();
+        assert!(!lrc.exists(), "blank lyrics remove the file");
         let text = temp_file("notes.txt", b"just text");
         assert!(write_lyrics(&text, "x").is_err());
         for path in [ape, text] {
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
+    }
+
+    /// A song's `.lrc` (or `.txt`) file next to it: read when its tags have
+    /// none (in Windows-1252 too), its own winning; edits kept where
+    /// they were read from.
+    #[test]
+    fn lyrics_files_next_to_songs_are_read_and_kept_up() {
+        let song = temp_file("lrc-song.flac", &minimal_flac());
+        let lrc = song.with_extension("lrc");
+        let txt = song.with_extension("txt");
+        std::fs::write(&txt, b"caf\xe9 words").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("café words"));
+        std::fs::write(&lrc, "\u{feff}[00:02.00]synced").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("[00:02.00]synced"), ".lrc before .txt, no BOM");
+        // Edited: saved where it came from, the tags untouched.
+        write_lyrics(&song, "[00:03.00]new").unwrap();
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "[00:03.00]new\n");
+        assert!(embedded_lyrics(&song).is_none());
+        // Its own lyrics win, and are where edits then go.
+        std::fs::remove_file(&lrc).unwrap();
+        std::fs::remove_file(&txt).unwrap();
+        write_lyrics(&song, "tagged").unwrap();
+        std::fs::write(&lrc, "file").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("tagged"));
+        write_lyrics(&song, "tagged again").unwrap();
+        assert_eq!(embedded_lyrics(&song).as_deref(), Some("tagged again"));
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "file");
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// A CUE song's lyrics: `Album.03.lrc`, never the album file's tags.
+    #[test]
+    fn a_cue_songs_lyrics_are_in_a_file_of_its_own() {
+        let audio = temp_file("cue-lyrics.wav", &wav(8000, 1, 8000, |_, _| 0.0));
+        let dir = audio.parent().unwrap().to_path_buf();
+        let sheet = dir.join("Album.cue");
+        std::fs::write(&sheet, "FILE \"cue-lyrics.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 03 AUDIO\nINDEX 01 00:00:40\n").unwrap();
+        let song = crate::cue_track_path(&sheet, 3);
+        assert_eq!(lyrics_file(&song), Some(dir.join("Album.03.lrc")));
+        assert_eq!(read_lyrics(&song), None);
+        write_lyrics(&song, "third").unwrap();
+        assert_eq!(read_lyrics(&song).as_deref(), Some("third\n"));
+        assert_eq!(read_lyrics(&crate::cue_track_path(&sheet, 1)), None);
+        assert_eq!(embedded_lyrics(&audio), None, "the album's file untouched");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
