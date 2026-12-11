@@ -357,3 +357,44 @@ fn the_engine_is_told_no_fade_while_crossfading_is_off() {
     settings.crossfade = true;
     assert_eq!(crate::audio_output::crossfade_settings(&settings).fade_seconds(), Some(8.0));
 }
+
+/// Last.fm in Preferences > Integrations: with no API account built in (as
+/// in tests) it asks for one, keeps what's entered, says why connecting
+/// failed (tests have no network), and an account connected before shows
+/// as connected -- and Disconnect forgets it, not the app's own counts.
+#[test]
+fn lastfm_is_connected_from_preferences() {
+    let app = App::new();
+    let settings = &app.handles.settings_window;
+    if crate::lastfm::has_built_in_account() {
+        return;
+    }
+    assert!(!settings.get_lastfm_built_in_account());
+    assert!(settings.get_lastfm_status().contains("without a Last.fm API account"), "{}", settings.get_lastfm_status());
+    settings.invoke_lastfm_api_key_edited(" KEY ".into());
+    settings.invoke_lastfm_api_secret_edited("SECRET".into());
+    assert_eq!((app.saved().lastfm_api_key.as_str(), app.saved().lastfm_api_secret.as_str()), ("KEY", "SECRET"));
+    assert_eq!(settings.get_lastfm_status().as_str(), "Not connected.");
+
+    settings.invoke_lastfm_connect_clicked();
+    assert!(settings.get_lastfm_connecting());
+    app.wait_for("Last.fm's answer", |app| !app.handles.settings_window.get_lastfm_connecting());
+    assert_eq!(settings.get_lastfm_status().as_str(), "Couldn't connect to Last.fm: no network in tests");
+    assert!(!settings.get_lastfm_connected());
+
+    let app = App::prepared(|_, store| {
+        store.set_settings(&[
+            ("lastfm_user", "listener".to_string()),
+            ("lastfm_session", "SESSION".to_string()),
+            ("lastfm_api_key", "KEY".to_string()),
+            ("lastfm_api_secret", "SECRET".to_string()),
+        ]);
+    });
+    let settings = &app.handles.settings_window;
+    assert!(settings.get_lastfm_connected());
+    assert_eq!(settings.get_lastfm_status().as_str(), "Connected as listener.");
+    settings.invoke_lastfm_disconnect_clicked();
+    assert!(!settings.get_lastfm_connected());
+    assert!(app.saved().lastfm_session.is_empty() && app.saved().lastfm_user.is_empty());
+    assert_eq!(app.saved().lastfm_api_key, "KEY", "the API account is kept");
+}

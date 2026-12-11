@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 /// settings table.
 const SETTING_KEYS: &[&str] = &[
     "active_playlist", "artist_wikipedia", "crossfade", "crossfade_seconds", "crossfade_within_albums", "artist_wikipedia_language", "discord_client_id",
+    "lastfm_api_key", "lastfm_api_secret", "lastfm_session", "lastfm_user",
     "discord_presence_enabled", "dynamic_performance", "eq_enabled", "eq_gains", "eq_vfd_color",
     "eq_vintage_look", "focus_tab", "holiday_logos", "holiday_special_mode", "last_seen_version", "layout",
     "layout_chosen", "layout_own", "library_folders", "loudness", "library_grouping", "logo_icon", "logo_pinned",

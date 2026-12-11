@@ -691,6 +691,21 @@ export component SettingsWindow inherits Window {
 
     callback discord-presence-toggled(bool);
     callback discord-client-id-edited(string);
+
+    // Last.fm (see `app::lastfm`): connected or not, waiting for the user
+    // to allow the app, and what's going on, in a sentence.
+    in property <bool> lastfm-connected;
+    in property <bool> lastfm-connecting;
+    in property <string> lastfm-status;
+    /// The build has its own API account: no fields for one.
+    in property <bool> lastfm-built-in-account;
+    in-out property <string> lastfm-api-key;
+    in-out property <string> lastfm-api-secret;
+    callback lastfm-connect-clicked();
+    callback lastfm-cancel-clicked();
+    callback lastfm-disconnect-clicked();
+    callback lastfm-api-key-edited(string);
+    callback lastfm-api-secret-edited(string);
     callback now-playing-file-toggled(bool);
     callback now-playing-file-choose-clicked();
 
@@ -1595,6 +1610,56 @@ export component SettingsWindow inherits Window {
                                 Row {
                                     FieldLabel { text: "Status:"; }
                                     UnitText { text: root.discord-status-text; }
+                                }
+                            }
+                        }
+                        Section {
+                            title: "Last.fm";
+                            HintText {
+                                text: "Add what you play to your Last.fm profile."; more: "Scrobbling: each song you listen to (half of it, or four minutes) is sent to your Last.fm profile, as well as counted in Openbar5000's own statistics, which keep counting whether or not you connect. Plays made offline are sent once Last.fm can be reached. Connecting opens Last.fm in your browser: your password stays there.";
+                            }
+                            Text {
+                                text: root.lastfm-status;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                if !root.lastfm-connected && !root.lastfm-connecting: Button {
+                                    text: "Connect to Last.fm\u{2026}";
+                                    clicked => { root.lastfm-connect-clicked(); }
+                                }
+                                if root.lastfm-connecting: Button {
+                                    text: "Cancel";
+                                    clicked => { root.lastfm-cancel-clicked(); }
+                                }
+                                if root.lastfm-connected: Button {
+                                    text: "Disconnect";
+                                    clicked => { root.lastfm-disconnect-clicked(); }
+                                }
+                            }
+                            if !root.lastfm-built-in-account: GridLayout {
+                                spacing: 8px;
+                                Row {
+                                    FieldLabel { text: "API key:"; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.lastfm-api-key;
+                                        placeholder-text: "From last.fm/api/account/create";
+                                        edited(text) => { root.lastfm-api-key-edited(text); }
+                                    }
+                                }
+                                Row {
+                                    FieldLabel { text: "Secret:"; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        input-type: password;
+                                        text <=> root.lastfm-api-secret;
+                                        placeholder-text: "Its shared secret";
+                                        edited(text) => { root.lastfm-api-secret-edited(text); }
+                                    }
                                 }
                             }
                         }

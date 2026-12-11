@@ -92,6 +92,17 @@ replace-with = "vendored-sources"
 [source.vendored-sources]
 directory = "vendor"
 CONFIG
+# The Last.fm API account (see crates/app/src/lastfm.rs), when this build
+# has one: the sandbox doesn't see this shell's variables, so it's handed
+# over in cargo's config, which sets them for the compiler.
+if [[ -n "${OPENBAR5000_LASTFM_API_KEY:-}" && -n "${OPENBAR5000_LASTFM_API_SECRET:-}" ]]; then
+    {
+        echo
+        echo "[env]"
+        echo "OPENBAR5000_LASTFM_API_KEY = \"$OPENBAR5000_LASTFM_API_KEY\""
+        echo "OPENBAR5000_LASTFM_API_SECRET = \"$OPENBAR5000_LASTFM_API_SECRET\""
+    } >> "$DIST_DIR/cargo-config.toml"
+fi
 
 # Skia (the renderer) links a prebuilt library that its build script
 # normally downloads -- not possible in the sandbox. Its name depends on the

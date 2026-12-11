@@ -68,6 +68,8 @@ rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
+# Signing Last.fm requests (its API asks for an MD5 of the parameters).
+md-5 = "0.10"
 # Watches the media library's music folders for changes.
 notify = "8"
 # Plugins (see `app::mods`): Lua 5.4 built in, for scripts -- vendored,

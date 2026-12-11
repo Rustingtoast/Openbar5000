@@ -147,6 +147,22 @@ const MIGRATIONS: &[&str] = &[
         modified INTEGER NOT NULL
     );
     "#,
+    // v10: plays waiting to be sent to Last.fm (see `lastfm`): kept until
+    // Last.fm has them, so none are lost offline or when the app quits.
+    // `played_at` is when the song started (Unix seconds), as Last.fm
+    // wants it.
+    r#"
+    CREATE TABLE lastfm_queue (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        artist       TEXT NOT NULL,
+        title        TEXT NOT NULL,
+        album        TEXT NOT NULL,
+        album_artist TEXT NOT NULL,
+        track_number INTEGER,
+        seconds      INTEGER,
+        played_at    INTEGER NOT NULL
+    );
+    "#,
 ];
 
 /// The playlist every database starts with (migration v1).
@@ -588,6 +604,75 @@ impl Store {
             ],
         ) {
             tracing::warn!("couldn't keep a song's loudness: {e}");
+        }
+    }
+
+    // --- plays waiting for Last.fm (see `lastfm`) ------------------------
+
+    /// Keeps a play to send to Last.fm.
+    pub fn queue_scrobble(&self, scrobble: &crate::lastfm::Scrobble) {
+        if let Err(e) = self.conn.execute(
+            "INSERT INTO lastfm_queue (artist, title, album, album_artist, track_number, seconds, played_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                scrobble.artist,
+                scrobble.title,
+                scrobble.album,
+                scrobble.album_artist,
+                scrobble.track_number,
+                scrobble.seconds,
+                scrobble.played_at
+            ],
+        ) {
+            tracing::warn!("couldn't keep a play for Last.fm: {e}");
+        }
+    }
+
+    /// The oldest `limit` plays waiting for Last.fm, with their ids.
+    pub fn queued_scrobbles(&self, limit: usize) -> Vec<(i64, crate::lastfm::Scrobble)> {
+        let Ok(mut statement) = self.conn.prepare(
+            "SELECT id, artist, title, album, album_artist, track_number, seconds, played_at \
+             FROM lastfm_queue ORDER BY played_at, id LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let rows = statement.query_map(params![limit as i64], |row| {
+            Ok((
+                row.get(0)?,
+                crate::lastfm::Scrobble {
+                    artist: row.get(1)?,
+                    title: row.get(2)?,
+                    album: row.get(3)?,
+                    album_artist: row.get(4)?,
+                    track_number: row.get(5)?,
+                    seconds: row.get(6)?,
+                    played_at: row.get(7)?,
+                },
+            ))
+        });
+        rows.map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Forgets plays Last.fm has (or turned down).
+    pub fn remove_scrobbles(&self, ids: &[i64]) {
+        for id in ids {
+            if let Err(e) = self.conn.execute("DELETE FROM lastfm_queue WHERE id = ?1", params![id]) {
+                tracing::warn!("couldn't forget a play sent to Last.fm: {e}");
+            }
+        }
+    }
+
+    /// How many plays are waiting for Last.fm.
+    pub fn queued_scrobble_count(&self) -> usize {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM lastfm_queue", [], |row| row.get::<_, i64>(0))
+            .map_or(0, |n| n as usize)
+    }
+
+    /// Forgets every play waiting (disconnected from Last.fm).
+    pub fn clear_scrobbles(&self) {
+        if let Err(e) = self.conn.execute("DELETE FROM lastfm_queue", []) {
+            tracing::warn!("couldn't forget the plays waiting for Last.fm: {e}");
         }
     }
 

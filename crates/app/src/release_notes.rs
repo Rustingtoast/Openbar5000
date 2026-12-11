@@ -67,6 +67,11 @@ pub const NOTES: &[Note] = &[
         picture: "",
     },
     Note {
+        title: "Last.fm",
+        text: "Add what you play to your Last.fm profile: connect in Preferences \u{203a} Integrations, allow Openbar5000 in your browser, and every song you listen to is scrobbled. Plays made offline are sent later, and Openbar5000's own statistics keep counting as before.",
+        picture: "",
+    },
+    Note {
         title: "Playlist files",
         text: "Bring playlists from other players, and take yours to them: File \u{203a} Import Playlist and Export Playlist read and save M3U and PLS files, the kind nearly every player, phone and car stereo knows.",
         picture: "",

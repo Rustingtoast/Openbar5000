@@ -81,6 +81,15 @@ pub struct Settings {
     /// they can create -- see README for the one-time setup steps.
     pub discord_presence_enabled: bool,
     pub discord_client_id: String,
+    /// Last.fm (see `lastfm`): the account connected ("" for none) and the
+    /// session key Last.fm gave for it, which stands for the user's
+    /// permission -- not their password, which the app never sees.
+    pub lastfm_user: String,
+    pub lastfm_session: String,
+    /// An API account of the user's own, for a build made without one
+    /// (see `lastfm::credentials`).
+    pub lastfm_api_key: String,
+    pub lastfm_api_secret: String,
     /// The now-playing file for stream overlays (issue #2, see
     /// `now_playing_file`): written while on and given a path.
     pub now_playing_file_enabled: bool,
@@ -165,6 +174,10 @@ impl Default for Settings {
             visualization_fps: 60,
             discord_presence_enabled: false,
             discord_client_id: String::new(),
+            lastfm_user: String::new(),
+            lastfm_session: String::new(),
+            lastfm_api_key: String::new(),
+            lastfm_api_secret: String::new(),
             now_playing_file_enabled: false,
             now_playing_file_path: String::new(),
             artist_wikipedia: true,
@@ -512,6 +525,16 @@ impl Settings {
         if let Some(v) = get("discord_presence_enabled") {
             settings.discord_presence_enabled = v == "true";
         }
+        for (key, field) in [
+            ("lastfm_user", &mut settings.lastfm_user),
+            ("lastfm_session", &mut settings.lastfm_session),
+            ("lastfm_api_key", &mut settings.lastfm_api_key),
+            ("lastfm_api_secret", &mut settings.lastfm_api_secret),
+        ] {
+            if let Some(v) = get(key) {
+                *field = v.trim().to_string();
+            }
+        }
         if let Some(v) = get("discord_client_id") {
             settings.discord_client_id = v;
         }
@@ -663,6 +686,10 @@ impl Settings {
                 self.discord_presence_enabled.to_string(),
             ),
             ("discord_client_id", self.discord_client_id.clone()),
+            ("lastfm_user", self.lastfm_user.clone()),
+            ("lastfm_session", self.lastfm_session.clone()),
+            ("lastfm_api_key", self.lastfm_api_key.clone()),
+            ("lastfm_api_secret", self.lastfm_api_secret.clone()),
             ("now_playing_file_enabled", self.now_playing_file_enabled.to_string()),
             ("now_playing_file_path", self.now_playing_file_path.clone()),
             ("artist_wikipedia", self.artist_wikipedia.to_string()),

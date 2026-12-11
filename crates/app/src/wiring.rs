@@ -133,6 +133,9 @@ pub struct UiHandles {
     pub skins: Rc<crate::skins::Skins>,
     /// "Up next" (see `crate::queue`).
     pub queue: Rc<crate::queue::Queue>,
+    /// Scrobbling (see `crate::lastfm`), and the timer handling its replies.
+    pub lastfm: Rc<crate::lastfm::LastFm>,
+    pub lastfm_timer: Rc<Timer>,
     pub playlist_manager_window: PlaylistManagerWindow,
     pub playlists: Rc<Playlists>,
     pub media_keys_timer: Rc<Timer>,
@@ -1117,6 +1120,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // The now-playing file for stream overlays (issue #2), kept up to date
     // by the poll tick below.
     let now_playing_file = NowPlayingFile::wire(&settings_window, store.clone(), settings.clone());
+
+    let (lastfm, lastfm_timer) = wire_lastfm(&settings_window, store.clone(), settings.clone());
 
     // --- Discord Rich Presence setup --------------------------------------
     let presence = Rc::new(PresenceClient::spawn(&settings.borrow()));
@@ -2541,6 +2546,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     // scrobbling rule -- once per time it's started.
     // The track being listened to, for the play counts and the statistics.
     let listening: Rc<RefCell<Option<Listening>>> = Rc::new(RefCell::new(None));
+    let lastfm_for_poll = lastfm.clone();
     let listening_at_quit = (listening.clone(), store.clone(), settings.clone());
     let play_count_store = store.clone();
     let playlists_for_poll = playlists.clone();
@@ -2647,7 +2653,9 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
                         if let Some(previous) = listening.borrow_mut().take() {
                             previous.finish(&play_count_store);
                         }
-                        *listening.borrow_mut() = Some(Listening::new(track));
+                        let now = Listening::new(track);
+                        lastfm_for_poll.now_playing(now.scrobble.clone());
+                        *listening.borrow_mut() = Some(now);
                     }
                     if let Some(media) = media_keys.borrow_mut().as_mut() {
                         match &event {
@@ -2733,7 +2741,10 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
             elapsed: position,
         });
         if let Some(listening) = listening.borrow_mut().as_mut() {
-            listening.tick(position, playback_state.get() == PlaybackState::Playing, &play_count_store);
+            if listening.tick(position, playback_state.get() == PlaybackState::Playing, &play_count_store) {
+                // Counted here: sent to Last.fm too, if connected.
+                lastfm_for_poll.played(listening.scrobble.clone());
+            }
         }
         // Not shown while the system says it can't be seen, and shown as
         // soon as it can. (A window starved of frames still is: that keeps a
@@ -2843,6 +2854,8 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     UiHandles {
         skins,
         queue: queue.clone(),
+        lastfm,
+        lastfm_timer,
         event_poll_timer,
         properties_window,
         about_window,
@@ -4401,6 +4414,106 @@ fn wire_skins(
     skins
 }
 
+/// Connects Preferences > Integrations > Last.fm to `crate::lastfm`, and
+/// starts the timer handling its replies (resting while there are none).
+fn wire_lastfm(
+    settings_window: &SettingsWindow,
+    store: Rc<Store>,
+    settings: Rc<RefCell<Settings>>,
+) -> (Rc<crate::lastfm::LastFm>, Rc<Timer>) {
+    use crate::lastfm::{LastFm, Status};
+    // Tests never reach the real Last.fm.
+    #[cfg(not(test))]
+    let transport: Box<dyn crate::lastfm::Transport> = Box::new(crate::lastfm::Http::default());
+    #[cfg(test)]
+    let transport: Box<dyn crate::lastfm::Transport> = Box::new(NoNetwork);
+    let lastfm = LastFm::new(store, settings.clone(), transport, Box::new(platform::open_url));
+    settings_window.set_lastfm_built_in_account(crate::lastfm::has_built_in_account());
+    settings_window.set_lastfm_api_key(settings.borrow().lastfm_api_key.clone().into());
+    settings_window.set_lastfm_api_secret(settings.borrow().lastfm_api_secret.clone().into());
+    let timer = Rc::new(Timer::default());
+    {
+        let weak = settings_window.as_weak();
+        let lastfm_weak = Rc::downgrade(&lastfm);
+        let timer_weak = Rc::downgrade(&timer);
+        lastfm.on_status(move |status: &Status| {
+            if let Some(window) = weak.upgrade() {
+                window.set_lastfm_connected(status.connected);
+                window.set_lastfm_connecting(status.connecting);
+                window.set_lastfm_status(status.text.clone().into());
+            }
+            // Something to wait for: the timer runs until there isn't.
+            if let (Some(timer), Some(lastfm)) = (timer_weak.upgrade(), lastfm_weak.upgrade()) {
+                start_lastfm_timer(&timer, &lastfm);
+            }
+        });
+    }
+    let on = |f: fn(&LastFm)| {
+        let weak = Rc::downgrade(&lastfm);
+        move || {
+            if let Some(lastfm) = weak.upgrade() {
+                f(&lastfm);
+            }
+        }
+    };
+    settings_window.on_lastfm_connect_clicked(on(LastFm::connect));
+    settings_window.on_lastfm_cancel_clicked(on(LastFm::cancel));
+    settings_window.on_lastfm_disconnect_clicked(on(LastFm::disconnect));
+    for secret in [false, true] {
+        let settings = settings.clone();
+        let lastfm = Rc::downgrade(&lastfm);
+        let edited = move |text: slint::SharedString| {
+            {
+                let mut settings = settings.borrow_mut();
+                let field = if secret { &mut settings.lastfm_api_secret } else { &mut settings.lastfm_api_key };
+                *field = text.trim().to_string();
+            }
+            if let Some(lastfm) = lastfm.upgrade() {
+                settings.borrow().save(&lastfm.store());
+                lastfm.account_changed();
+            }
+        };
+        if secret {
+            settings_window.on_lastfm_api_secret_edited(edited);
+        } else {
+            settings_window.on_lastfm_api_key_edited(edited);
+        }
+    }
+    // Plays left waiting from before: sent now.
+    lastfm.poll();
+    start_lastfm_timer(&timer, &lastfm);
+    (lastfm, timer)
+}
+
+/// Polls Last.fm's replies once a second while it has any to wait for.
+fn start_lastfm_timer(timer: &Rc<Timer>, lastfm: &Rc<crate::lastfm::LastFm>) {
+    if timer.running() || !lastfm.wants_poll() {
+        return;
+    }
+    let lastfm = Rc::downgrade(lastfm);
+    let stop = Rc::downgrade(timer);
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(lastfm) = lastfm.upgrade() else { return };
+        lastfm.poll();
+        if !lastfm.wants_poll() {
+            if let Some(timer) = stop.upgrade() {
+                timer.stop();
+            }
+        }
+    });
+}
+
+/// Last.fm in tests: never reached.
+#[cfg(test)]
+struct NoNetwork;
+
+#[cfg(test)]
+impl crate::lastfm::Transport for NoNetwork {
+    fn post(&self, _: &[(String, String)]) -> Result<String, String> {
+        Err("no network in tests".into())
+    }
+}
+
 /// A short notice in the status bar ("Queued: Night Train"), over the
 /// now-playing line for [`StatusNotice::SHOWN_FOR`], then gone: a new one
 /// takes its place and starts the time again. A held one ("Editing
@@ -5142,6 +5255,9 @@ struct Listening {
     /// The play's row in the log, once counted.
     log_id: Option<i64>,
     saved_seconds: i64,
+    /// The play as Last.fm takes it (started now), or `None` for a song it
+    /// wouldn't (see `lastfm::Scrobble::of`).
+    scrobble: Option<crate::lastfm::Scrobble>,
 }
 
 impl Listening {
@@ -5150,7 +5266,9 @@ impl Listening {
 
     fn new(track: &engine::Track) -> Self {
         let m = &track.metadata;
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         Self {
+            scrobble: crate::lastfm::Scrobble::of(track, started),
             play: crate::stats::Play {
                 played_at: 0,
                 path: track.path.to_string_lossy().into_owned(),
@@ -5169,8 +5287,9 @@ impl Listening {
         }
     }
 
-    /// The playback position now, and whether it's playing.
-    fn tick(&mut self, position: Duration, playing: bool, store: &Store) {
+    /// The playback position now, and whether it's playing. `true` the
+    /// moment it counts as a play.
+    fn tick(&mut self, position: Duration, playing: bool, store: &Store) -> bool {
         // Only time that passed while playing: not a seek, not a pause.
         if let Some(last) = self.last_position.replace(position) {
             let step = position.saturating_sub(last);
@@ -5189,6 +5308,7 @@ impl Listening {
                 self.play.seconds = seconds;
                 self.log_id = store.log_play(&self.play);
                 self.saved_seconds = seconds;
+                return true;
             }
             Some(id) if seconds - self.saved_seconds >= Self::SAVE_EVERY => {
                 store.set_play_seconds(id, seconds);
@@ -5196,6 +5316,7 @@ impl Listening {
             }
             _ => {}
         }
+        false
     }
 
     /// The track is over: its last listened time saved.
@@ -5738,9 +5859,8 @@ mod tests {
         let mut listening = Listening::new(&track);
         // A second at a time: counted as a play at half the track (30 s),
         // then saved again at 45 s; quit at 50 s.
-        for second in 0..=50 {
-            listening.tick(Duration::from_secs(second), true, &store);
-        }
+        let counted: Vec<u64> = (0..=50).filter(|&second| listening.tick(Duration::from_secs(second), true, &store)).collect();
+        assert_eq!(counted, [30], "counted once, at half the track");
         let seconds = || store.plays_between(0, i64::MAX).iter().map(|play| play.seconds).collect::<Vec<_>>();
         assert_eq!(seconds(), vec![45]);
         listening.finish(&store);

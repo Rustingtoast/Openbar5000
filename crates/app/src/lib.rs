@@ -17,6 +17,7 @@ mod equalizer;
 mod holiday;
 mod logo_files;
 mod logo_preview;
+mod lastfm;
 mod layout;
 mod load_guard;
 mod lyrics;

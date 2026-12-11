@@ -11,6 +11,7 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - Crossfade (equal power, 1-12 s, on by default and can be switched off; songs of one album run straight on unless asked)
 - CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet
 - Playlist import and export as M3U/M3U8 and PLS files
+- Last.fm scrobbling, on top of the built-in statistics, with plays made offline sent later
 - Live spectrum analyzer (real FFT, with channel/amplitude/FFT-size/peak-gravity settings)
 - Dark/Light/One Dark/Dracula themes, plus fully custom user-defined themes
 - Shuffle (fair-cycle: every track plays once before any repeat) and a 3-state Repeat (off → repeat queue → repeat track, with a "1" badge), mutually exclusive, in the transport bar
@@ -130,6 +131,27 @@ whoever registers it in the portal above.
 
 This all works by speaking Discord's own local IPC protocol directly — no
 Discord-side approval needed.
+
+## Last.fm
+
+Openbar5000 can scrobble to Last.fm (**Preferences → Integrations →
+Last.fm**), on top of its own statistics, which keep counting either way.
+See [the guide](docs/integrations.md#lastfm) for how it works for users.
+
+Last.fm's API wants each app to have an API account (a key and a shared
+secret). Release builds get the project's from the repository secrets
+`LASTFM_API_KEY` and `LASTFM_API_SECRET`, passed to the compiler as
+`OPENBAR5000_LASTFM_API_KEY` and `OPENBAR5000_LASTFM_API_SECRET` (see
+`.github/workflows/release.yml`; the Flatpak gets them through cargo's
+`[env]` config, see `compile/build-flatpak.sh`). To build with one
+yourself, set those two variables when running `cargo build`. Built without
+one, the app asks the user for their own, made at
+<https://www.last.fm/api/account/create>.
+
+As with every open-source scrobbler, the secret can be read out of the
+program: Last.fm's desktop authentication expects that, and it only
+identifies the app; each user's own permission is the session key they
+grant in their browser.
 
 ## Now playing in OBS
 

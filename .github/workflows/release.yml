@@ -37,6 +37,11 @@ permissions:
 # on purpose, after trying it.
 env:
   WIX_VERSION: "7.0.1"
+  # Last.fm's API account for this app (see crates/app/src/lastfm.rs),
+  # built into the downloads so users only press Connect. Repository
+  # secrets; left empty, the app asks users for an account of their own.
+  OPENBAR5000_LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+  OPENBAR5000_LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
 
 concurrency:
   group: release-${{ github.ref }}
