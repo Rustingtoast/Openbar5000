@@ -1,0 +1,53 @@
+// "There's more below": a soft fade over the bottom of a scrolling area and
+// a round button with a down arrow, shown only while something is hidden
+// below. A click scrolls down by most of a page. Laid over the area it's
+// for, filling it; it takes no clicks but its button's.
+
+import { Theme } from "theme.slint";
+
+export component MoreBelow inherits Rectangle {
+    /// Whether anything is hidden below.
+    in property <bool> more;
+    /// The colour behind the area, which the fade goes into.
+    in property <color> fade-into: Theme.bg-base;
+    callback clicked();
+
+    // The fade: the text under it reads as going on.
+    Rectangle {
+        y: parent.height - self.height;
+        height: 36px;
+        opacity: root.more ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        background: @linear-gradient(180deg, root.fade-into.transparentize(1) 0%, root.fade-into 100%);
+    }
+
+    chip := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 6px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        visible: root.more;
+        background: touch.has-hover ? Theme.accent : Theme.bg-raised;
+        border-width: 1px;
+        border-color: touch.has-hover ? Theme.accent : Theme.text-muted.transparentize(0.5);
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000060;
+        accessible-role: button;
+        accessible-label: "Scroll down: there's more below";
+        accessible-action-default => { root.clicked(); }
+        Path {
+            width: 12px;
+            height: 7px;
+            viewbox-width: 12;
+            viewbox-height: 7;
+            stroke: touch.has-hover ? Theme.accent-text : Theme.text-primary;
+            stroke-width: 2px;
+            commands: "M1 1 L6 6 L11 1";
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}

@@ -1,4 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, SpinBox, TabWidget } from "std-widgets.slint";
+import { MoreBelow } from "scroll_hint.slint";
 import { Theme } from "theme.slint";
 // A plugin's log, in the built-in code font (see docs_window.slint).
 import "assets/fonts/DejaVuSansMono.ttf";
@@ -251,15 +252,26 @@ component HintText inherits HorizontalLayout {
 
 /// A tab's contents, scrolling once the window is too short for them, so
 /// they never push the Close button below out of the window. Taller
-/// windows still stretch them to fill the tab.
-component TabPage inherits ScrollView {
-    content-width: self.visible-width;
-    content-height: Math.max(self.visible-height, page.min-height);
+/// windows still stretch them to fill the tab. A down arrow shows while
+/// some of it is hidden below.
+component TabPage inherits Rectangle {
+    scroll := ScrollView {
+        content-width: self.visible-width;
+        content-height: Math.max(self.visible-height, page.min-height);
 
-    page := VerticalLayout {
-        width: root.visible-width;
-        height: root.content-height;
-        @children
+        page := VerticalLayout {
+            width: scroll.visible-width;
+            height: scroll.content-height;
+            @children
+        }
+    }
+    MoreBelow {
+        width: scroll.visible-width;
+        height: scroll.visible-height;
+        more: scroll.content-height + scroll.content-y > scroll.visible-height + 2px;
+        clicked => {
+            scroll.content-y = Math.max(scroll.visible-height - scroll.content-height, scroll.content-y - scroll.visible-height * 0.8);
+        }
     }
 }
 

@@ -5,13 +5,19 @@
 // the next waiting takes its place.
 
 import { Button, LineEdit, SpinBox } from "std-widgets.slint";
+import { MoreBelow } from "scroll_hint.slint";
 import { Theme } from "theme.slint";
 
 /// What's new in a release: a feature, a line or two about it, and its
 /// picture's name ("" for none; see `WhatsNewOverlay.picture`).
 export struct WhatsNewItem {
     title: string,
-    text: string,
+    /// What it is, in a sentence.
+    summary: string,
+    /// What it does, a line each.
+    points: [string],
+    /// Where to find it ("Preferences › Output"), or "".
+    find: string,
     picture: string,
 }
 
@@ -149,6 +155,8 @@ export component WhatsNewOverlay inherits Rectangle {
 
     property <int> current: 0;
     property <WhatsNewItem> shown: root.items[root.current];
+    // Each feature read from its top.
+    changed current => { body.content-y = 0; }
 
     /// The pictures the notes name (`app::release_notes`; a test there
     /// checks each is here).
@@ -194,8 +202,9 @@ export component WhatsNewOverlay inherits Rectangle {
                         wrap: word-wrap;
                     }
                     Rectangle { height: 8px; }
-                    Flickable {
-                        vertical-stretch: 1;
+                    Rectangle {
+                    vertical-stretch: 1;
+                    tab-list := Flickable {
                         content-height: tabs.preferred-height;
                         tabs := VerticalLayout {
                             width: parent.width;
@@ -232,6 +241,14 @@ export component WhatsNewOverlay inherits Rectangle {
                             }
                         }
                     }
+                    MoreBelow {
+                        fade-into: Theme.bg-sunken;
+                        more: tab-list.content-height + tab-list.content-y > tab-list.height + 2px;
+                        clicked => {
+                            tab-list.content-y = Math.max(tab-list.height - tab-list.content-height, tab-list.content-y - tab-list.height * 0.8);
+                        }
+                    }
+                    }
                 }
             }
             // The feature.
@@ -239,8 +256,7 @@ export component WhatsNewOverlay inherits Rectangle {
                 padding: 20px;
                 spacing: 12px;
                 if root.shown.picture != "": Rectangle {
-                    vertical-stretch: 1;
-                    min-height: 120px;
+                    height: 230px;
                     border-radius: 10px;
                     background: #0c0c0e;
                     clip: true;
@@ -260,21 +276,85 @@ export component WhatsNewOverlay inherits Rectangle {
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
-                if root.shown.picture != "": Text {
-                    text: root.shown.text;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-                // Without a picture, the words take its room (and scroll if
-                // they need more).
-                if root.shown.picture == "": Flickable {
+                // What it is, what it does and where it is; scrolling, with
+                // a down arrow, when there's more than fits.
+                Rectangle {
                     vertical-stretch: 1;
-                    content-height: words.preferred-height;
-                    words := Text {
-                        width: parent.width;
-                        text: root.shown.text;
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
+                    body := Flickable {
+                        content-height: words.preferred-height;
+                        words := VerticalLayout {
+                            width: parent.width;
+                            spacing: 10px;
+                            alignment: start;
+                            if root.shown.summary != "": Text {
+                                text: root.shown.summary;
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            if root.shown.points.length > 0: VerticalLayout {
+                                spacing: 6px;
+                                for point in root.shown.points: HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        width: 6px;
+                                        // On the first line's middle.
+                                        VerticalLayout {
+                                            padding-top: 6px;
+                                            alignment: start;
+                                            Rectangle {
+                                                width: 6px;
+                                                height: 6px;
+                                                border-radius: 3px;
+                                                background: Theme.accent;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: point;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if root.shown.find != "": HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: Theme.accent.transparentize(0.85);
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 5px;
+                                        padding-bottom: 5px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "WHERE";
+                                            color: Theme.accent;
+                                            font-size: 11px;
+                                            font-weight: 800;
+                                            letter-spacing: 1px;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.shown.find;
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MoreBelow {
+                        fade-into: Theme.bg-raised;
+                        more: body.content-height + body.content-y > body.height + 2px;
+                        clicked => {
+                            body.content-y = Math.max(body.height - body.content-height, body.content-y - body.height * 0.8);
+                        }
                     }
                 }
                 HorizontalLayout {

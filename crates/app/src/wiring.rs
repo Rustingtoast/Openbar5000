@@ -467,7 +467,13 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
     window.set_whats_new_items(ModelRc::from(Rc::new(VecModel::from(
         crate::release_notes::NOTES
             .iter()
-            .map(|note| ui::WhatsNewItem { title: note.title.into(), text: note.text.into(), picture: note.picture.into() })
+            .map(|note| ui::WhatsNewItem {
+                title: note.title.into(),
+                summary: note.summary.into(),
+                points: ModelRc::from(Rc::new(VecModel::from(note.points.iter().map(|p| slint::SharedString::from(*p)).collect::<Vec<_>>()))),
+                find: note.find.into(),
+                picture: note.picture.into(),
+            })
             .collect::<Vec<_>>(),
     ))));
     let next_overlay = {
