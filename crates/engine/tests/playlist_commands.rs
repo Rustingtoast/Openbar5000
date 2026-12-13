@@ -529,13 +529,19 @@ fn a_track_that_cant_be_opened_leaves_the_one_playing_alone() {
     assert!(!changed, "a failed pick changed playback: {events:?} {later:?}");
 }
 
+/// `events` but a song's loudness, measured in the background: it comes
+/// whenever the measuring is done (late, on a slow machine).
+fn without_measurements(events: Vec<EngineEvent>) -> Vec<EngineEvent> {
+    events.into_iter().filter(|e| !matches!(e, EngineEvent::LoudnessMeasured(_))).collect()
+}
+
 #[test]
 fn next_skips_a_track_that_cant_be_opened() {
     let engine = engine_with_a_missing_track("missing-next");
     engine.send(EngineCommand::Next);
     // The track change, then the error for the skipped file (so the
     // status bar ends on it), and no stop in between.
-    let events = events_until(&engine, |e| matches!(e, EngineEvent::Error(_)));
+    let events = without_measurements(events_until(&engine, |e| matches!(e, EngineEvent::Error(_))));
     assert!(
         matches!(events.as_slice(), [EngineEvent::TrackChanged { index: 2, .. }, EngineEvent::Error(_)]),
         "{events:?}"
@@ -548,7 +554,7 @@ fn next_skipping_a_track_while_paused_stays_paused() {
     engine.send(EngineCommand::Pause);
     events_until(&engine, |e| is_state(e, PlaybackState::Paused));
     engine.send(EngineCommand::Next);
-    let events = events_until(&engine, |e| matches!(e, EngineEvent::Error(_)));
+    let events = without_measurements(events_until(&engine, |e| matches!(e, EngineEvent::Error(_))));
     assert!(matches!(events.first(), Some(EngineEvent::TrackChanged { index: 2, .. })), "{events:?}");
     let later = events_for(&engine, Duration::from_millis(300));
     assert!(
