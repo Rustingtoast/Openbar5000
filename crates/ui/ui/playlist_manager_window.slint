@@ -1,5 +1,6 @@
 import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import "assets/fonts/DejaVuSansMono.ttf";
 
 export struct PlaylistManagerRow {
     name: string,
@@ -18,9 +19,10 @@ export component PlaylistManagerWindow inherits Window {
     title: "Playlist Manager";
     icon: Theme.logo;
     preferred-width: 640px;
-    preferred-height: 520px;
-    min-width: 360px;
-    min-height: 220px;
+    preferred-height: 560px;
+    // Wide and tall enough for an auto-playlist's search and its help.
+    min-width: 560px;
+    min-height: 420px;
     max-width: 100000px;
     max-height: 100000px;
     background: Theme.bg-base;
@@ -181,10 +183,12 @@ export component PlaylistManagerWindow inherits Window {
                 }
                 // The selected auto-playlist's search.
                 if root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].auto: Rectangle {
+                    vertical-stretch: 0;
                     background: Theme.bg-raised;
                     VerticalLayout {
                         padding: 10px;
                         spacing: 6px;
+                        alignment: start;
                         Text {
                             text: "Search of \u{201c}" + root.rows[root.selected].name + "\u{201d}";
                             font-weight: 600;
@@ -208,11 +212,51 @@ export component PlaylistManagerWindow inherits Window {
                             wrap: word-wrap;
                             color: Theme.text-primary;
                         }
+                        // How to write a search: an example and what it
+                        // does, a line each (never wrapped, so the panel's
+                        // height is known and nothing is cut off).
                         Text {
-                            text: "Words search titles, artists, albums and genres. Also artist:, album:, title:, genre:, path:, and year, plays, length (4:00), played (30d, 1y) with : < > <= >=. A - leaves out what it finds; sort: plays, played, year, length, title, artist, album or random (-plays: most first); limit: a number. Made anew each time the playlist is shown.";
-                            wrap: word-wrap;
+                            text: "HOW TO SEARCH";
                             font-size: 11px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
                             color: Theme.text-muted;
+                        }
+                        VerticalLayout {
+                        spacing: 2px;
+                        for line in [
+                            { example: "jazz \"blue train\"", meaning: "Words: in the title, artist, album or genre" },
+                            { example: "artist:miles", meaning: "In one field: artist, album, title, genre or path" },
+                            { example: "year>=1990 plays:0", meaning: "Compare year, plays, length, track or disc (: is equals)" },
+                            { example: "played<30d length<4:00", meaning: "Played in the last 30 days (h, d, w, m, y); length in m:ss" },
+                            { example: "-live", meaning: "A - in front leaves out what it matches" },
+                            { example: "sort:-plays limit:50", meaning: "Order (plays, played, year, title, random\u{2026}), at most 50" },
+                        ]: HorizontalLayout {
+                            height: 20px;
+                            spacing: 10px;
+                            Text {
+                                width: 180px;
+                                text: line.example;
+                                font-family: "DejaVu Sans Mono";
+                                font-size: 12px;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: line.meaning;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                        }
+                        }
+                        Text {
+                            text: "The playlist is made anew each time it's shown.";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            overflow: elide;
                         }
                     }
                 }

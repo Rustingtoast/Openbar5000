@@ -63,9 +63,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("volume", "value: 0 to 1"),
     ("open", "paths: files or folders, added to the playlist"),
     ("play_index", "index: a playlist row"),
-    ("show", "what: settings (tab), statistics, docs, welcome, whats-new, year-review (year), plugins, about"),
-    ("close", "window: settings, statistics, docs, about -- or overlay, for the main window's"),
-    ("screenshot", "window: main (default), settings, statistics, docs, about; path: where to save the PNG; region {x, y, width, height} in logical pixels; zoom: 1 to 8"),
+    ("show", "what: settings (tab), statistics, docs, welcome, whats-new, year-review (year), plugins, about, playlists (the Playlist Manager), sleep-timer"),
+    ("close", "window: settings, statistics, docs, about, playlists -- or overlay, for the main window's"),
+    ("screenshot", "window: main (default), settings, statistics, docs, about, playlists; path: where to save the PNG; region {x, y, width, height} in logical pixels; zoom: 1 to 8"),
     ("click", "window, x, y: logical pixels"),
     ("hover", "window, x, y: moves the pointer there, for hover effects and tooltips"),
     ("scroll", "window, x, y, dy (and dx): logical pixels; negative dy scrolls down"),
@@ -289,7 +289,8 @@ fn window<'a>(
         "statistics" => app.stats_window.window(),
         "docs" => app.docs_window.window(),
         "about" => app.about_window.window(),
-        other => return Err(format!("no window {other:?}: main, skin, settings, statistics, docs or about")),
+        "playlists" => app.playlist_manager_window.window(),
+        other => return Err(format!("no window {other:?}: main, skin, settings, statistics, docs, about or playlists")),
     })
 }
 
@@ -416,6 +417,7 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
                 }
                 "plugins" => main.invoke_plugins_clicked(),
                 "about" => main.invoke_about_clicked(),
+                "playlists" => main.invoke_playlist_manager_clicked(),
                 "sleep-timer" => main.invoke_sleep_timer_clicked(),
                 other => return Err(format!("can't show {other:?}")),
             }

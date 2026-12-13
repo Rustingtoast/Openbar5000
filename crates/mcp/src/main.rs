@@ -33,7 +33,7 @@ const DEFAULT_PORT: u16 = 47_500;
 
 /// The tools: name, description, and their input's JSON schema.
 fn tools() -> Value {
-    let window = json!({"type": "string", "enum": ["main", "skin", "settings", "statistics", "docs", "about"], "description": "Which window (default: main)."});
+    let window = json!({"type": "string", "enum": ["main", "skin", "settings", "statistics", "docs", "about", "playlists"], "description": "Which window (default: main)."});
     let none = json!({"type": "object", "properties": {}});
     json!([
         {"name": "launch", "description": "Starts Openbar5000 with the remote control on, and waits until it answers. Closes one already started by this server first. By default it gets its own empty settings, library and statistics in a temporary folder; isolated: false uses your real ones.",
@@ -42,7 +42,7 @@ fn tools() -> Value {
             "fresh": {"type": "boolean", "description": "With isolated: start from empty settings rather than the last launch's (default false)."},
             "plugins": {"type": "string", "description": "A folder of plugins to load, besides the usual plugin folders (put next to the app)."}}}},
         {"name": "status", "description": "What's playing, playing or not, position and duration (seconds), volume, the overlay showing, the toast message, the Plugins menu, the window size and whether Preferences is open.", "inputSchema": none},
-        {"name": "screenshot", "description": "A picture of one of the app's windows (main, skin, settings, statistics, docs, about), as it is now. The window must be open (see show). For small details (cut-off text, alignment, a pixel off), take a region and zoom in.", "inputSchema": {"type": "object", "properties": {
+        {"name": "screenshot", "description": "A picture of one of the app's windows (main, skin, settings, statistics, docs, about, playlists: the Playlist Manager), as it is now. The window must be open (see show). For small details (cut-off text, alignment, a pixel off), take a region and zoom in.", "inputSchema": {"type": "object", "properties": {
             "window": window,
             "region": {"type": "object", "description": "Only this part, in logical pixels (as for click).", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}}},
             "zoom": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Each pixel shown this many times bigger, unblurred (default 1)."}}}},
@@ -55,10 +55,10 @@ fn tools() -> Value {
         {"name": "playlist", "description": "The playlist's tracks, in order.", "inputSchema": none},
         {"name": "play_index", "description": "Plays a playlist row (from 0).", "inputSchema": {"type": "object", "required": ["index"], "properties": {"index": {"type": "integer", "minimum": 0}}}},
         {"name": "show", "description": "Opens a window or overlay, as its menu item would.", "inputSchema": {"type": "object", "required": ["what"], "properties": {
-            "what": {"type": "string", "enum": ["settings", "statistics", "docs", "welcome", "whats-new", "year-review", "plugins", "about", "sleep-timer"]},
+            "what": {"type": "string", "enum": ["settings", "statistics", "docs", "welcome", "whats-new", "year-review", "plugins", "about", "playlists", "sleep-timer"]},
             "tab": {"type": ["integer", "string"], "description": "For settings: the tab, by name or from 0 (Appearance, Visualizations, Lyrics, Spectrum Analyzer, Equalizer, Media Library, Output, Integrations, Plugins)."},
             "year": {"type": "integer", "description": "For year-review."}}}},
-        {"name": "close", "description": "Closes a window, or the overlay over the main window (window: overlay).", "inputSchema": {"type": "object", "required": ["window"], "properties": {"window": {"type": "string", "enum": ["overlay", "settings", "statistics", "docs", "about"]}}}},
+        {"name": "close", "description": "Closes a window, or the overlay over the main window (window: overlay).", "inputSchema": {"type": "object", "required": ["window"], "properties": {"window": {"type": "string", "enum": ["overlay", "settings", "statistics", "docs", "about", "playlists"]}}}},
         {"name": "click", "description": "Clicks at a point in a window, in logical pixels from its top left (a screenshot's pixels divided by its scale).", "inputSchema": {"type": "object", "required": ["x", "y"], "properties": {"window": window, "x": {"type": "number"}, "y": {"type": "number"}}}},
         {"name": "key", "description": "Types text into a window's focused item. \"\\n\" is Return, \"\\u001b\" Escape.", "inputSchema": {"type": "object", "required": ["text"], "properties": {"window": window, "text": {"type": "string"}}}},
         {"name": "resize", "description": "Resizes the main window (logical pixels).", "inputSchema": {"type": "object", "required": ["width", "height"], "properties": {"width": {"type": "number"}, "height": {"type": "number"}}}},
