@@ -252,7 +252,8 @@ mod tests {
             "mix.m3u",
             b"#EXTM3U\n#EXTINF:215,Band - Song\nalbum/01 Song.flac\n\n# a comment\r\n/music/abs.mp3\r\n  spaced.ogg  \n",
         );
-        assert_eq!(list.paths, [dir.join("album/01 Song.flac"), PathBuf::from("/music/abs.mp3"), dir.join("spaced.ogg")]);
+        // "/music/abs.mp3" is from the root: on Windows, the playlist's drive's.
+        assert_eq!(list.paths, [dir.join("album/01 Song.flac"), dir.join("/music/abs.mp3"), dir.join("spaced.ogg")]);
         assert_eq!(list.streams, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -322,11 +323,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A song somewhere else, by a full path of this system's kind.
+    fn elsewhere() -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"D:\elsewhere\two.mp3" } else { "/elsewhere/two.mp3" })
+    }
+
+    /// Songs as the player has them: joined a part at a time, so with this
+    /// system's separator ("album/one.flac" would keep its "/" on Windows).
     fn entries(dir: &Path) -> Vec<PlaylistFileEntry> {
         vec![
-            PlaylistFileEntry { path: dir.join("album/one.flac"), title: "Band - One".into(), seconds: Some(200) },
-            PlaylistFileEntry { path: PathBuf::from("/elsewhere/two.mp3"), title: "Two\nlines".into(), seconds: None },
-            PlaylistFileEntry { path: dir.join("Live.cue/3"), title: String::new(), seconds: Some(61) },
+            PlaylistFileEntry { path: dir.join("album").join("one.flac"), title: "Band - One".into(), seconds: Some(200) },
+            PlaylistFileEntry { path: elsewhere(), title: "Two\nlines".into(), seconds: None },
+            PlaylistFileEntry { path: dir.join("Live.cue").join("3"), title: String::new(), seconds: Some(61) },
         ]
     }
 
@@ -339,7 +347,7 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             text,
-            format!("#EXTM3U\n#EXTINF:200,Band - One\nalbum{sep}one.flac\n#EXTINF:-1,Two lines\n{}\n#EXTINF:61,\nLive.cue{sep}3\n", Path::new("/elsewhere/two.mp3").display())
+            format!("#EXTM3U\n#EXTINF:200,Band - One\nalbum{sep}one.flac\n#EXTINF:-1,Two lines\n{}\n#EXTINF:61,\nLive.cue{sep}3\n", elsewhere().display())
         );
         let back = read_playlist_file(&path).unwrap();
         assert_eq!(back.paths, entries(&dir).into_iter().map(|e| e.path).collect::<Vec<_>>());
