@@ -54,7 +54,9 @@ jobs:
         uses: LABSN/sound-ci-helpers@v1
       - uses: Swatinem/rust-cache@v2
       - name: Tests
-        run: cargo test --workspace --locked
+        # Every test binary, even after one fails: one run shows all that's
+        # wrong (a platform's failure in one crate hid those after it).
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
