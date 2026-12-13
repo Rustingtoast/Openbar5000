@@ -291,8 +291,15 @@ fn parse_cue_with(text: &str, file_named: &dyn Fn(&str) -> PathBuf) -> Result<Cu
         let arg = |i: usize| words.get(i).cloned().unwrap_or_default();
         match command.as_str() {
             "FILE" => {
-                finish(&mut current, &mut tracks);
-                file = Some(file_named(&arg(1)));
+                let named = file_named(&arg(1));
+                match current.as_mut() {
+                    // EAC's "gaps appended": a track's INDEX 00 (its gap)
+                    // at the end of one file, its INDEX 01 in the next.
+                    // It plays from the file its INDEX 01 is in.
+                    Some((track, _)) if track.start == Duration::MAX => track.file = named.clone(),
+                    _ => finish(&mut current, &mut tracks),
+                }
+                file = Some(named);
             }
             "TRACK" => {
                 finish(&mut current, &mut tracks);
@@ -496,7 +503,10 @@ fn parse_flac_block(block: &[u8], sample_rate: u32, file: &Path) -> Result<CueSh
         for _ in 0..indices {
             let index = block.get(at..at + 12).ok_or_else(short)?;
             if index[8] == 1 {
-                start = Some(offset + u64::from_be_bytes(index[..8].try_into().expect("8 bytes")));
+                // A damaged block's numbers can be anything: too big is an
+                // error, never an overflow.
+                let index_offset = u64::from_be_bytes(index[..8].try_into().expect("8 bytes"));
+                start = Some(offset.checked_add(index_offset).ok_or_else(|| format!("track {number} starts past any end"))?);
             }
             at += 12;
         }
@@ -509,7 +519,8 @@ fn parse_flac_block(block: &[u8], sample_rate: u32, file: &Path) -> Result<CueSh
             number: u32::from(number),
             file: file.to_path_buf(),
             isrc,
-            start: Duration::from_secs_f64(start as f64 / f64::from(sample_rate)),
+            start: Duration::try_from_secs_f64(start as f64 / f64::from(sample_rate))
+                .map_err(|_| format!("track {number} starts past any end"))?,
             ..CueTrack::default()
         });
     }
@@ -815,6 +826,22 @@ FILE "album.flac" WAVE
         assert_eq!(ends[2].0, "two.wav");
     }
 
+    /// EAC's default "gaps appended": a track's gap (INDEX 00) ends the file
+    /// before, its INDEX 01 begins its own; it plays from its own file, the
+    /// gap staying with the song before.
+    #[test]
+    fn a_track_begun_in_one_file_plays_from_the_next() {
+        let text = "FILE \"01.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\n\
+                    TRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 00 03:58:12\n\
+                    FILE \"02.wav\" WAVE\nINDEX 01 00:00:00\nTRACK 03 AUDIO\nINDEX 01 04:00:00\n";
+        let sheet = parse_cue(text, Path::new("/m")).unwrap();
+        let files: Vec<_> = sheet.tracks.iter().map(|t| (t.number, t.file.file_name().unwrap().to_owned(), t.start, t.end)).collect();
+        assert_eq!(files[0], (1, "01.wav".into(), secs(0.0), None), "to 01.wav's end, gap and all");
+        assert_eq!(files[1], (2, "02.wav".into(), secs(0.0), Some(secs(240.0))));
+        assert_eq!(sheet.tracks[1].title, "Two");
+        assert_eq!(files[2], (3, "02.wav".into(), secs(240.0), None));
+    }
+
     #[test]
     fn data_tracks_are_left_out_and_odd_lines_passed_over() {
         let text = "\u{feff}CATALOG 0000000000000\r\nFILE album.bin BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n  \
@@ -1081,6 +1108,27 @@ FILE "album.flac" WAVE
         std::fs::write(&bare, crate::test_files::flac_with_comments(&[comment])).unwrap();
         assert_eq!(read_cue_sheet(&bare).unwrap().tracks[1].file, bare);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A damaged CUESHEET block's numbers too big for a start are an error,
+    /// not an overflow or a panic.
+    #[test]
+    fn a_damaged_cuesheet_block_is_an_error_not_a_panic() {
+        let block = |track_offset: u64, index_offset: u64| {
+            let mut block = vec![0; 395];
+            block.push(1);
+            block.extend_from_slice(&track_offset.to_be_bytes());
+            block.push(1);
+            block.extend_from_slice(&[0; 26]);
+            block.push(1);
+            block.extend_from_slice(&index_offset.to_be_bytes());
+            block.extend_from_slice(&[1, 0, 0, 0]);
+            block
+        };
+        let file = Path::new("Album.flac");
+        assert!(parse_flac_block(&block(u64::MAX, 10), 44_100, file).unwrap_err().contains("past any end"));
+        assert!(parse_flac_block(&block(u64::MAX - 1, 0), 1, file).unwrap_err().contains("past any end"));
+        assert_eq!(parse_flac_block(&block(0, 0), 44_100, file).unwrap().tracks.len(), 1, "a sound one reads");
     }
 
     #[test]
