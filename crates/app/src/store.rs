@@ -1453,4 +1453,70 @@ mod tests {
         use_every_table(&Store::open_at(&path).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Updating from 0.10.0, the last release: a database its own code
+    /// wrote (`tests/fixtures/v0.10.0.db`: settings changed from their
+    /// defaults, a playlist, plays and their history, library songs) opens
+    /// with everything in it kept.
+    #[test]
+    fn a_database_from_0_10_0_keeps_everything() {
+        use crate::settings::Settings;
+        let dir = scratch_dir("from-0-10-0");
+        let path = dir.join("openbar5000.db");
+        std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0.10.0.db"), &path).unwrap();
+        let before: Vec<(String, String)> = {
+            let conn = Connection::open(&path).unwrap();
+            let mut rows = conn.prepare("SELECT key, value FROM settings ORDER BY key").unwrap();
+            rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let store = Store::open_at(&path).unwrap();
+        let version: i32 = store.conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len(), "brought up to date");
+
+        // Settings.
+        let settings = Settings::load(&store);
+        assert_eq!(settings.theme_id, "dracula");
+        assert_eq!(settings.playback_mode, engine::PlaybackMode::RepeatAll);
+        assert!((settings.volume - 0.42).abs() < 1e-6);
+        assert!(!settings.show_spectrum && settings.welcome_seen && settings.discord_presence_enabled);
+        assert_eq!(settings.visualization_fps, 30);
+        assert_eq!(settings.artist_wikipedia_language, "de");
+        assert_eq!(settings.now_playing_file_path, "/home/someone/np.txt");
+        assert_eq!(settings.library_folders, [PathBuf::from("/music/a"), PathBuf::from("/music/b")]);
+        assert_eq!(settings.library_grouping, "genre");
+        assert!(settings.equalizer.enabled);
+        assert_eq!((settings.equalizer.gains_db[0], settings.equalizer.gains_db[3], settings.equalizer.gains_db[9]), (6, -4, 2));
+        // What's New shows once: it was last seen in 0.10.0.
+        assert_eq!(settings.last_seen_version, "0.10.0");
+
+        // The playlist, shown as it was.
+        let road = store.playlists().into_iter().find(|p| p.name == "Road trip").expect("the playlist");
+        assert_eq!(settings.active_playlist, road.id);
+        assert_eq!((road.count, road.query), (3, None));
+        assert_eq!(store.playlist_paths(road.id, true)[0], PathBuf::from("/music/a/road1.flac"));
+
+        // How often songs were played, and the listening history.
+        let road1 = store.play_stats(Path::new("/music/a/road1.flac")).unwrap();
+        assert_eq!((road1.count, road1.first_played, road1.last_played), (3, 1_760_000_000, 1_760_200_000));
+        assert_eq!(store.play_stats(Path::new("/music/b/old.mp3")).map(|s| s.count), Some(2));
+        assert_eq!(store.all_play_stats().len(), 3);
+        let history = store.plays_between(0, i64::MAX);
+        assert_eq!(history.len(), 6);
+        assert!(history.iter().all(|play| play.seconds == 180 && play.genre == "Jazz"));
+        assert_eq!(store.play_years(), [2023, 2025]);
+
+        // The media library.
+        let library = store.library_tracks();
+        assert_eq!(library.len(), 2);
+        assert!(library.iter().any(|t| t.tags.title == "Road One" && t.tags.duration == std::time::Duration::from_secs(200)));
+
+        // Saved again by this version, every setting 0.10.0 wrote reads the
+        // same.
+        settings.save(&store);
+        for (key, value) in before {
+            assert_eq!(store.get_setting(&key).as_deref(), Some(value.as_str()), "setting {key} changed on updating");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
