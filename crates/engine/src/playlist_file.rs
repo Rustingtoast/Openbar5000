@@ -252,8 +252,11 @@ mod tests {
             "mix.m3u",
             b"#EXTM3U\n#EXTINF:215,Band - Song\nalbum/01 Song.flac\n\n# a comment\r\n/music/abs.mp3\r\n  spaced.ogg  \n",
         );
-        // "/music/abs.mp3" is from the root: on Windows, the playlist's drive's.
-        assert_eq!(list.paths, [dir.join("album/01 Song.flac"), dir.join("/music/abs.mp3"), dir.join("spaced.ogg")]);
+        // "/music/abs.mp3" is from the root: on Windows, the playlist's
+        // drive's -- what joining it to the folder gives, as the reader does.
+        #[allow(clippy::join_absolute_paths)]
+        let from_root = dir.join("/music/abs.mp3");
+        assert_eq!(list.paths, [dir.join("album/01 Song.flac"), from_root, dir.join("spaced.ogg")]);
         assert_eq!(list.streams, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
