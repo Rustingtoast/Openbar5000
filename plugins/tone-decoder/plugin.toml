@@ -1,0 +1,8 @@
+id = "tone-decoder"
+name = "Tone Files"
+version = "0.1.0"
+author = "Openbar5000"
+description = "Plays .tone files: a text file such as \"440 2\" is a 440 Hz tone for 2 seconds. An example of a plugin that adds a file type."
+api = 1
+library = "tone_decoder"
+formats = ["tone"]

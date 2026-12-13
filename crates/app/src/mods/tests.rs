@@ -316,9 +316,16 @@ fn rows_describe_each_plugin() {
 /// The example effect, built beside the test binary's folder: by
 /// `cargo test --workspace`, or here (once) if not.
 fn built_gain_dsp() -> Option<PathBuf> {
+    built_example("gain-dsp", "gain_dsp")
+}
+
+/// The example native plugin `package` (its library `library`), built
+/// beside the test binary's folder: by `cargo test --workspace`, or here
+/// (once) if not.
+fn built_example(package: &str, library: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let debug = exe.parent()?.parent()?;
-    let name = format!("{}gain_dsp.{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_EXTENSION);
+    let name = format!("{}{library}.{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_EXTENSION);
     let find = || [debug.join(&name), debug.join("deps").join(&name)].into_iter().find(|p| p.is_file());
     if let Some(found) = find() {
         return Some(found);
@@ -332,7 +339,7 @@ fn built_gain_dsp() -> Option<PathBuf> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target = debug.parent()?;
     let built = std::process::Command::new(cargo)
-        .args(["build", "-p", "gain-dsp", "--target-dir"])
+        .args(["build", "-p", package, "--target-dir"])
         .arg(target)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .status()
@@ -363,6 +370,51 @@ fn a_native_effect_loads_and_runs_after_the_manager_is_gone() {
     assert!(samples.iter().all(|s| s.is_finite()));
     effects[0].reset();
     drop(effects);
+}
+
+#[test]
+fn a_native_format_plays_its_files_while_its_plugin_runs() {
+    let library = built_example("tone-decoder", "tone_decoder").expect("couldn't build the example format (cargo build -p tone-decoder)");
+    let folder = Folder::new("format");
+    let dir = folder.0.join("tone-decoder");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/tone-decoder/plugin.toml");
+    fs::copy(&manifest, dir.join(MANIFEST)).unwrap();
+    fs::copy(&library, dir.join(library.file_name().unwrap())).unwrap();
+    let song = folder.0.join("beep.tone");
+    fs::write(&song, "440 1.5").unwrap();
+
+    let mut manager = folder.manager();
+    manager.set_enabled("tone-decoder", true);
+    manager.load();
+    assert_eq!(manager.plugins[0].status(), Status::Running, "{:?}", manager.rows()[0].status);
+    assert!(manager.rows()[0].provides.contains("plays .tone"), "{}", manager.rows()[0].provides);
+    assert!(engine::is_audio_file(&song));
+    assert_eq!(engine::load_metadata(&song).duration, std::time::Duration::from_millis(1500));
+    // Decoded through the library, one decoder for each song.
+    let mut decoder = engine::TrackDecoder::new();
+    let info = engine::Decoder::open(&mut decoder, &song).unwrap();
+    assert_eq!((info.sample_rate, info.channels), (8_000, 1));
+    let mut samples = vec![0f32; 4000];
+    assert_eq!(engine::Decoder::next_frame(&mut decoder, &mut samples).unwrap(), 4000);
+    assert!(samples.iter().any(|s| s.abs() > 0.1) && samples.iter().all(|s| s.abs() <= 0.2));
+
+    // Switched off: its files aren't songs any more; one open plays on.
+    manager.set_enabled("tone-decoder", false);
+    manager.load();
+    assert!(!engine::is_audio_file(&song));
+    assert_eq!(engine::Decoder::next_frame(&mut decoder, &mut samples).unwrap(), 4000);
+    drop(manager);
+    drop(decoder);
+}
+
+#[test]
+fn formats_need_a_library_and_are_file_types() {
+    let manifest = |rest: &str| parse_manifest(&format!("id = \"x\"\nname = \"x\"\napi = 1\n{rest}"));
+    assert_eq!(manifest("library = \"x\"\nformats = [\".TONE\", \"wv\"]").unwrap().formats, ["tone", "wv"]);
+    assert!(manifest("formats = [\"tone\"]").unwrap_err().contains("library"));
+    assert!(manifest("library = \"x\"\nformats = [\"t one\"]").unwrap_err().contains("letters and digits"));
+    assert!(manifest("library = \"x\"\nformats = [\"cue\"]").unwrap_err().contains("CUE"));
 }
 
 /// The example plugins shipped in `plugins/examples`, all loaded.

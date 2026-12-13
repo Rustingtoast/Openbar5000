@@ -502,11 +502,7 @@ fn plural(count: usize) -> &'static str {
 /// A file this player plays, or a CUE sheet's song (a playlist file may
 /// list anything: pictures, text, other playlists).
 fn is_song(path: &Path) -> bool {
-    engine::cue_track(path).is_some()
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| engine::AUDIO_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)))
+    engine::cue_track(path).is_some() || engine::is_audio_file(path)
 }
 
 /// The playlist file name offered for a playlist called `name`: what a

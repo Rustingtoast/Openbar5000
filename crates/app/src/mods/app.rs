@@ -259,6 +259,7 @@ impl Plugins {
 
     /// Reloads every plugin and everything they bring.
     pub fn reload(&self) {
+        let types_before = engine::plugin_extensions();
         let (effects, themes, menu, rows, layouts, skins) = {
             let mut manager = self.manager.borrow_mut();
             manager.load();
@@ -275,6 +276,13 @@ impl Plugins {
         *self.menu.borrow_mut() = menu;
         self.show_rows(rows);
         self.after_scripts();
+        // File types come or go with a format plugin: the library looks
+        // through its folders again for (or without) them.
+        if engine::plugin_extensions() != types_before {
+            if let Some(window) = self.window.upgrade() {
+                window.invoke_library_rescan_clicked();
+            }
+        }
     }
 
     fn show_rows(&self, rows: Vec<Row>) {

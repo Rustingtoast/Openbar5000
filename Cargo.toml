@@ -8,6 +8,7 @@ members = [
     "crates/app",
     "crates/mcp",
     "plugins/gain-dsp",
+    "plugins/tone-decoder",
 ]
 
 [workspace.package]

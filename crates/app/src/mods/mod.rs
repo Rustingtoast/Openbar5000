@@ -88,6 +88,9 @@ pub struct Manifest {
     pub library: Option<String>,
     pub layouts: Vec<LayoutFile>,
     pub skins: Vec<LayoutFile>,
+    /// File types its library's decoder plays ("tone", no dot): see
+    /// `engine::register_format`.
+    pub formats: Vec<String>,
 }
 
 /// A layout (or skin: the same two keys) a plugin brings: its name in View > Layouts, and its file (a
@@ -121,6 +124,8 @@ struct RawManifest {
     layouts: Vec<LayoutFile>,
     #[serde(default)]
     skins: Vec<LayoutFile>,
+    #[serde(default)]
+    formats: Vec<String>,
 }
 
 /// A path inside the plugin's folder: relative, and not climbing out.
@@ -153,6 +158,20 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     if raw.skins.iter().any(|skin| skin.name.trim().is_empty()) {
         return Err("a skin has no name".into());
     }
+    let formats: Vec<String> =
+        raw.formats.iter().map(|f| f.trim().trim_start_matches('.').to_ascii_lowercase()).collect();
+    if !formats.is_empty() && raw.library.is_none() {
+        return Err("formats are played by a decoder: add the library that has it".into());
+    }
+    for format in &formats {
+        if format.is_empty() || !format.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!("format \u{201c}{format}\u{201d}: a file type is letters and digits, like \"tone\""));
+        }
+        // A CUE sheet isn't audio: it lists the songs of another file.
+        if format == "cue" {
+            return Err("format \u{201c}cue\u{201d}: CUE sheets are read by the player itself".into());
+        }
+    }
     // Chosen by name: two of the same name couldn't be told apart.
     for (what, names) in [("layouts", &raw.layouts), ("skins", &raw.skins)] {
         let mut seen = std::collections::HashSet::new();
@@ -172,6 +191,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         library: raw.library,
         layouts: raw.layouts,
         skins: raw.skins,
+        formats,
     })
 }
 
@@ -448,6 +468,8 @@ impl Manager {
             Err(e) => {
                 tracing::warn!("plugin {}: {e}", manifest.id);
                 plugin.status = Status::Failed(e);
+                // A part that failed after its formats were added: they go.
+                engine::unregister_formats(&manifest.id);
                 plugin.script = None;
                 plugin.effect = None;
                 plugin.native = None;
@@ -491,6 +513,16 @@ impl Manager {
                 plugin.effect_name = Some(engine::Dsp::name(&effect).to_string());
                 plugin.effect = Some(Box::new(effect));
             }
+            if !manifest.formats.is_empty() {
+                let Some(decoders) = loaded.decoders.clone() else {
+                    return Err(format!("{name} has no decoder for its formats"));
+                };
+                engine::register_format(
+                    &manifest.id,
+                    &manifest.formats,
+                    std::sync::Arc::new(move || decoders.make().map(|d| Box::new(d) as Box<dyn engine::Decoder>)),
+                );
+            }
             plugin.native = Some(loaded);
         }
         if let Some(file) = &manifest.script {
@@ -507,9 +539,12 @@ impl Manager {
     /// Tells every script `quit`, and lets the plugins go.
     pub fn unload(&mut self) {
         self.emit("quit", EventValue::None);
-        // Scripts first: nothing of theirs refers to the libraries.
+        // Scripts first: nothing of theirs refers to the libraries. Songs
+        // already open with a plugin's decoder keep it (and its library)
+        // until they're done; new ones are opened without it.
         for plugin in &mut self.plugins {
             plugin.script = None;
+            engine::unregister_formats(&plugin.found.id);
         }
         self.plugins.clear();
     }
@@ -717,11 +752,17 @@ impl Manager {
                     1 => provides.push("a panel".into()),
                     n => provides.push(format!("{n} panels")),
                 }
+                let formats = manifest.map(|m| m.formats.as_slice()).unwrap_or_default();
+                if !formats.is_empty() {
+                    let types: Vec<String> = formats.iter().map(|f| format!(".{f}")).collect();
+                    provides.push(format!("plays {}", types.join(" ")));
+                }
                 if manifest.is_some_and(|m| m.library.is_some()) {
-                    provides.push(match &plugin.effect_name {
-                        Some(name) => format!("audio effect \u{201c}{name}\u{201d}"),
-                        None => "native code".into(),
-                    });
+                    match &plugin.effect_name {
+                        Some(name) => provides.push(format!("audio effect \u{201c}{name}\u{201d}")),
+                        None if formats.is_empty() => provides.push("native code".into()),
+                        None => {}
+                    }
                 }
                 let status = plugin.status();
                 let log = plugin.script.as_ref().map(|s| s.log().join("\n")).unwrap_or_default();

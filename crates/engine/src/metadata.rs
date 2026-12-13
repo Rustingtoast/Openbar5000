@@ -604,6 +604,27 @@ pub fn read_library_tags(path: &Path) -> LibraryTags {
     }
 }
 
+/// What a plugin's decoder says of the file at `path` (a type a plugin
+/// plays, see `crate::formats`): its length, rate and depth, the type as
+/// its format. `None` if no plugin plays it or its decoder can't open it.
+fn plugin_metadata(path: &Path, title: &str) -> Option<TrackMetadata> {
+    if !crate::formats::plugin_plays(path) {
+        return None;
+    }
+    let mut decoder = crate::formats::plugin_decoder(path)?;
+    let info = decoder.open(path).ok()?;
+    let known = |value: u32| (value > 0).then_some(value);
+    Some(TrackMetadata {
+        title: title.to_string(),
+        file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        duration: if info.duration_ms == u64::MAX { Duration::ZERO } else { Duration::from_millis(info.duration_ms) },
+        format_label: path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
+        sample_rate: known(info.sample_rate),
+        bit_depth: u8::try_from(info.bits_per_sample).ok().filter(|&bits| bits > 0),
+        ..Default::default()
+    })
+}
+
 /// Reads tag + duration metadata for the playlist grid. Best-effort: a file
 /// lofty can't parse still gets a `TrackMetadata` falling back to its file
 /// name, rather than failing the whole playlist load.
@@ -620,6 +641,10 @@ pub fn load_metadata(path: &Path) -> TrackMetadata {
         .unwrap_or_default();
 
     let Ok(tagged_file) = lofty::read_from_path(path) else {
+        // A type a plugin plays: what its decoder says.
+        if let Some(metadata) = plugin_metadata(path, &fallback_title) {
+            return metadata;
+        }
         // No tags lofty reads (CAF, Matroska): what the stream says.
         let stream = crate::decoders::stream_properties(path);
         return TrackMetadata {

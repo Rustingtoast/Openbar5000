@@ -8,17 +8,36 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "aif", "aiff", "aifc", "caf", "mka", "webm", "mp2",
 ];
 
+/// Whether `path` is of a type that plays: built in, or added by a plugin
+/// (see `crate::formats`).
 pub(crate) fn has_audio_extension(path: &Path) -> bool {
-    path.extension()
+    let built_in = path
+        .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            AUDIO_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(ext))
-        })
+        .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(ext)));
+    built_in || crate::formats::plugin_plays(path)
 }
 
-/// What File > Open offers: audio files, and CUE sheets (see `crate::cue`).
+/// Whether `path` is an audio file the player plays, by its type: the
+/// built-in ones and those plugins add.
+pub fn is_audio_file(path: &Path) -> bool {
+    has_audio_extension(path)
+}
+
+/// What File › Open offers now: [`OPENABLE_EXTENSIONS`] and the types
+/// plugins add.
+pub fn openable_extensions() -> Vec<String> {
+    let mut all: Vec<String> = OPENABLE_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+    for extension in crate::formats::plugin_extensions() {
+        if !all.contains(&extension) {
+            all.push(extension);
+        }
+    }
+    all
+}
+
+/// What File > Open offers of the built-in types: audio files, and CUE
+/// sheets (see `crate::cue`). With the plugins' too: [`openable_extensions`].
 pub const OPENABLE_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "aif", "aiff", "aifc", "caf", "mka", "webm", "mp2", "cue",
 ];

@@ -15,6 +15,7 @@ tag: dev
 - **Skins**: a whole new window, drawn as you like, in place of the classic one. They have [a page of their own](skins.md).
 - **Themes**: any number of CSS themes, which appear in Preferences › Appearance like built-in ones.
 - **Audio effects**: native libraries that process the sound before the equalizer, in the order you choose.
+- **File formats**: native libraries that play file types the player doesn't know, or take over one it does.
 
 Install them, switch them on and off, and put them in order in Preferences › Plugins. Every change applies at once: no restart.
 
@@ -284,6 +285,30 @@ cargo run -p plugin-host --example load_plugin -- target/release/libgain_dsp.so
 ```
 
 On Windows the file is `gain_dsp.dll`, and on macOS `libgain_dsp.dylib`. The example loads the plugin, prints its name and version, and runs its effect on a few samples.
+
+## Native file formats
+
+A native library can also bring a decoder, which plays a file type. Its `plugin.toml` names the types it plays:
+
+```
+id = "tone-decoder"
+name = "Tone Files"
+api = 1
+library = "tone_decoder"
+formats = ["tone"]
+```
+
+While the plugin runs, files of those types are songs like any other: the library scan finds them, File › Open offers them, and they play, seek and crossfade like built-in formats. Their length, sample rate and bit depth come from your decoder; the title is the file name, unless the type has tags the player already reads. When the plugin is switched on or off, the library looks through its folders again.
+
+**plugins/tone-decoder** is a complete example. It plays `.tone` files: a text file with `440 2` in it plays a 440 Hz tone for 2 seconds.
+
+- A decoder implements `open` (the file's path, as UTF-8 bytes; returns its sample rate, channels, bit depth and length), `next_frame` (fills a buffer with interleaved 32-bit float samples), `seek`, `info` and `destroy`. Return `EndOfStream` when the song is over.
+- `create_decoder` is called once for each song the player opens, and it may be called from several threads: the song playing, the next one crossfading in, its waveform and its loudness each have their own decoder. Keep each instance's state in the instance.
+- A plugin can take over a built-in type (`formats = ["mp3"]`). A file your decoder can't open is still tried with the built-in decoder, so a plugin never makes a song unplayable that played before.
+- If two plugins play the same type, the one later in the plugin order wins.
+- `formats` needs `library`, and each type is letters and digits, without the dot. `cue` can't be taken: CUE sheets are read by the player itself.
+
+The rules for effects apply here too, except that a decoder may read its file: that's what it's for.
 
 ## Compatibility
 

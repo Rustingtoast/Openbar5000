@@ -607,7 +607,9 @@ fn expand_sheet_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 /// song, played from its start in its sheet's audio file to its end, as if
 /// it were a file of its own (positions, seeks and the length all its own).
 pub struct TrackDecoder {
-    inner: SymphoniaDecoder,
+    /// The file's decoder: a plugin's for a type it plays (see
+    /// `crate::formats`), else the built-in one.
+    inner: Box<dyn Decoder>,
     /// For a CUE song: where it starts, how long it is in frames (if
     /// known), and how many of them are still to come.
     part: Option<Part>,
@@ -624,7 +626,7 @@ impl TrackDecoder {
     /// Opens nothing yet (see [`Decoder::open`]).
     pub fn new() -> Self {
         Self {
-            inner: SymphoniaDecoder::new(),
+            inner: Box::new(SymphoniaDecoder::new()),
             part: None,
             info: AudioInfo { sample_rate: 44_100, channels: 2, bits_per_sample: 16, duration_ms: u64::MAX },
         }
@@ -637,6 +639,32 @@ impl Default for TrackDecoder {
     }
 }
 
+impl TrackDecoder {
+    /// Opens the audio file `file` with the decoder for its type: a
+    /// plugin's, if one plays it, else -- or if the plugin's can't open it --
+    /// the built-in one. Should neither, the plugin's error is the one told.
+    fn open_file(&mut self, file: &Path) -> Result<AudioInfo, DecodeError> {
+        let mut plugin_error = None;
+        if let Some(mut plugin) = crate::formats::plugin_decoder(file) {
+            match plugin.open(file) {
+                Ok(info) => {
+                    self.inner = plugin;
+                    return Ok(info);
+                }
+                Err(e) => plugin_error = Some(e),
+            }
+        }
+        let mut built_in: Box<dyn Decoder> = Box::new(SymphoniaDecoder::new());
+        match built_in.open(file) {
+            Ok(info) => {
+                self.inner = built_in;
+                Ok(info)
+            }
+            Err(e) => Err(plugin_error.unwrap_or(e)),
+        }
+    }
+}
+
 /// A time as a whole number of frames at `rate`.
 fn frames_at(time: Duration, rate: u32) -> u64 {
     (time.as_secs_f64() * f64::from(rate)).round() as u64
@@ -646,7 +674,7 @@ impl Decoder for TrackDecoder {
     fn open(&mut self, path: &Path) -> Result<AudioInfo, DecodeError> {
         let Some((sheet, number)) = cue_track(path) else {
             self.part = None;
-            self.info = self.inner.open(path)?;
+            self.info = self.open_file(path)?;
             return Ok(self.info);
         };
         let sheet = read_cue_sheet(&sheet).map_err(DecodeError::IoError)?;
@@ -655,7 +683,7 @@ impl Decoder for TrackDecoder {
             .into_iter()
             .find(|t| t.number == number)
             .ok_or_else(|| DecodeError::IoError(format!("the CUE sheet has no track {number}")))?;
-        let mut info = self.inner.open(&track.file)?;
+        let mut info = self.open_file(&track.file)?;
         let rate = info.sample_rate.max(1);
         let file_frames = (info.duration_ms != u64::MAX).then(|| info.duration_ms.saturating_mul(u64::from(rate)) / 1000);
         let start_frames = frames_at(track.start, rate);

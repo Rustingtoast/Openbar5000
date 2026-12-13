@@ -28,6 +28,7 @@ mod cue;
 mod cue_edit;
 mod events;
 mod folder_art;
+mod formats;
 mod library;
 mod loudness;
 mod metadata;
@@ -54,7 +55,8 @@ pub use commands::{EngineCommand, PlaybackMode, PluginEffects, TEMP_PLAYLIST_ID}
 pub use dsp::{EqualizerSettings, EQ_BANDS_HZ, EQ_BAND_COUNT, EQ_MAX_DB};
 pub use output::{default_output_device, output_devices, OutputDeviceInfo};
 pub use events::{EngineEvent, PlaybackState, UPCOMING_LIMIT};
-pub use library::{scan_audio_files, AUDIO_EXTENSIONS, OPENABLE_EXTENSIONS};
+pub use formats::{plugin_extensions, register_format, unregister_formats, DecoderMaker};
+pub use library::{is_audio_file, openable_extensions, scan_audio_files, AUDIO_EXTENSIONS, OPENABLE_EXTENSIONS};
 pub use loudness::{
     gain_factor, measure as measure_loudness, read_replaygain, replaygain_for, FileStamp, KnownLoudness, LoudnessMode, MeasuredLoudness,
     ReplayGainTags, REFERENCE_LUFS,

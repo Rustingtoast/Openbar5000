@@ -76,6 +76,9 @@ pub struct LoadedPlugin {
     pub version: String,
     /// Its decoder, if it brings one.
     pub decoder: Option<DecoderProxy>,
+    /// Makes more of its decoder, one for each song opened: see
+    /// [`DecoderFactory`].
+    pub decoders: Option<DecoderFactory>,
     /// Its audio effect, if it brings one.
     pub dsp: Option<DspProxy>,
     /// Its output, if it brings one.
@@ -147,6 +150,7 @@ unsafe fn from_entry(entry: PluginEntryFn, library: Option<SharedLibrary>) -> Re
         }
         None => None,
     };
+    let decoders = manifest.create_decoder.map(|create| DecoderFactory { create, library: library.clone() });
     let dsp = match manifest.create_dsp {
         Some(create) => Some(DspProxy::new(checked(create(), "effect")?, library.clone())),
         None => None,
@@ -160,10 +164,36 @@ unsafe fn from_entry(entry: PluginEntryFn, library: Option<SharedLibrary>) -> Re
         name,
         version,
         decoder,
+        decoders,
         dsp,
         output,
         _library: library,
     })
+}
+
+/// Makes a plugin's decoders: the player opens many songs at once (the one
+/// playing, the next crossfading in, waveforms, loudness), each with a
+/// decoder of its own. Each holds the library, which stays loaded while any
+/// of them lives.
+#[derive(Clone)]
+pub struct DecoderFactory {
+    create: unsafe extern "C" fn() -> ServiceHandle<abi::DecoderVtable>,
+    library: Option<SharedLibrary>,
+}
+
+impl DecoderFactory {
+    /// A new decoder, or `None` if the plugin gave one this ABI can't call.
+    pub fn make(&self) -> Option<DecoderProxy> {
+        // SAFETY: `create` is the plugin's, checked at load as `from_entry`
+        // checks it; the handle is checked as there before it's used.
+        unsafe { checked((self.create)(), "decoder").ok().map(|handle| DecoderProxy::new(handle, self.library.clone())) }
+    }
+}
+
+impl fmt::Debug for DecoderFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DecoderFactory")
+    }
 }
 
 /// `handle`, if its vtable is there and has every field this ABI calls.
@@ -213,9 +243,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_decoders_are_made_one_for_each_song_and_outlive_it() {
+        let plugin = load(fake::entry_all).unwrap();
+        let factory = plugin.decoders.clone().unwrap();
+        drop(plugin);
+        let (mut one, mut two) = (factory.make().unwrap(), factory.make().unwrap());
+        assert_eq!(one.open(Path::new("a.x")).unwrap().sample_rate, 44_100);
+        assert_eq!(two.open(Path::new("b.x")).unwrap().sample_rate, 44_100);
+        assert!(load(fake::entry_nothing).unwrap().decoders.is_none());
+    }
+
+    #[test]
     fn a_plugin_may_bring_nothing_and_no_name() {
         let plugin = load(fake::entry_nothing).unwrap();
-        assert!(plugin.decoder.is_none() && plugin.dsp.is_none() && plugin.output.is_none());
+        assert!(plugin.decoder.is_none() && plugin.decoders.is_none() && plugin.dsp.is_none() && plugin.output.is_none());
         assert_eq!(plugin.name, "");
         // A version that isn't UTF-8 is shown as best it can be.
         assert_eq!(plugin.version, "\u{fffd}\u{fffd}");

@@ -1897,7 +1897,7 @@ pub fn wire(window: &MainWindow, engine: Rc<PlaybackEngine>, store: Rc<Store>) -
         let playlists = playlists.clone();
         window.on_open_files_clicked(move || {
             let Some(paths) = rfd::FileDialog::new()
-                .add_filter("Audio", engine::OPENABLE_EXTENSIONS)
+                .add_filter("Audio", &engine::openable_extensions())
                 .pick_files()
             else {
                 return;
