@@ -66,7 +66,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("show", "what: settings (tab), statistics, docs, welcome, whats-new, year-review (year), plugins, about, playlists (the Playlist Manager), sleep-timer"),
     ("close", "window: settings, statistics, docs, about, playlists -- or overlay, for the main window's"),
     ("screenshot", "window: main (default), settings, statistics, docs, about, playlists; path: where to save the PNG; region {x, y, width, height} in logical pixels; zoom: 1 to 8"),
-    ("click", "window, x, y: logical pixels"),
+    ("click", "window, x, y: logical pixels; button: left (default), right (opens context menus) or middle"),
     ("hover", "window, x, y: moves the pointer there, for hover effects and tooltips"),
     ("scroll", "window, x, y, dy (and dx): logical pixels; negative dy scrolls down"),
     ("key", "window, text: typed into the focused item (\"\\n\" is Return, \"\\u{1b}\" Escape)"),
@@ -476,7 +476,12 @@ pub(crate) fn handle(app: &UiHandles, request: &Value) -> Result<Value, String> 
         "click" => {
             let target = window(app, &main, skin.as_ref(), window_name)?;
             let position = LogicalPosition::new(arg_f64(request, "x")? as f32, arg_f64(request, "y")? as f32);
-            let button = PointerEventButton::Left;
+            let button = match request.get("button").and_then(Value::as_str).unwrap_or("left") {
+                "left" => PointerEventButton::Left,
+                "right" => PointerEventButton::Right,
+                "middle" => PointerEventButton::Middle,
+                other => return Err(format!("button {other:?}: left, right or middle")),
+            };
             target.dispatch_event(WindowEvent::PointerMoved { position });
             target.dispatch_event(WindowEvent::PointerPressed { position, button });
             target.dispatch_event(WindowEvent::PointerReleased { position, button });

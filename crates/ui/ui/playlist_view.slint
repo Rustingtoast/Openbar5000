@@ -329,7 +329,13 @@ export component PlaylistView inherits Rectangle {
                         // A plain click plays the song (and selects just it);
                         // Shift/Ctrl/Cmd+click only change the selection.
                         pointer-event(event) => {
+                            // Highlighted while its menu is open, as in
+                            // foobar2000: a song outside the selection is
+                            // selected; one inside it keeps the selection.
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                if !row.is-selected {
+                                    root.row-selected(row.track-index, false, false);
+                                }
                                 row-menu.show({ x: self.mouse-x, y: self.mouse-y });
                             }
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
