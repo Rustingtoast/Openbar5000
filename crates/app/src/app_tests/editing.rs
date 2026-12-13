@@ -502,7 +502,9 @@ fn songs_are_converted_into_a_folder() {
 fn files_are_renamed_by_their_tags_and_their_history_follows() {
     let app = App::new();
     app.past_overlays();
-    let old = app.dir.join("music/track1.wav");
+    // Joined a part at a time: "music/x" keeps its "/" on Windows, a path
+    // spelt unlike the playlist's, under which the stats wouldn't be found.
+    let old = app.dir.join("music").join("track1.wav");
     silence(&old, 1);
     let edit = engine::TagEdit {
         fields: vec![(engine::TagField::Title, "Night Train".into()), (engine::TagField::TrackNumber, "7".into())],
@@ -525,7 +527,7 @@ fn files_are_renamed_by_their_tags_and_their_history_follows() {
     assert!(old.exists());
 
     app.window.invoke_rename_confirmed("%tracknumber%. %title%".into());
-    let new = app.dir.join("music/07. Night Train.wav");
+    let new = app.dir.join("music").join("07. Night Train.wav");
     assert!(new.exists() && !old.exists());
     assert_ne!(app.window.get_modal().as_str(), "rename");
     assert_eq!(app.window.get_status_notice().as_str(), "1 file renamed.");

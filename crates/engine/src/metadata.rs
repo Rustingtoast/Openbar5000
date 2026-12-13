@@ -318,7 +318,7 @@ fn set_vorbis_lyrics(tag: &mut lofty::ogg::tag::VorbisComments, lyrics: &str) {
 ///
 /// A CUE song's lyrics, a song's whose lyrics came from its `.lrc` file,
 /// and a format's whose tags aren't edited here are saved to that `.lrc`
-/// file instead (see [`lyrics_file`]).
+/// file instead (see `lyrics_file`).
 pub fn write_lyrics(path: &Path, lyrics: &str) -> Result<(), String> {
     use lofty::config::{ParseOptions, WriteOptions};
     use lofty::file::{AudioFile, FileType};
