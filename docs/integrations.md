@@ -8,6 +8,17 @@ title: Integrations
 
 Your keyboard's play, pause, next and previous keys work, and Openbar5000 shows in your system's media controls: the Windows media overlay, macOS's Now Playing, and MPRIS on Linux.
 
+## Global hotkeys
+
+Global hotkeys control the player from any program, a game included, even when Openbar5000's window is in the background. Set them in **Preferences › Integrations › Global hotkeys**: click an action's field, then press the keys.
+
+- The actions: Play / Pause, Stop, Next, Previous, Forward 10 s, Back 10 s, Volume up, Volume down, and Show the window.
+- A combination needs Ctrl, Alt, Shift or the Windows/Command key, so a hotkey doesn't take a letter away from your typing. F13–F24 and Pause work on their own.
+- **Backspace** clears a hotkey; **Escape** leaves it as it was.
+- If another program already uses the combination, or another action has it, the field says so.
+
+They work on Windows, macOS and Linux with X11. A Wayland desktop doesn't let programs set global hotkeys: there, make a shortcut in the desktop's own keyboard settings that runs `playerctl play-pause` (or `next`, `previous`), which reaches Openbar5000 through MPRIS.
+
 ## Discord
 
 Openbar5000 can show what you're listening to on your Discord profile. Turn it on in **Preferences › Integrations**.

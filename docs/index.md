@@ -21,7 +21,7 @@ This guide is also built into the app: **Help › Documentation**.
 - [Themes](themes.md): built-in themes, your own, and theme CSS files.
 - [Statistics and your year in review](statistics.md): what you listened to, and your year in music each December.
 - [Performance and visualizations](performance.md): frame rates, dynamic performance adjustment, hiding the waveform and spectrum.
-- [Integrations](integrations.md): Discord, OBS, media keys.
+- [Integrations](integrations.md): media keys, global hotkeys, Discord, Last.fm, OBS.
 - [Troubleshooting](troubleshooting.md): crash reports and where your settings live.
 
 ## For developers
