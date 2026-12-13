@@ -143,7 +143,7 @@ All need `playlist`. Songs are counted from 1, as in the list `openbar.playlist(
 - `openbar.playlist.remove(n)`: takes song `n` out of the playlist (only that song, whatever the user has selected).
 - `openbar.playlist.clear_queue()`: empties the queue.
 
-A number that isn't a song in the playlist is an error that says how many there are. Like playback, each change happens just after your function returns.
+A number that isn't a song in the playlist is an error that says how many there are. Like playback, each change happens just after your function returns, in order. Each one is for the song that had that number when you asked, so `remove(1)` then `play(3)` plays what was the third song. If that song has gone by then, nothing is done.
 
 ```
 -- Plugins > Queue a random song
