@@ -116,8 +116,11 @@ fn entry_path(entry: &str, dir: &Path) -> Option<PathBuf> {
     }
     // Written on Windows, read elsewhere: `\` between folders.
     let entry = if cfg!(windows) { entry.to_string() } else { entry.replace('\\', "/") };
-    let path = Path::new(&entry);
-    Some(if path.is_absolute() || is_windows_absolute(&entry) { path.to_path_buf() } else { dir.join(path) })
+    // "./x" is "x", spelt as the library has it ("./#1 Hit.mp3" is how a
+    // name starting with "#" is written).
+    let entry = entry.strip_prefix("./").or_else(|| entry.strip_prefix(".\\")).unwrap_or(&entry);
+    let path = Path::new(entry);
+    Some(if path.is_absolute() || is_windows_absolute(entry) { path.to_path_buf() } else { dir.join(path) })
 }
 
 /// `scheme://…` (or `scheme:` with a known web scheme), but not a Windows
@@ -195,7 +198,9 @@ pub fn write_playlist_file(path: &Path, entries: &[PlaylistFileEntry]) -> Result
 /// How `path` is written in a playlist file in `dir`.
 fn written_path(path: &Path, dir: &Path) -> String {
     let relative = if dir.as_os_str().is_empty() { None } else { path.strip_prefix(dir).ok() };
-    relative.unwrap_or(path).to_string_lossy().into_owned()
+    let text = relative.unwrap_or(path).to_string_lossy().into_owned();
+    // "#1 Hit.mp3" would be read as an M3U comment.
+    if text.starts_with('#') { format!(".{}{text}", std::path::MAIN_SEPARATOR) } else { text }
 }
 
 /// A title on one line: a line break would end the entry early.
@@ -355,6 +360,20 @@ mod tests {
         let back = read_playlist_file(&path).unwrap();
         assert_eq!(back.paths, entries(&dir).into_iter().map(|e| e.path).collect::<Vec<_>>());
         assert!(!dir.join(".out.m3u8.partial").exists(), "nothing left beside it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_song_named_like_a_comment_is_kept() {
+        let dir = scratch("hash");
+        let path = dir.join("mix.m3u");
+        let song = dir.join("#1 Hit.mp3");
+        let entry = PlaylistFileEntry { path: song.clone(), title: String::new(), seconds: None };
+        write_playlist_file(&path, &[entry]).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(&format!(".{}#1 Hit.mp3", std::path::MAIN_SEPARATOR)));
+        let back = read_playlist_file(&path).unwrap().paths;
+        assert_eq!(back, std::slice::from_ref(&song));
+        assert_eq!(back[0].to_string_lossy(), song.to_string_lossy(), "spelt as the library has it, no \"./\"");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
