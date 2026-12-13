@@ -93,7 +93,7 @@ Select songs in the playlist, right-click and choose **Convert › to FLAC…** 
 
 ## The media library
 
-Add your music folders in **Preferences › Media Library**. Openbar5000 watches them, so new music shows up by itself. In the **Library** panel:
+Add your music folders in **Preferences › Media Library**. Openbar5000 watches them, so new music shows up by itself. Hidden files and folders (names starting with a dot) are left out. In the **Library** panel:
 
 - Double-click (or right-click › **Play**) to play.
 - Right-click › **Add to playlist** to add to the playlist you're in.

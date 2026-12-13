@@ -26,7 +26,10 @@ pub const OPENABLE_EXTENSIONS: &[&str] = &[
 /// Recursively collects every audio file under `dir`, sorted so the
 /// resulting playlist order is predictable (alphabetical, depth-first). An
 /// album ripped as one file with a CUE sheet is there as the sheet's songs,
-/// in the file's place (see `crate::cue::expand_cue_sheets`).
+/// in the file's place (see `crate::cue::expand_cue_sheets`). Hidden files
+/// and folders are left out: a copy the tag writer is filling in
+/// (`.Song.openbar5000-tmp.flac`), macOS's `._Song.mp3` sidecars, a
+/// `.Trash` folder.
 pub fn scan_audio_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending_dirs = vec![dir.to_path_buf()];
@@ -36,6 +39,9 @@ pub fn scan_audio_files(dir: &Path) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let path = entry.path();
             if path.is_dir() {
                 pending_dirs.push(path);
@@ -64,6 +70,10 @@ mod tests {
         std::fs::write(root.join("notes.txt"), b"").unwrap();
         std::fs::write(nested.join("track.MP3"), b"").unwrap();
         std::fs::write(nested.join("cover.jpg"), b"").unwrap();
+        std::fs::write(nested.join(".track.openbar5000-tmp.MP3"), b"").unwrap();
+        std::fs::write(nested.join("._track.MP3"), b"").unwrap();
+        std::fs::create_dir_all(root.join(".Trash")).unwrap();
+        std::fs::write(root.join(".Trash/old.flac"), b"").unwrap();
 
         let found = scan_audio_files(&root);
         std::fs::remove_dir_all(&root).unwrap();
