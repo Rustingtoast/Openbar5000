@@ -92,6 +92,7 @@ A script can only do what its plugin asks for:
 - `tracks`: see what's playing and the playlist.
 - `menu`: add items to the Plugins menu.
 - `panels`: add panels to the window.
+- `playlist`: change the playlist and the queue.
 
 Messages, timers, storage and the player's state (playing or not, the position, the volume) need no permission. Using something without its permission is an error that names the missing permission.
 
@@ -130,6 +131,26 @@ All need `playback`:
 - `openbar.playback.set_volume(volume)`: from 0 to 1.
 
 These happen just after your function returns, exactly as if the user had pressed the button, so everything else in the app (statistics, media keys, Discord) follows along.
+
+### Changing the playlist and the queue
+
+All need `playlist`. Songs are counted from 1, as in the list `openbar.playlist()` gives:
+
+- `openbar.playlist.play(n)`: plays song `n` now.
+- `openbar.playlist.enqueue(n)`: adds song `n` to the end of the queue.
+- `openbar.playlist.play_next(n)`: puts song `n` first in the queue.
+- `openbar.playlist.remove(n)`: takes song `n` out of the playlist (only that song, whatever the user has selected).
+- `openbar.playlist.clear_queue()`: empties the queue.
+
+A number that isn't a song in the playlist is an error that says how many there are. Like playback, each change happens just after your function returns.
+
+```
+-- Plugins > Queue a random song
+openbar.menu.add("Queue a random song", function()
+  local songs = openbar.playlist()
+  if #songs > 0 then openbar.playlist.enqueue(math.random(#songs)) end
+end)
+```
 
 ### Messages and the menu
 

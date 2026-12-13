@@ -69,7 +69,7 @@ fn a_full_manifest_reads() {
     .unwrap();
     assert_eq!(manifest.id, "toast");
     assert_eq!(manifest.name, "Toast");
-    assert_eq!(manifest.permissions, Permissions { playback: false, tracks: true, menu: true, panels: false });
+    assert_eq!(manifest.permissions, Permissions { playback: false, tracks: true, menu: true, panels: false, playlist: false });
     assert_eq!(manifest.themes, ["a.css", "themes/b.css"]);
     assert_eq!(manifest.library.as_deref(), Some("effect"));
 }

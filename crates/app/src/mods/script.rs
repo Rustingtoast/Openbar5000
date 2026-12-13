@@ -68,16 +68,19 @@ pub struct Permissions {
     pub menu: bool,
     /// Add panels to the window's layout.
     pub panels: bool,
+    /// Change the playlist and the queue: play a song, queue it, remove it.
+    pub playlist: bool,
 }
 
 impl Permissions {
     /// Every permission's name and what it allows, for the manifest and the
     /// plugin manager.
-    pub const ALL: [(&'static str, &'static str); 4] = [
+    pub const ALL: [(&'static str, &'static str); 5] = [
         ("playback", "control playback"),
         ("tracks", "see what's playing and the playlist"),
         ("menu", "add items to the Plugins menu"),
         ("panels", "add panels to the window"),
+        ("playlist", "change the playlist and the queue"),
     ];
 
     /// From the manifest's list; an error for a name it doesn't know (a
@@ -90,6 +93,7 @@ impl Permissions {
                 "tracks" => permissions.tracks = true,
                 "menu" => permissions.menu = true,
                 "panels" => permissions.panels = true,
+                "playlist" => permissions.playlist = true,
                 other => return Err(format!("unknown permission \u{201c}{other}\u{201d}")),
             }
         }
@@ -104,6 +108,7 @@ impl Permissions {
                 "playback" => self.playback,
                 "tracks" => self.tracks,
                 "menu" => self.menu,
+                "playlist" => self.playlist,
                 _ => self.panels,
             })
             .map(|(_, text)| *text)
@@ -142,6 +147,16 @@ pub enum Action {
     Volume(f32),
     /// A short message shown over the player.
     Notify(String),
+    /// Plays the playlist's song at this index (from 0).
+    PlayIndex(usize),
+    /// Adds the song at this index to the end of the queue.
+    Enqueue(usize),
+    /// Puts the song at this index first in the queue.
+    PlayNext(usize),
+    /// Takes the song at this index out of the playlist.
+    Remove(usize),
+    /// Empties the queue.
+    ClearQueue,
 }
 
 /// What scripts can read, kept up to date by the app.
@@ -790,7 +805,7 @@ fn install_api(lua: &Lua, inner: &Rc<Inner>) -> mlua::Result<()> {
         api.set("volume", lua.create_function(move |_, ()| Ok(inner.shared.state.borrow().volume))?)?;
     }
 
-    // openbar.track(), openbar.playlist(): need `tracks`.
+    // openbar.track(): needs `tracks`.
     {
         let inner = inner.clone();
         api.set(
@@ -802,13 +817,18 @@ fn install_api(lua: &Lua, inner: &Rc<Inner>) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // openbar.playlist(): its songs (needs `tracks`). The same table has
+    // what changes it -- openbar.playlist.play(n) and the like, `n` counted
+    // from 1 as Lua lists are (needs `playlist`).
     {
-        let inner = inner.clone();
-        api.set(
-            "playlist",
-            lua.create_function(move |lua, ()| {
-                needs(inner.permissions.tracks, "tracks")?;
-                let tracks = inner.shared.playlist();
+        let playlist = lua.create_table()?;
+        let meta = lua.create_table()?;
+        let read = inner.clone();
+        meta.set(
+            "__call",
+            lua.create_function(move |lua, _: Table| {
+                needs(read.permissions.tracks, "tracks")?;
+                let tracks = read.shared.playlist();
                 let list = lua.create_table_with_capacity(tracks.len(), 0)?;
                 for track in &tracks {
                     list.push(track_table(lua, track)?)?;
@@ -816,6 +836,40 @@ fn install_api(lua: &Lua, inner: &Rc<Inner>) -> mlua::Result<()> {
                 Ok(list)
             })?,
         )?;
+        playlist.set_metatable(Some(meta))?;
+        /// What a function asks for, given the song's index from 0.
+        type SongAction = fn(usize) -> Action;
+        let songs: [(&str, SongAction); 4] = [
+            ("play", Action::PlayIndex),
+            ("enqueue", Action::Enqueue),
+            ("play_next", Action::PlayNext),
+            ("remove", Action::Remove),
+        ];
+        for (name, action) in songs {
+            let inner = inner.clone();
+            playlist.set(
+                name,
+                lua.create_function(move |_, n: i64| {
+                    needs(inner.permissions.playlist, "playlist")?;
+                    let len = inner.shared.playlist().len();
+                    let index = usize::try_from(n).ok().filter(|n| (1..=len).contains(n)).ok_or_else(|| {
+                        mlua::Error::runtime(format!("there's no song {n}: the playlist has {len}, counted from 1"))
+                    })?;
+                    inner.shared.actions.borrow_mut().push((inner.id.clone(), action(index - 1)));
+                    Ok(())
+                })?,
+            )?;
+        }
+        let inner = inner.clone();
+        playlist.set(
+            "clear_queue",
+            lua.create_function(move |_, ()| {
+                needs(inner.permissions.playlist, "playlist")?;
+                inner.shared.actions.borrow_mut().push((inner.id.clone(), Action::ClearQueue));
+                Ok(())
+            })?,
+        )?;
+        api.set("playlist", playlist)?;
     }
 
     // openbar.playback.*: needs `playback`.
@@ -999,7 +1053,7 @@ mod tests {
     use super::*;
 
     fn all() -> Permissions {
-        Permissions { playback: true, tracks: true, menu: true, panels: true }
+        Permissions { playback: true, tracks: true, menu: true, panels: true, playlist: true }
     }
 
     fn load(source: &str, permissions: Permissions) -> (Script, Rc<Shared>) {
@@ -1015,7 +1069,7 @@ mod tests {
     #[test]
     fn permissions_parse_and_reject_typos() {
         let parsed = Permissions::parse(&["playback".into(), "menu".into()]).unwrap();
-        assert_eq!(parsed, Permissions { playback: true, tracks: false, menu: true, panels: false });
+        assert_eq!(parsed, Permissions { playback: true, tracks: false, menu: true, panels: false, playlist: false });
         assert!(Permissions::parse(&["playbak".into()]).unwrap_err().contains("playbak"));
         assert_eq!(Permissions::default().describe(), "none");
         assert_eq!(parsed.describe(), "control playback, add items to the Plugins menu");
@@ -1201,6 +1255,46 @@ mod tests {
         .unwrap();
         script.emit("start", EventValue::None);
         assert_eq!(shared.take_actions()[0].1, Action::Notify("playing 12.5 0.5 Now 2 Two".into()));
+    }
+
+    #[test]
+    fn the_playlist_is_changed_with_its_permission_counting_from_one() {
+        let shared = Rc::new(Shared::default());
+        *shared.playlist.borrow_mut() = Some(Box::new(|| vec![track("One"), track("Two"), track("Three")]));
+        let source = "openbar.on('start', function() \
+            openbar.playlist.play(1); openbar.playlist.enqueue(3); openbar.playlist.play_next(2); \
+            openbar.playlist.remove(3); openbar.playlist.clear_queue() end)";
+        let script = Script::load("t", "=t", source, all(), shared.clone(), None).unwrap();
+        script.emit("start", EventValue::None);
+        let actions: Vec<Action> = shared.take_actions().into_iter().map(|(_, a)| a).collect();
+        assert_eq!(
+            actions,
+            [Action::PlayIndex(0), Action::Enqueue(2), Action::PlayNext(1), Action::Remove(2), Action::ClearQueue]
+        );
+
+        // A song that isn't there: an error saying so, nothing done.
+        for n in ["0", "4", "-1"] {
+            let source = format!("openbar.on('start', function() openbar.playlist.play({n}) end)");
+            let script = Script::load("t", "=t", &source, all(), shared.clone(), None).unwrap();
+            script.emit("start", EventValue::None);
+            assert!(shared.take_actions().is_empty());
+            assert!(script.last_error().unwrap().contains("there's no song"), "{n}: {:?}", script.last_error());
+        }
+
+        // Without `playlist`: refused, though reading it (`tracks`) works.
+        let reading = Permissions { tracks: true, ..Permissions::default() };
+        let script = Script::load(
+            "t",
+            "=t",
+            "openbar.on('start', function() openbar.notify(#openbar.playlist() .. ''); openbar.playlist.remove(1) end)",
+            reading,
+            shared.clone(),
+            None,
+        )
+        .unwrap();
+        script.emit("start", EventValue::None);
+        assert_eq!(shared.take_actions().into_iter().map(|(_, a)| a).collect::<Vec<_>>(), [Action::Notify("3".into())]);
+        assert!(script.last_error().unwrap().contains("\u{201c}playlist\u{201d}"), "{:?}", script.last_error());
     }
 
     #[test]

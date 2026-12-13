@@ -458,6 +458,14 @@ impl Plugins {
                     window.invoke_seek_requested(seconds as f32);
                 }
                 Action::Volume(volume) => window.invoke_volume_changed(volume),
+                // As the playlist's own menu does it; checked against the
+                // playlist when the script asked.
+                Action::PlayIndex(index) => window.invoke_row_clicked(index as i32),
+                Action::Enqueue(index) => window.invoke_row_enqueue_clicked(index as i32),
+                Action::PlayNext(index) => window.invoke_row_play_next_clicked(index as i32),
+                // That one song, not whatever the user has selected.
+                Action::Remove(index) => self.engine.send(EngineCommand::RemoveIndices(vec![index])),
+                Action::ClearQueue => window.invoke_queue_clear(),
                 Action::Notify(text) => {
                     window.set_toast(text.into());
                     let weak = window.as_weak();

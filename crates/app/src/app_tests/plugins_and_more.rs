@@ -18,6 +18,37 @@ fn plugin(dir: &Path, id: &str, permissions: &str, script: &str) {
 }
 
 #[test]
+fn a_plugin_changes_the_playlist_and_the_queue() {
+    let app = App::prepared(|dir, _| {
+        plugin(
+            dir,
+            "dj",
+            r#""tracks", "playlist", "menu""#,
+            r#"
+            openbar.menu.add("Queue the last", function() openbar.playlist.enqueue(#openbar.playlist()) end)
+            openbar.menu.add("Play the second", function() openbar.playlist.play(2) end)
+            openbar.menu.add("Drop the first", function() openbar.playlist.remove(1) end)
+            openbar.menu.add("Clear the queue", function() openbar.playlist.clear_queue() end)
+            "#,
+        );
+    });
+    app.past_overlays();
+    app.songs(&["a.wav", "b.wav", "c.wav"]);
+    let queued = |app: &App| app.handles.queue.state().queued;
+    app.window.invoke_plugin_menu_chosen(0);
+    app.wait_for("c queued", |app| queued(app) == [2]);
+    app.window.invoke_plugin_menu_chosen(1);
+    app.wait_for("b playing", |app| app.window.get_queue_current().title == "b");
+    // Just that song, even with others selected.
+    app.window.invoke_row_selected(0, false, false);
+    app.window.invoke_row_selected(2, true, false);
+    app.window.invoke_plugin_menu_chosen(2);
+    app.wait_for("a gone, the rest kept", |app| app.titles() == ["b", "c"]);
+    app.window.invoke_plugin_menu_chosen(3);
+    app.wait_for("the queue empty", |app| queued(app).is_empty());
+}
+
+#[test]
 fn a_plugin_hears_the_songs_and_drives_the_player() {
     let app = App::prepared(|dir, _| {
         plugin(
