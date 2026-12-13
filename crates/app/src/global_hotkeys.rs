@@ -51,7 +51,9 @@ pub fn combo(text: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Resu
             match (chars.next(), chars.next()) {
                 (Some(c @ '\u{F704}'..='\u{F71B}'), None) => format!("F{}", u32::from(c) - 0xF704 + 1),
                 (Some(c), None) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().to_string(),
-                (Some(c @ ('`' | '-' | '=' | '[' | ']' | '\\' | ';' | '\'' | ',' | '.' | '/')), None) => c.to_string(),
+                // By name: ";" is what separates the saved hotkeys.
+                (Some(';'), None) => "Semicolon".to_string(),
+                (Some(c @ ('`' | '-' | '=' | '[' | ']' | '\\' | '\'' | ',' | '.' | '/')), None) => c.to_string(),
                 _ => return Err("That key can't be a hotkey: try a letter, a number or F1 to F24, with Ctrl or Alt.".into()),
             }
         }
@@ -283,14 +285,20 @@ mod tests {
         assert!(combo("p", false, false, true, false).unwrap_err().contains("on its own"));
         assert!(combo("é", true, false, false, false).is_err());
         // What's made is what global-hotkey reads.
-        for made in ["Ctrl+Alt+P", "Ctrl+Shift+Right", "Alt+F8", "F13", "Ctrl+Alt+PageUp", "Ctrl+/", "Super+Space"] {
+        assert_eq!(combo(";", true, false, false, false), Ok(Some("Ctrl+Semicolon".into())), "not the saved list's \";\"");
+        for made in ["Ctrl+Alt+P", "Ctrl+Shift+Right", "Alt+F8", "F13", "Ctrl+Alt+PageUp", "Ctrl+/", "Super+Space", "Ctrl+Semicolon", "Ctrl+="] {
             assert!(made.parse::<global_hotkey::hotkey::HotKey>().is_ok(), "{made}");
         }
     }
 
     #[test]
     fn hotkeys_are_saved_and_read_back() {
-        let hotkeys = vec![("play_pause".to_string(), "Ctrl+Alt+P".to_string()), ("next".to_string(), "Ctrl+Alt+Right".to_string())];
+        let hotkeys = vec![
+            ("play_pause".to_string(), "Ctrl+Alt+P".to_string()),
+            ("next".to_string(), "Ctrl+Alt+Right".to_string()),
+            ("stop".to_string(), "Ctrl+Semicolon".to_string()),
+            ("previous".to_string(), "Ctrl+=".to_string()),
+        ];
         assert_eq!(parse_saved(&to_saved(&hotkeys)), hotkeys);
         assert_eq!(parse_saved("unknown=Ctrl+X;stop=;next=Alt+N"), [("next".to_string(), "Alt+N".to_string())]);
     }
