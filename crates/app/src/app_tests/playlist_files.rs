@@ -164,4 +164,19 @@ fn an_auto_playlist_is_a_search_of_the_library() {
     app.window.invoke_new_playlist_clicked();
     app.handles.playlists.activate(app.store.playlists().iter().find(|p| p.query.is_some()).unwrap().id);
     app.wait_for("the new song too", |app| app.titles() == ["d", "b", "a"]);
+
+    // A library change that finds the same songs (tags written, a song it
+    // leaves out) leaves the playlist and the queue be; one that finds
+    // another song makes it anew.
+    manager.invoke_query_edited(selected, "-rock sort:random".into());
+    app.wait_for("the jazz songs in some order", |app| app.titles().len() == 3);
+    app.window.invoke_row_enqueue_clicked(2);
+    app.wait_for("a queued", |app| app.window.get_queue_queued().row_count() == 1);
+    app.store.update_library(&[song("e.wav", "Rock", "1980")], &[]);
+    app.handles.playlists.library_changed();
+    app.tick(500);
+    assert_eq!(app.window.get_queue_queued().row_count(), 1, "the queue kept");
+    app.store.update_library(&[song("f.wav", "Jazz", "2021")], &[]);
+    app.handles.playlists.library_changed();
+    app.wait_for("the new jazz song", |app| app.titles().len() == 4 && app.titles().contains(&"f".to_string()));
 }

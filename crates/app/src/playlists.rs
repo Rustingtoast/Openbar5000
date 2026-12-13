@@ -198,12 +198,22 @@ impl Playlists {
         crate::auto_playlist::run(query, &self.store.library_tracks(), &self.store.all_play_stats(), now)
     }
 
-    /// The media library changed: an auto-playlist shown is made anew.
+    /// The media library changed: an auto-playlist shown is made anew --
+    /// only if it now finds other songs, since a new one clears the queue
+    /// and reads every song's tags again (tags written by the ReplayGain
+    /// scan change the library without changing what's found). The same
+    /// songs in another order (`sort:random`) are left as they are.
     pub fn library_changed(&self) {
         let id = self.active.get();
         let auto = self.list.borrow().iter().any(|p| p.id == id && p.query.is_some());
         if auto && id == self.held.get() {
-            self.engine.send(EngineCommand::SwitchPlaylist { id, paths: self.paths_of(id) });
+            let paths = self.paths_of(id);
+            let shown = self.store.playlist_paths(id, true);
+            let same = paths.len() == shown.len()
+                && paths.iter().collect::<std::collections::HashSet<_>>() == shown.iter().collect();
+            if !same {
+                self.engine.send(EngineCommand::SwitchPlaylist { id, paths });
+            }
         }
     }
 
