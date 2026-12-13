@@ -213,3 +213,44 @@ fn stop_after_current_stops_at_the_end_of_the_song_then_turns_off() {
     engine.send(EngineCommand::Play);
     assert_eq!(next_track_changed(&engine, Duration::from_secs(3)), 1);
 }
+
+/// Paused and played again while the end of the song is playing out, with
+/// "stop after current" on: the song still stops at its end, rather than
+/// the option being lost and the next song starting.
+#[test]
+fn stop_after_current_survives_a_pause_as_the_song_ends() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), fixture()]));
+    drain_until_playlist_updated(&engine);
+    engine.send(EngineCommand::SetStopAfterCurrent(true));
+    engine.send(EngineCommand::SetVolume(0.0));
+    engine.send(EngineCommand::Play);
+    let deadline = Instant::now() + TRACK_END_TIMEOUT;
+    let (mut paused, mut back_on, mut stopped, mut changes) = (false, false, false, Vec::new());
+    while !stopped {
+        assert!(Instant::now() < deadline, "paused: {paused}, back on: {back_on}, changes: {changes:?}");
+        match engine.try_recv_event() {
+            Some(EngineEvent::TrackChanged { index, .. }) => changes.push(index),
+            // The end is playing out: pause and play again, there.
+            Some(EngineEvent::StopAfterCurrentChanged(false)) if !paused => {
+                paused = true;
+                engine.send(EngineCommand::Pause);
+                engine.send(EngineCommand::Play);
+            }
+            Some(EngineEvent::StopAfterCurrentChanged(true)) if paused => back_on = true,
+            Some(EngineEvent::PlaybackStateChanged(engine::PlaybackState::Stopped)) => {
+                assert!(paused, "stopped before the pause got there");
+                stopped = back_on;
+            }
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    while let Some(event) = engine.try_recv_event() {
+        if let EngineEvent::TrackChanged { index, .. } = event {
+            changes.push(index);
+        }
+    }
+    assert_eq!(changes, [0], "the second song never started");
+}

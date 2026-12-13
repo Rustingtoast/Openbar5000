@@ -570,10 +570,14 @@ pub fn read_library_tags(path: &Path) -> LibraryTags {
         .map(|probe| probe.options(lofty::config::ParseOptions::new().read_cover_art(false)))
         .and_then(|probe| probe.read());
     let Ok(tagged_file) = tagged_file else {
-        return LibraryTags {
-            title: fallback_title,
-            ..Default::default()
+        // No tags lofty reads: the length from a plugin's decoder (a type
+        // a plugin plays) or the stream (CAF, Matroska), as for the
+        // playlist (see `load_metadata`).
+        let duration = match plugin_metadata(path, &fallback_title) {
+            Some(metadata) => metadata.duration,
+            None => crate::decoders::stream_properties(path).map_or(Duration::ZERO, |s| s.duration),
         };
+        return LibraryTags { title: fallback_title, duration, ..Default::default() };
     };
     let duration = Duration::from_secs_f64(tagged_file.properties().duration().as_secs_f64());
     let Some(tag) = best_tag(&tagged_file) else {

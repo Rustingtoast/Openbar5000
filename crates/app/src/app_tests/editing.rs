@@ -500,7 +500,11 @@ fn songs_are_converted_into_a_folder() {
 /// playlist follow them; the pattern is kept for next time.
 #[test]
 fn files_are_renamed_by_their_tags_and_their_history_follows() {
-    let app = App::new();
+    let app = App::prepared(|dir, store| {
+        let mut settings = crate::settings::Settings::load(store);
+        settings.library_folders = vec![dir.join("music")];
+        settings.save(store);
+    });
     app.past_overlays();
     // Joined a part at a time: "music/x" keeps its "/" on Windows, a path
     // spelt unlike the playlist's, under which the stats wouldn't be found.
@@ -537,4 +541,5 @@ fn files_are_renamed_by_their_tags_and_their_history_follows() {
         app.store.playlist_paths(app.handles.playlists.active_id(), true) == [new.clone()]
     });
     assert_eq!(app.saved().rename_pattern, "%tracknumber%. %title%");
+    app.wait_for("the library's song renamed", |app| app.handles.media_library.paths() == [new.clone()]);
 }

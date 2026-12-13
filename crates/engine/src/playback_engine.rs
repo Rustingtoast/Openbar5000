@@ -10,7 +10,7 @@ use crate::output::CpalSink;
 use crate::pipeline::{Pipeline, PipelineError};
 use crate::playlist::{Playlist, Track};
 use crate::shuffle::{random_track, ShuffleOrder};
-use crate::{EngineCommand, EngineEvent, PlaybackMode};
+use crate::{EngineCommand, EngineEvent, PlaybackMode, SongAction};
 use crossbeam_channel::{Receiver, Sender};
 use plugin_api::{DecodeError, OutputError, OutputSink};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -170,6 +170,10 @@ struct EngineState {
     /// then Stopped -- so the end isn't cut short in the UI, nor the clock
     /// stopped before the music is.
     draining: Option<Instant>,
+    /// The drain is "Stop After Current" stopping (its flag cleared when it
+    /// began): a pause or seek that calls it off turns the flag back on, so
+    /// the song stops when it ends again rather than going on to the next.
+    draining_stops_after: bool,
     /// How songs are evened out in loudness.
     loudness_mode: crate::LoudnessMode,
     /// Songs' measured loudness, by file (see `KnownLoudness`).
@@ -256,6 +260,7 @@ fn run(
         unstartable: None,
         underruns_seen: 0,
         draining: None,
+        draining_stops_after: false,
         loudness_mode: crate::LoudnessMode::default(),
         loudness_known: HashMap::new(),
         loudness_measuring: None,
@@ -358,7 +363,7 @@ fn run(
 fn recover_from_panic(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     tracing::error!("playback stopped after an internal error");
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        drop_queued_audio(state, false);
+        drop_queued_audio(state, false, event_tx);
     }));
     if stopped.is_err() {
         tracing::error!("couldn't clear the output after the error");
@@ -531,12 +536,12 @@ fn handle_command(
         }
         EngineCommand::Pause => {
             if state.playback_state == PlaybackState::Playing {
-                drop_queued_audio(state, true);
+                drop_queued_audio(state, true, event_tx);
             }
             set_playback_state(state, PlaybackState::Paused, event_tx);
         }
         EngineCommand::Stop => {
-            drop_queued_audio(state, false);
+            drop_queued_audio(state, false, event_tx);
             set_playback_state(state, PlaybackState::Stopped, event_tx);
             state.samples_played = 0;
         }
@@ -544,7 +549,7 @@ fn handle_command(
         // nothing to seek, and no error worth showing.
         EngineCommand::Seek(_) if state.playlist.current().is_none() => {}
         EngineCommand::Seek(pos) => {
-            drop_queued_audio(state, false);
+            drop_queued_audio(state, false, event_tx);
             match state.pipeline.seek(pos) {
                 Ok(()) => {
                     // Back before its point (or past it), a crossfade is
@@ -565,11 +570,11 @@ fn handle_command(
             }
         }
         EngineCommand::Next => {
-            drop_queued_audio(state, false);
+            drop_queued_audio(state, false, event_tx);
             advance_to_next_track(state, event_tx);
         }
         EngineCommand::Previous => {
-            drop_queued_audio(state, true);
+            drop_queued_audio(state, true, event_tx);
             // Shuffle has its own notion of "previous" (back one step in
             // its randomized order); RepeatAll wraps to the last track;
             // Normal/RepeatOne just step the index down and stop at 0.
@@ -627,6 +632,7 @@ fn handle_command(
         EngineCommand::AppendFolder(dir) => {
             let known: std::collections::HashSet<&std::path::Path> =
                 state.playlist.tracks().iter().map(|t| t.path.as_path()).collect();
+            // Song by song: the scan gives a CUE album as its songs too.
             let new: Vec<_> = scan_audio_files(&dir).into_iter().filter(|p| !known.contains(p.as_path())).collect();
             append_to_playlist(state, new, event_tx);
         }
@@ -706,6 +712,23 @@ fn handle_command(
                     known.path = new.clone();
                     state.loudness_known.insert(new, known);
                 }
+            }
+        }
+        EngineCommand::ForSong { index, path, action } => {
+            let tracks = state.playlist.tracks();
+            let found = if tracks.get(index).is_some_and(|t| t.path == path) {
+                Some(index)
+            } else {
+                tracks.iter().position(|t| t.path == path)
+            };
+            if let Some(index) = found {
+                let command = match action {
+                    SongAction::Play => EngineCommand::PlayIndex(index),
+                    SongAction::Enqueue => EngineCommand::EnqueueIndex(index),
+                    SongAction::PlayNext => EngineCommand::EnqueueNext(index),
+                    SongAction::Remove => EngineCommand::RemoveIndices(vec![index]),
+                };
+                return handle_command(state, command, event_tx);
             }
         }
         EngineCommand::EnqueueIndex(index) => {
@@ -860,7 +883,7 @@ fn replace_tracks(state: &mut EngineState, paths: Vec<std::path::PathBuf>, event
 fn play_index(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) {
     // From the heard position: if the track can't be opened, the one
     // playing carries on from there.
-    drop_queued_audio(state, true);
+    drop_queued_audio(state, true, event_tx);
     match load_track(state, index, event_tx) {
         Ok(()) => {
             set_playback_state(state, PlaybackState::Playing, event_tx);
@@ -905,7 +928,7 @@ fn play_random(state: &mut EngineState, among: Option<Vec<usize>>, event_tx: &Se
         return;
     };
     let play = state.playback_state != PlaybackState::Paused;
-    drop_queued_audio(state, true);
+    drop_queued_audio(state, true, event_tx);
     match load_track(state, index, event_tx) {
         Ok(()) if play => set_playback_state(state, PlaybackState::Playing, event_tx),
         Ok(()) => {}
@@ -1070,6 +1093,7 @@ fn load_track_crossfading(
     state.playlist.set_current_index(index);
     state.context = Some(index);
     state.draining = None;
+    state.draining_stops_after = false;
     state.sample_rate = info.sample_rate;
     state.channels = info.channels;
     state.samples_played = 0;
@@ -1237,6 +1261,7 @@ fn finish_draining(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     let Some(deadline) = state.draining else { return };
     if state.pipeline.queued_samples() == 0 || Instant::now() >= deadline {
         state.draining = None;
+        state.draining_stops_after = false;
         set_playback_state(state, PlaybackState::Stopped, event_tx);
     }
 }
@@ -1250,6 +1275,7 @@ fn on_track_finished(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
     if state.stop_after_current {
         set_stop_after_current(state, false, event_tx);
         stop_once_played_out(state, event_tx);
+        state.draining_stops_after = state.draining.is_some();
         return;
     }
     // A queued track always wins, even over RepeatOne -- the user asked for
@@ -1448,7 +1474,7 @@ fn albums_of(tracks: &[crate::Track]) -> Vec<Vec<usize>> {
 /// still goes on from where it was afterwards.
 fn play_from_queue(state: &mut EngineState, index: usize, event_tx: &Sender<EngineEvent>) {
     let context = state.context;
-    drop_queued_audio(state, true);
+    drop_queued_audio(state, true, event_tx);
     match load_track(state, index, event_tx) {
         Ok(()) => {
             state.context = context;
@@ -1472,7 +1498,7 @@ fn play_upcoming(state: &mut EngineState, n: usize, event_tx: &Sender<EngineEven
     let Some(index) = index else {
         return;
     };
-    drop_queued_audio(state, true);
+    drop_queued_audio(state, true, event_tx);
     match load_track(state, index, event_tx) {
         Ok(()) => set_playback_state(state, PlaybackState::Playing, event_tx),
         Err(e) => {
@@ -1576,9 +1602,14 @@ fn report_underruns(state: &mut EngineState, event_tx: &Sender<EngineEvent>) {
 /// seek or track change takes effect at once instead of after it. With
 /// `resume_here` the decoder steps back to what was last heard, so playing
 /// on continues from exactly there.
-fn drop_queued_audio(state: &mut EngineState, resume_here: bool) {
-    // Nothing left of the end being played out, either.
-    state.draining = None;
+fn drop_queued_audio(state: &mut EngineState, resume_here: bool, event_tx: &Sender<EngineEvent>) {
+    // Nothing left of the end being played out, either. The song plays on
+    // from here (a pause, a seek) to its end again: if that end was to be
+    // the stop, it still is.
+    let stop_after = std::mem::take(&mut state.draining_stops_after);
+    if state.draining.take().is_some() && stop_after && resume_here {
+        set_stop_after_current(state, true, event_tx);
+    }
     let queued = state.pipeline.queued_samples() as u64;
     if queued == 0 {
         return;

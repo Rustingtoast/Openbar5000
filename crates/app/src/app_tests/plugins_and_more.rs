@@ -29,6 +29,7 @@ fn a_plugin_changes_the_playlist_and_the_queue() {
             openbar.menu.add("Play the second", function() openbar.playlist.play(2) end)
             openbar.menu.add("Drop the first", function() openbar.playlist.remove(1) end)
             openbar.menu.add("Clear the queue", function() openbar.playlist.clear_queue() end)
+            openbar.menu.add("Drop one, play one", function() openbar.playlist.remove(1); openbar.playlist.play(2) end)
             "#,
         );
     });
@@ -46,6 +47,10 @@ fn a_plugin_changes_the_playlist_and_the_queue() {
     app.wait_for("a gone, the rest kept", |app| app.titles() == ["b", "c"]);
     app.window.invoke_plugin_menu_chosen(3);
     app.wait_for("the queue empty", |app| queued(app).is_empty());
+    // Asked of the playlist as the script saw it: b out, then its second
+    // song, c -- though by then c is first.
+    app.window.invoke_plugin_menu_chosen(4);
+    app.wait_for("b gone, c playing", |app| app.titles() == ["c"] && app.window.get_queue_current().title == "c");
 }
 
 #[test]

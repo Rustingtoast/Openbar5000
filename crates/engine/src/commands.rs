@@ -58,6 +58,19 @@ pub enum PlaybackMode {
 /// with one -- and the app knows not to persist it.
 pub const TEMP_PLAYLIST_ID: i64 = 0;
 
+/// What [`EngineCommand::ForSong`] does to its song.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongAction {
+    /// Plays it now (as `PlayIndex`).
+    Play,
+    /// Adds it to the end of the queue (as `EnqueueIndex`).
+    Enqueue,
+    /// Puts it first in the queue (as `EnqueueNext`).
+    PlayNext,
+    /// Takes it out of the playlist (as `RemoveIndices`).
+    Remove,
+}
+
 /// Sent from the UI thread to the playback thread. See
 /// [`crate::PlaybackEngine`] for how these are consumed.
 #[derive(Debug, Clone)]
@@ -127,6 +140,19 @@ pub enum EngineCommand {
     },
     /// Removes a single track from the playlist by index.
     RemoveIndex(usize),
+    /// Does `action` to the song at `index` -- if that's still the song at
+    /// `path`. If the playlist changed since `index` was read (a song
+    /// removed before it, another playlist shown), the song is found by its
+    /// path; if it's gone, nothing is done. For plugins, whose requests
+    /// wait their turn and may find the playlist moved on.
+    ForSong {
+        /// Where the song was when asked.
+        index: usize,
+        /// The song.
+        path: std::path::PathBuf,
+        /// What to do with it.
+        action: SongAction,
+    },
     /// Removes several tracks at once (indices into the current playlist).
     RemoveIndices(Vec<usize>),
     /// Shows another playlist (`id` is the app's, echoed back in

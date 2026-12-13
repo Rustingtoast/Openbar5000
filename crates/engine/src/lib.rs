@@ -51,7 +51,7 @@ pub use cue::{
     CueTrack, TrackDecoder, CUE_ARTWORK_NOTE, CUE_TAGS_NOTE,
 };
 pub use convert::{convert, safe_file_name, OutputFormat};
-pub use commands::{EngineCommand, PlaybackMode, PluginEffects, TEMP_PLAYLIST_ID};
+pub use commands::{EngineCommand, PlaybackMode, PluginEffects, SongAction, TEMP_PLAYLIST_ID};
 pub use dsp::{EqualizerSettings, EQ_BANDS_HZ, EQ_BAND_COUNT, EQ_MAX_DB};
 pub use output::{default_output_device, output_devices, OutputDeviceInfo};
 pub use events::{EngineEvent, PlaybackState, UPCOMING_LIMIT};

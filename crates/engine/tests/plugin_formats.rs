@@ -70,6 +70,8 @@ fn a_plugins_format_is_scanned_read_and_played_until_the_plugin_goes() {
     let metadata = engine::load_metadata(&song);
     assert_eq!(metadata.duration, Duration::from_secs(2));
     assert_eq!((metadata.title.as_str(), metadata.format_label.as_str(), metadata.sample_rate), ("beep", "TONE", Some(RATE)));
+    let library = engine::read_library_tags(&song);
+    assert_eq!((library.title.as_str(), library.duration), ("beep", Duration::from_secs(2)), "the library's length too");
 
     // Played, and seeked, by the engine like any song.
     let engine = PlaybackEngine::spawn();

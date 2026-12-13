@@ -608,7 +608,7 @@ fn the_random_queue_example_queues_a_song_of_the_playlist() {
     let queue = menu.iter().find(|m| m.title == "Queue a Random Song").unwrap();
     manager.activate(queue);
     let done = actions(&manager);
-    assert!(matches!(done.as_slice(), [script::Action::Enqueue(n), script::Action::Notify(_)] if *n < 3), "{done:?}");
+    assert!(matches!(done.as_slice(), [script::Action::Song { index, action: engine::SongAction::Enqueue, .. }, script::Action::Notify(_)] if *index < 3), "{done:?}");
     // An empty playlist: said, nothing queued.
     *manager.shared().playlist.borrow_mut() = Some(Box::new(Vec::new));
     let next = menu.iter().find(|m| m.title == "Play a Random Song Next").unwrap();

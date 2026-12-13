@@ -93,6 +93,9 @@ fn each_format_decodes_whole_and_shows_its_length() {
         let metadata = engine::load_metadata(&path);
         assert!((metadata.duration.as_secs_f64() - seconds).abs() < 0.01, "{path:?}: {:?}", metadata.duration);
         assert_eq!(metadata.format_label, label, "{path:?}");
+        // The library's length too, where lofty reads no tags (CAF, Matroska).
+        let library = engine::read_library_tags(&path).duration;
+        assert!((library.as_secs_f64() - seconds).abs() < 0.01, "{path:?}: the library's length is {library:?}");
         assert!(engine::scan_audio_files(path.parent().unwrap()).contains(&path), "{path:?} not found by the scan");
     }
     let _ = std::fs::remove_dir_all(&dir);

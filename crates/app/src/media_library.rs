@@ -499,6 +499,12 @@ impl MediaLibrary {
         self.settings.borrow().library_folders.clone()
     }
 
+    /// The library's songs, by file.
+    #[cfg(test)]
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.tracks.borrow().iter().map(|t| t.path.clone()).collect()
+    }
+
     /// Re-watches, rescans and shows the (new) folder list.
     fn folders_changed(&self) {
         let folders = self.folders();

@@ -3049,6 +3049,9 @@ fn wire_rename(
             if !done.moved.is_empty() {
                 store.rename_paths(&done.moved);
                 engine.send(EngineCommand::RenameFiles(done.moved.clone()));
+                // The library's songs under their new names now, not once
+                // the folder watcher notices (or ever, where it can't watch).
+                window.invoke_library_rescan_clicked();
             }
             for (path, e) in &done.failed {
                 tracing::warn!("{} not renamed: {e}", path.display());

@@ -575,6 +575,11 @@ fn append_folder_adds_only_whats_new_and_keeps_the_song_playing() {
     std::fs::copy(fixture(), &a).unwrap();
     std::fs::copy(fixture(), &b).unwrap();
     std::fs::write(dir.join("cover.jpg"), b"").unwrap();
+    // A CUE album of two songs, in the playlist as its songs.
+    std::fs::create_dir_all(dir.join("album")).unwrap();
+    std::fs::copy(fixture(), dir.join("album/album.wav")).unwrap();
+    let sheet = "FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:10\n";
+    std::fs::write(dir.join("album/album.cue"), sheet).unwrap();
 
     let engine = PlaybackEngine::spawn();
     // Already in the playlist: another song, and one from the folder.
@@ -584,13 +589,14 @@ fn append_folder_adds_only_whats_new_and_keeps_the_song_playing() {
     assert_eq!(next_track_changed(&engine), 0);
 
     engine.send(EngineCommand::AppendFolder(dir.clone()));
-    // Only b is new; the first song still plays.
-    assert_eq!(next_playlist_update(&engine), (3, Some(0)));
+    // b and the album's two songs are new; the first song still plays.
+    assert_eq!(next_playlist_update(&engine), (5, Some(0)));
 
-    // Again: nothing new, so the playlist is left alone.
+    // Again: nothing new -- the album included -- so the playlist is left
+    // alone.
     engine.send(EngineCommand::AppendFolder(dir.clone()));
-    engine.send(EngineCommand::RemoveIndex(2));
-    assert_eq!(next_playlist_update(&engine), (2, Some(0)));
+    engine.send(EngineCommand::RemoveIndex(4));
+    assert_eq!(next_playlist_update(&engine), (4, Some(0)));
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

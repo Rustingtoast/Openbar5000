@@ -277,11 +277,13 @@ impl Plugins {
         self.show_rows(rows);
         self.after_scripts();
         // File types come or go with a format plugin: the library looks
-        // through its folders again for (or without) them.
+        // through its folders again for (or without) them, and the
+        // playlist's songs are read again (their length, from the plugin).
         if engine::plugin_extensions() != types_before {
             if let Some(window) = self.window.upgrade() {
                 window.invoke_library_rescan_clicked();
             }
+            self.engine.send(EngineCommand::RefreshMetadata);
         }
     }
 
@@ -466,13 +468,9 @@ impl Plugins {
                     window.invoke_seek_requested(seconds as f32);
                 }
                 Action::Volume(volume) => window.invoke_volume_changed(volume),
-                // As the playlist's own menu does it; checked against the
-                // playlist when the script asked.
-                Action::PlayIndex(index) => window.invoke_row_clicked(index as i32),
-                Action::Enqueue(index) => window.invoke_row_enqueue_clicked(index as i32),
-                Action::PlayNext(index) => window.invoke_row_play_next_clicked(index as i32),
-                // That one song, not whatever the user has selected.
-                Action::Remove(index) => self.engine.send(EngineCommand::RemoveIndices(vec![index])),
+                // That one song, found again by its path if the playlist has
+                // changed since (an earlier removal, another playlist shown).
+                Action::Song { index, path, action } => self.engine.send(EngineCommand::ForSong { index, path, action }),
                 Action::ClearQueue => window.invoke_queue_clear(),
                 Action::Notify(text) => {
                     window.set_toast(text.into());

@@ -147,14 +147,15 @@ pub enum Action {
     Volume(f32),
     /// A short message shown over the player.
     Notify(String),
-    /// Plays the playlist's song at this index (from 0).
-    PlayIndex(usize),
-    /// Adds the song at this index to the end of the queue.
-    Enqueue(usize),
-    /// Puts the song at this index first in the queue.
-    PlayNext(usize),
-    /// Takes the song at this index out of the playlist.
-    Remove(usize),
+    /// Plays, queues or removes the playlist's song at `index` (from 0),
+    /// which was `path` when the script asked: if the playlist has moved on
+    /// by the time it's done, the song is found by its path, or left alone
+    /// if it's gone (see `EngineCommand::ForSong`).
+    Song {
+        index: usize,
+        path: PathBuf,
+        action: engine::SongAction,
+    },
     /// Empties the queue.
     ClearQueue,
 }
@@ -837,13 +838,11 @@ fn install_api(lua: &Lua, inner: &Rc<Inner>) -> mlua::Result<()> {
             })?,
         )?;
         playlist.set_metatable(Some(meta))?;
-        /// What a function asks for, given the song's index from 0.
-        type SongAction = fn(usize) -> Action;
-        let songs: [(&str, SongAction); 4] = [
-            ("play", Action::PlayIndex),
-            ("enqueue", Action::Enqueue),
-            ("play_next", Action::PlayNext),
-            ("remove", Action::Remove),
+        let songs = [
+            ("play", engine::SongAction::Play),
+            ("enqueue", engine::SongAction::Enqueue),
+            ("play_next", engine::SongAction::PlayNext),
+            ("remove", engine::SongAction::Remove),
         ];
         for (name, action) in songs {
             let inner = inner.clone();
@@ -851,11 +850,13 @@ fn install_api(lua: &Lua, inner: &Rc<Inner>) -> mlua::Result<()> {
                 name,
                 lua.create_function(move |_, n: i64| {
                     needs(inner.permissions.playlist, "playlist")?;
-                    let len = inner.shared.playlist().len();
+                    let tracks = inner.shared.playlist();
+                    let len = tracks.len();
                     let index = usize::try_from(n).ok().filter(|n| (1..=len).contains(n)).ok_or_else(|| {
                         mlua::Error::runtime(format!("there's no song {n}: the playlist has {len}, counted from 1"))
-                    })?;
-                    inner.shared.actions.borrow_mut().push((inner.id.clone(), action(index - 1)));
+                    })? - 1;
+                    let path = PathBuf::from(&tracks[index].path);
+                    inner.shared.actions.borrow_mut().push((inner.id.clone(), Action::Song { index, path, action }));
                     Ok(())
                 })?,
             )?;
@@ -1260,16 +1261,19 @@ mod tests {
     #[test]
     fn the_playlist_is_changed_with_its_permission_counting_from_one() {
         let shared = Rc::new(Shared::default());
-        *shared.playlist.borrow_mut() = Some(Box::new(|| vec![track("One"), track("Two"), track("Three")]));
+        let at = |title: &str| TrackInfo { path: format!("/music/{title}.flac"), ..track(title) };
+        *shared.playlist.borrow_mut() = Some(Box::new(move || vec![at("One"), at("Two"), at("Three")]));
         let source = "openbar.on('start', function() \
             openbar.playlist.play(1); openbar.playlist.enqueue(3); openbar.playlist.play_next(2); \
             openbar.playlist.remove(3); openbar.playlist.clear_queue() end)";
         let script = Script::load("t", "=t", source, all(), shared.clone(), None).unwrap();
         script.emit("start", EventValue::None);
         let actions: Vec<Action> = shared.take_actions().into_iter().map(|(_, a)| a).collect();
+        let song = |index: usize, title: &str, action| Action::Song { index, path: PathBuf::from(format!("/music/{title}.flac")), action };
+        use engine::SongAction::*;
         assert_eq!(
             actions,
-            [Action::PlayIndex(0), Action::Enqueue(2), Action::PlayNext(1), Action::Remove(2), Action::ClearQueue]
+            [song(0, "One", Play), song(2, "Three", Enqueue), song(1, "Two", PlayNext), song(2, "Three", Remove), Action::ClearQueue]
         );
 
         // A song that isn't there: an error saying so, nothing done.

@@ -26,9 +26,11 @@ type Seen = HashMap<PathBuf, (Option<SystemTime>, Option<PathBuf>)>;
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
 /// The cover image in the folder of the song file at `path` (or the
-/// folder above, for a disc folder), if there is one.
+/// folder above, for a disc folder), if there is one. A CUE song's
+/// (`album.cue/3`) is in its sheet's folder.
 pub fn folder_cover(path: &Path) -> Option<PathBuf> {
-    let dir = path.parent()?;
+    let file = crate::cue::track_file(path);
+    let dir = file.parent()?;
     cover_in(dir).or_else(|| {
         let name = dir.file_name()?.to_str()?;
         if is_disc_folder(name) {
@@ -138,6 +140,7 @@ mod tests {
         assert_eq!(folder_cover(&dir.join("CD 2/01.flac")), Some(dir.join("cover.jpg")));
         std::fs::create_dir_all(dir.join("Bonus")).unwrap();
         assert_eq!(folder_cover(&dir.join("Bonus/01.flac")), None, "not a disc folder");
+        assert_eq!(folder_cover(&dir.join("CD 2/album.cue/3")), Some(dir.join("cover.jpg")), "a CUE song's");
         assert!(is_disc_folder("Disc1") && is_disc_folder("disk 12") && !is_disc_folder("CD") && !is_disc_folder("Discography"));
         let _ = std::fs::remove_dir_all(&dir);
     }
