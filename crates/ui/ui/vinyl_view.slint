@@ -60,6 +60,8 @@ global Grooves {
 /// What turns with a record besides its label, for the designs that have
 /// more than a plain color (see `app::vinyl_style::Design`).
 component DiscPattern inherits Rectangle {
+    /// Whether the parts drawn once are kept (see `VinylView.settled`).
+    in property <bool> cache: true;
     in property <string> design;
     in property <color> vinyl;
     in property <color> contrast;
@@ -70,7 +72,7 @@ component DiscPattern inherits Rectangle {
     // Drawn once and kept: turning it (and its blurred copies) then costs
     // one picture each, not every streak and fleck again.
     Rectangle {
-        cache-rendering-hint: true;
+        cache-rendering-hint: root.cache;
 
         // The cover printed across the whole record.
         if root.design == "picture" && root.has-art: Image {
@@ -156,6 +158,8 @@ component DiscPattern inherits Rectangle {
 /// with strobe dots that turn with it. A little wider than the record, so
 /// the rim shows round it.
 export component Platter inherits Rectangle {
+    /// Whether the parts drawn once are kept (see `VinylView.settled`).
+    in property <bool> cache: true;
     /// The record's diameter: the mat's.
     in property <length> disc;
     /// How far the platter has turned (its strobe dots stand still; see
@@ -173,7 +177,7 @@ export component Platter inherits Rectangle {
         y: -root.shadow-room;
         width: root.width + 2 * root.shadow-room;
         height: root.height + 2 * root.shadow-room;
-        cache-rendering-hint: true;
+        cache-rendering-hint: root.cache;
 
         Rectangle {
             x: root.shadow-room;
@@ -214,7 +218,7 @@ export component Platter inherits Rectangle {
     // wagon-wheel effect). The record and its label show the turning.
     Rectangle {
         Rectangle {
-            cache-rendering-hint: true;
+            cache-rendering-hint: root.cache;
             for i in 72: Rectangle {
                 property <angle> at: i * 5deg;
                 width: Math.max(1.5px, root.width * 0.006);
@@ -236,6 +240,8 @@ export component Platter inherits Rectangle {
 /// motion-blurred while it does. No cover: a plain label in the accent
 /// color.
 export component VinylDisc inherits Rectangle {
+    /// Whether the parts drawn once are kept (see `VinylView.settled`).
+    in property <bool> cache: true;
     in property <image> art;
     in property <bool> has-art: false;
     in property <angle> spin;
@@ -285,7 +291,7 @@ export component VinylDisc inherits Rectangle {
         y: -root.shadow-room;
         width: root.width + 2 * root.shadow-room;
         height: root.height + 2 * root.shadow-room;
-        cache-rendering-hint: true;
+        cache-rendering-hint: root.cache;
         Rectangle {
             x: root.shadow-room;
             y: root.shadow-room;
@@ -313,6 +319,7 @@ export component VinylDisc inherits Rectangle {
         clip: true;
         opacity: root.look == "texture" ? 1 - Math.clamp(root.clarity, 0, 1) : 1;
         for i in 4: DiscPattern {
+            cache: root.cache;
             width: parent.width;
             height: parent.height;
             design: root.look;
@@ -330,7 +337,7 @@ export component VinylDisc inherits Rectangle {
     // What stays put while the record turns -- grooves, gaps, the light on
     // them, the rim -- drawn once and kept, not redrawn every frame.
     Rectangle {
-        cache-rendering-hint: true;
+        cache-rendering-hint: root.cache;
 
         // The smooth lead-in at the edge and run-out by the label: glossier
         // than the grooves.
@@ -418,7 +425,7 @@ export component VinylDisc inherits Rectangle {
         opacity: 1 / (g + 1);
         visible: g == 0 || root.blur > 0.01;
         Rectangle {
-            cache-rendering-hint: true;
+            cache-rendering-hint: root.cache;
             for i in 28: Rectangle {
                 property <float> t: (i + 0.5) / 28;
                 width: root.width * 2 * (Grooves.inner + 0.01 + (Grooves.outer - Grooves.inner - 0.015) * self.t);
@@ -772,6 +779,25 @@ export component VinylView inherits Rectangle {
         : (root.width - root.disc * root.deck-ratio) / 2 + root.disc * root.deck-left;
     property <length> cy: root.top-pad + (root.height - root.top-pad - root.pad) / 2;
 
+    // The parts drawn once and kept (`cache-rendering-hint`) aren't drawn
+    // again when only their size changes: kept, they'd stay the size they
+    // were, the record coming apart from the deck after the window is
+    // resized. So while the size is changing they're drawn each frame, and
+    // kept again, at the size reached, once it has stood still a moment.
+    property <bool> settled: true;
+    changed disc => {
+        root.settled = false;
+        settle-timer.restart();
+    }
+    settle-timer := Timer {
+        interval: 150ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.settled = true;
+        }
+    }
+
     // The record swap: 0 to 1 over `swap-length`. The arm lifts, the old
     // record slides off to the left, and the new one slides on from there.
     property <bool> swapping: false;
@@ -850,6 +876,7 @@ export component VinylView inherits Rectangle {
 
     // The platter, turning with the record (and on while it's swapped).
     Platter {
+        cache: root.settled;
         disc: root.disc;
         width: root.disc * 1.035;
         height: self.width;
@@ -867,6 +894,7 @@ export component VinylView inherits Rectangle {
     }
 
     VinylDisc {
+        cache: root.settled;
         visible: root.away < 1;
         x: root.cx - root.disc / 2 - root.away * root.away-distance;
         y: root.cy - root.disc / 2;
@@ -1122,7 +1150,7 @@ export component VinylView inherits Rectangle {
             y: -arm.room;
             width: arm.width + 2 * arm.room;
             height: arm.height + 2 * arm.room;
-            cache-rendering-hint: true;
+            cache-rendering-hint: root.settled;
             Rectangle {
                 x: arm.room;
                 y: arm.room;
