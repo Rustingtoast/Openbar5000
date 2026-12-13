@@ -16,7 +16,7 @@ Music files come in a few **formats**, shown by the end of their name:
 - **FLAC** (`.flac`), **ALAC** (`.m4a`), **WAV** (`.wav`), **AIFF** (`.aiff`, `.aif`) and **CAF** (`.caf`): bigger files that keep the sound exactly as it was recorded ("lossless").
 - Less common: **Matroska** and **WebM** audio (`.mka`, `.webm`) and **MP2** (`.mp2`).
 
-Openbar5000 plays all of them. (APE and WavPack files aren't played yet.) Music you bought as downloads, ripped from your own CDs, or recorded yourself is usually in one of these.
+Openbar5000 plays all of them. (APE and WavPack files aren't played yet.) Music you bought as downloads, ripped from your own CDs, or recorded yourself is usually in one of these. [Plugins](plugins.md#native-file-formats) can add more formats.
 
 ## Tags: what a song knows about itself
 
