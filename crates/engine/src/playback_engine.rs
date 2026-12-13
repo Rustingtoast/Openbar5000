@@ -734,7 +734,17 @@ fn handle_command(
                 play_from_queue(state, index, event_tx);
             }
         }
-        EngineCommand::PlayUpcoming(n) => play_upcoming(state, n, event_tx),
+        EngineCommand::PlayUpcoming { position, index } => {
+            let upcoming = upcoming(state);
+            let n = if upcoming.get(position) == Some(&index) {
+                Some(position)
+            } else {
+                upcoming.iter().position(|&i| i == index)
+            };
+            if let Some(n) = n {
+                play_upcoming(state, n, event_tx);
+            }
+        }
         EngineCommand::SetSpectrumEnabled(enabled) => {
             state.pipeline.set_spectrum_enabled(enabled);
         }
@@ -1450,6 +1460,9 @@ fn play_from_queue(state: &mut EngineState, index: usize, event_tx: &Sender<Engi
 
 /// See [`EngineCommand::PlayUpcoming`].
 fn play_upcoming(state: &mut EngineState, n: usize, event_tx: &Sender<EngineEvent>) {
+    // Skipping to it moves the shuffle on past the songs before it: put
+    // back if it doesn't open.
+    let saved = state.shuffle.clone();
     let index = if state.playback_mode == PlaybackMode::Shuffle {
         let fresh = shuffle_not_started(state);
         state.shuffle.as_mut().and_then(|shuffle| shuffle.skip_to(n, fresh))
@@ -1462,7 +1475,10 @@ fn play_upcoming(state: &mut EngineState, n: usize, event_tx: &Sender<EngineEven
     drop_queued_audio(state, true);
     match load_track(state, index, event_tx) {
         Ok(()) => set_playback_state(state, PlaybackState::Playing, event_tx),
-        Err(e) => report(event_tx, e),
+        Err(e) => {
+            state.shuffle = saved;
+            report(event_tx, e);
+        }
     }
 }
 

@@ -106,14 +106,6 @@ impl Queue {
         window.set_queue_queued(ModelRc::from(queue.queued.clone()));
         window.set_queue_upcoming(ModelRc::from(queue.upcoming.clone()));
 
-        let send = |queue: &Rc<Self>, make: fn(usize) -> EngineCommand| {
-            let queue = Rc::downgrade(queue);
-            move |position: i32| {
-                if let (Some(queue), Ok(position)) = (queue.upgrade(), usize::try_from(position)) {
-                    queue.engine.send(make(position));
-                }
-            }
-        };
         {
             let queue = Rc::downgrade(&queue);
             window.on_queue_play_queued(move |position| {
@@ -123,7 +115,19 @@ impl Queue {
                 }
             });
         }
-        window.on_queue_play_upcoming(send(&queue, EngineCommand::PlayUpcoming));
+        {
+            // Sent with the song the row shows: the engine plays that one
+            // even if a song ended and the list moved on meanwhile.
+            let queue = Rc::downgrade(&queue);
+            window.on_queue_play_upcoming(move |position| {
+                let Some(queue) = queue.upgrade() else { return };
+                let Ok(position) = usize::try_from(position) else { return };
+                let index = queue.state.borrow().upcoming.get(position).copied();
+                if let Some(index) = index {
+                    queue.engine.send(EngineCommand::PlayUpcoming { position, index });
+                }
+            });
+        }
         {
             let queue = Rc::downgrade(&queue);
             window.on_queue_enqueue_upcoming(move |position| {

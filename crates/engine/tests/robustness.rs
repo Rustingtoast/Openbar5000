@@ -287,7 +287,7 @@ fn random_command(rng: &mut StdRng, files: &[PathBuf]) -> EngineCommand {
         21 => EngineCommand::RemoveQueued(index(rng)),
         22 => EngineCommand::ClearQueue,
         23 => EngineCommand::PlayQueued(index(rng)),
-        24 => EngineCommand::PlayUpcoming(index(rng)),
+        24 => EngineCommand::PlayUpcoming { position: index(rng), index: index(rng) },
         25 => EngineCommand::SetSpectrumEnabled(rng.random()),
         26 => EngineCommand::SetWaveformEnabled(rng.random()),
         27 => EngineCommand::SetSpectrumConfig(SpectrumConfig::default()),

@@ -217,7 +217,7 @@ fn the_queue_reorders_plays_and_clears() {
     engine.send(EngineCommand::ClearQueue);
     wait_for_queue(&engine, &[], &[1, 2, 3, 4]);
     // The third along: 1 and 2 are passed over.
-    engine.send(EngineCommand::PlayUpcoming(2));
+    engine.send(EngineCommand::PlayUpcoming { position: 2, index: 3 });
     assert_eq!(next_track_changed(&engine), 3);
     wait_for_queue(&engine, &[], &[4]);
 }
@@ -587,4 +587,46 @@ fn append_folder_adds_only_whats_new_and_keeps_the_song_playing() {
     assert_eq!(next_playlist_update(&engine), (2, Some(0)));
 
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_shuffled_pick_that_cant_be_opened_leaves_the_shuffle_as_it_was() {
+    let missing = std::env::temp_dir().join(format!("openbar5000-missing-shuffle-{}.wav", std::process::id()));
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::SetVolume(0.0));
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), fixture(), fixture(), fixture(), fixture(), missing]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    events_for(&engine, Duration::from_millis(300));
+    engine.send(EngineCommand::SetPlaybackMode(PlaybackMode::Shuffle));
+    let (_, upcoming) = next_queue_update(&engine);
+    let at = upcoming.iter().position(|&i| i == 5).unwrap();
+    engine.send(EngineCommand::PlayUpcoming { position: at, index: 5 });
+    events_until(&engine, |e| matches!(e, EngineEvent::Error(_)));
+    // The songs before it are still to come: Next plays the first of them
+    // (or, the missing one first, skips it to the one after).
+    engine.send(EngineCommand::Next);
+    let expected = if at == 0 { upcoming[1] } else { upcoming[0] };
+    assert_eq!(next_track_changed(&engine), expected, "upcoming {upcoming:?}, picked the missing one at {at}");
+}
+
+#[test]
+fn an_upcoming_pick_plays_the_song_shown_even_if_the_list_moved_on() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::SetVolume(0.0));
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::Pause);
+    wait_for_queue(&engine, &[], &[1, 2, 3, 4]);
+    // Shown when 3 was second along (a song since ended): 3 still plays.
+    engine.send(EngineCommand::PlayUpcoming { position: 1, index: 3 });
+    assert_eq!(next_track_changed(&engine), 3);
+    wait_for_queue(&engine, &[], &[4]);
+    // A song no longer to come: nothing.
+    engine.send(EngineCommand::PlayUpcoming { position: 0, index: 1 });
+    let events = events_for(&engine, Duration::from_millis(300));
+    assert!(!events.iter().any(|e| matches!(e, EngineEvent::TrackChanged { .. })), "{events:?}");
 }

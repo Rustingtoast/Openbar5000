@@ -173,10 +173,18 @@ pub enum EngineCommand {
     /// Plays the queue's entry at this position now, taking it out of the
     /// queue; the rest of the queue stays.
     PlayQueued(usize),
-    /// Plays the `n`-th track of `QueueUpdated`'s `upcoming` list now --
-    /// the ones before it are passed over, and in shuffle mode the shuffle
-    /// carries on from it rather than being drawn again.
-    PlayUpcoming(usize),
+    /// Plays the track at `position` in `QueueUpdated`'s `upcoming` list
+    /// now -- the ones before it are passed over, and in shuffle mode the
+    /// shuffle carries on from it rather than being drawn again.
+    /// `index` is the playlist track that was shown there: if a song ended
+    /// since and the list moved on, it's played where it is now (and
+    /// nothing is if it's no longer to come), not whatever took its place.
+    PlayUpcoming {
+        /// Its place in the `upcoming` list, as shown.
+        position: usize,
+        /// Its index in the playlist.
+        index: usize,
+    },
     /// Gates the (otherwise per-chunk) live FFT work in the pipeline --
     /// disabled by default so playback never pays for it unless the
     /// spectrum view is actually visible.
