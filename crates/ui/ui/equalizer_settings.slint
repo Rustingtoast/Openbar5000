@@ -117,8 +117,10 @@ export component EqualizerSettingsPage inherits VerticalLayout {
     in property <[string]> band-labels;
     in property <[int]> gains;
     in property <int> max-db: 20;
-    in property <bool> enabled;
-    in property <bool> vintage;
+    // In-out and linked both ways below: a box ticks itself when clicked,
+    // which would cut a one-way binding off and leave it behind the menu.
+    in-out property <bool> enabled;
+    in-out property <bool> vintage;
     /// Built-in presets; index 0 is "Custom" (no preset matches).
     in property <[string]> preset-names;
     in-out property <int> preset-index;
@@ -155,12 +157,12 @@ export component EqualizerSettingsPage inherits VerticalLayout {
         spacing: 16px;
         CheckBox {
             text: "Enable equalizer";
-            checked: root.enabled;
+            checked <=> root.enabled;
             toggled => { root.enabled-toggled(self.checked); }
         }
         Switch {
             text: "Vintage look";
-            checked: root.vintage;
+            checked <=> root.vintage;
             toggled => { root.vintage-toggled(self.checked); }
         }
         Rectangle { horizontal-stretch: 1; }

@@ -197,11 +197,21 @@ export component PlaylistView inherits Rectangle {
                             title: "Grouping";
                             MenuItem { title: "Reset to default"; activated => { root.grouping-clicked("artist-album-disc"); } }
                             MenuSeparator {}
-                            MenuItem { title: "by artist"; checkable: true; checked: root.grouping == "artist"; activated => { root.grouping-clicked("artist"); } }
-                            MenuItem { title: "by artist / album"; checkable: true; checked: root.grouping == "artist-album"; activated => { root.grouping-clicked("artist-album"); } }
-                            MenuItem { title: "by artist / album / disc number [default]"; checkable: true; checked: root.grouping == "artist-album-disc"; activated => { root.grouping-clicked("artist-album-disc"); } }
-                            MenuItem { title: "by path"; checkable: true; checked: root.grouping == "path"; activated => { root.grouping-clicked("path"); } }
-                            MenuItem { title: "by date"; checkable: true; checked: root.grouping == "date"; activated => { root.grouping-clicked("date"); } }
+                            // A list made anew with each grouping: a chosen
+                            // item ticks itself, cutting its binding off, so
+                            // the items are made again rather than kept.
+                            for choice in [
+                                { id: "artist", title: "by artist", on: root.grouping == "artist" },
+                                { id: "artist-album", title: "by artist / album", on: root.grouping == "artist-album" },
+                                { id: "artist-album-disc", title: "by artist / album / disc number [default]", on: root.grouping == "artist-album-disc" },
+                                { id: "path", title: "by path", on: root.grouping == "path" },
+                                { id: "date", title: "by date", on: root.grouping == "date" },
+                            ]: MenuItem {
+                                title: choice.title;
+                                checkable: true;
+                                checked: choice.on;
+                                activated => { root.grouping-clicked(choice.id); }
+                            }
                         }
                         Menu {
                             title: "Sort";

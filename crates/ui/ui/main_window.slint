@@ -467,7 +467,7 @@ export component MainWindow inherits Window {
     in property <DropPreview> drop-preview;
     // Equalizer (issue #7): Playback > Equalizer and the Vintage
     // Equalizer panel, both driven by `app::equalizer`.
-    in property <bool> eq-enabled: false;
+    in-out property <bool> eq-enabled: false;
     in property <[string]> eq-band-labels: [];
     in property <string> eq-lit-dots;
     in property <string> eq-half-dots;
@@ -615,7 +615,9 @@ export component MainWindow inherits Window {
                 MenuItem {
                     title: "Enable Equalizer";
                     checkable: true;
-                    checked: root.eq-enabled;
+                    // Both ways: the item ticks itself when chosen, which
+                    // would cut a one-way binding off.
+                    checked <=> root.eq-enabled;
                     activated => { root.eq-enabled-toggled(); }
                 }
                 MenuItem { title: "Equalizer Settings..."; activated => { root.eq-settings-clicked(); } }
@@ -658,14 +660,13 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Focus View";
                 checkable: true;
-                checked: root.focus-open;
-                activated => { root.focus-open = !root.focus-open; }
+                // Ticking itself opens or closes it (two-way).
+                checked <=> root.focus-open;
             }
             MenuItem {
                 title: "Queue";
                 checkable: true;
-                checked: root.queue-open;
-                activated => { root.queue-open = !root.queue-open; }
+                checked <=> root.queue-open;
             }
             MenuSeparator {}
             MenuItem { title: "Statistics\u{2026}"; activated => { root.statistics-clicked(); } }
