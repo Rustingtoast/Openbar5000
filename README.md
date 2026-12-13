@@ -4,15 +4,26 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 
 ## Features
 
-- Cross-platform audio playback (FLAC, MP3, WAV, Ogg Vorbis, AAC, ALAC, and more via [Symphonia](https://github.com/pdeljanov/Symphonia))
+- Cross-platform audio playback (FLAC, MP3, WAV, AIFF, CAF, Ogg Vorbis, Opus, AAC, ALAC, MP2, Matroska/WebM audio, via [Symphonia](https://github.com/pdeljanov/Symphonia) and its pure-Rust Opus decoder); encoder delay and padding left out for gapless playback
 - Album-art, grouped playlist view with search
 - Real waveform seekbar (decoded peak data, not a mockup)
+- Even loudness across songs (ReplayGain tags, or measured once with BS.1770), per song or per album, or off; ReplayGain tags written into files and CUE sheets (right-click › ReplayGain)
+- Crossfade (equal power, 1-12 s, on by default and can be switched off; songs of one album run straight on unless asked)
+- CUE sheets: an album ripped as one file plays as its songs, with their tags from the sheet (a `.cue` next to it, or inside the FLAC), editable in Properties
+- Covers from the folder (`cover.jpg`, `folder.jpg`...) and lyrics from `.lrc` files for songs without their own
+- Playlist import and export as M3U/M3U8 and PLS files
+- Global hotkeys (Windows, macOS, X11), recorded in Preferences
+- Renaming files by their tags (`%tracknumber% - %title%`), their play history following them
+- A converter to FLAC or WAV (lossless, tags and cover kept; a CUE album split into its songs)
+- Auto-playlists: a playlist that's a search of the library (most played, not heard for a year, a genre and decade...), kept up to date
+- Stop after current, and shuffle by album (whole albums in a random order)
+- Last.fm scrobbling, on top of the built-in statistics, with plays made offline sent later
 - Live spectrum analyzer (real FFT, with channel/amplitude/FFT-size/peak-gravity settings)
 - Dark/Light/One Dark/Dracula themes, plus fully custom user-defined themes
 - Shuffle (fair-cycle: every track plays once before any repeat) and a 3-state Repeat (off → repeat queue → repeat track, with a "1" badge), mutually exclusive, in the transport bar
 - Discord Rich Presence ("Listening to \<track\>")
 - A now-playing file for OBS stream overlays, compatible with foobar2000's foo_np_simple
-- A native Rust plugin API (`plugin-api` + `plugin-host`), proven end-to-end with a sample DSP plugin
+- Plugins: Lua scripts (react to songs, control playback and the playlist, add menu items and panels), skins that replace the whole window, themes and layouts, and native libraries for audio effects and new file formats. See [Writing plugins](docs/plugins.md), and [#54](https://github.com/Rustingtoast/Openbar5000/issues/54) for where the plugin system is going
 - Reopens where it was closed: same screen, position, size and maximized state (or its default place, if the screens have changed since)
 - A crash report window: if Openbar5000 ever crashes, it shows what happened, ready to copy into an issue (see [Crash reports](#crash-reports))
 
@@ -73,6 +84,12 @@ cargo build --workspace
 cargo run -p app
 ```
 
+Or the demo, on a made-up library with two years of listening (nothing of your own is touched):
+
+```bash
+cargo run --bin demo
+```
+
 ### Run the tests
 
 ```bash
@@ -120,6 +137,27 @@ whoever registers it in the portal above.
 
 This all works by speaking Discord's own local IPC protocol directly — no
 Discord-side approval needed.
+
+## Last.fm
+
+Openbar5000 can scrobble to Last.fm (**Preferences → Integrations →
+Last.fm**), on top of its own statistics, which keep counting either way.
+See [the guide](docs/integrations.md#lastfm) for how it works for users.
+
+Last.fm's API wants each app to have an API account (a key and a shared
+secret). Release builds get the project's from the repository secrets
+`LASTFM_API_KEY` and `LASTFM_API_SECRET`, passed to the compiler as
+`OPENBAR5000_LASTFM_API_KEY` and `OPENBAR5000_LASTFM_API_SECRET` (see
+`.github/workflows/release.yml`; the Flatpak gets them through cargo's
+`[env]` config, see `compile/build-flatpak.sh`). To build with one
+yourself, set those two variables when running `cargo build`. Built without
+one, the app asks the user for their own, made at
+<https://www.last.fm/api/account/create>.
+
+As with every open-source scrobbler, the secret can be read out of the
+program: Last.fm's desktop authentication expects that, and it only
+identifies the app; each user's own permission is the session key they
+grant in their browser.
 
 ## Now playing in OBS
 
@@ -181,8 +219,11 @@ crates/
   engine/        # playback engine: decode -> DSP -> output, playlist, waveform/spectrum analysis
   ui/            # Slint UI (.slint files) and Rust glue
   app/           # the `openbar5000` binary: wires the engine to the UI
+  mcp/           # MCP server that drives the app, for testing (see docs/testing.md)
 plugins/
-  gain-dsp/      # proof-of-concept Openbar5000 plugin
+  gain-dsp/      # example native plugin: an audio effect
+  tone-decoder/  # example native plugin: a new file type (.tone)
+  examples/      # example script, theme, layout and skin plugins
 ```
 
 ## Acknowledgments

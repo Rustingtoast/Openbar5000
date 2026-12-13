@@ -1,3 +1,7 @@
+//! The playlist as the window shows it: grouped under header rows, sorted,
+//! searched, and the albums the vinyl panel plays from -- worked out from
+//! the engine's tracks, apart from the UI so it can be tested alone.
+
 use engine::Track;
 use rand::seq::SliceRandom;
 use std::collections::{HashMap, HashSet};
@@ -126,7 +130,9 @@ fn album_words(album: &str) -> String {
 /// The folder a file without an album tag is grouped by -- one level up
 /// from a disc sub-folder ("CD1", "Disc 2").
 fn album_folder(path: &Path) -> String {
-    let Some(dir) = path.parent() else {
+    // A CUE sheet's songs: the sheet's folder.
+    let file = engine::track_file(path);
+    let Some(dir) = file.parent() else {
         return String::new();
     };
     let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -545,7 +551,7 @@ impl CoverCache {
             .clone()
     }
 
-    fn cover(&mut self, track: &Track) -> slint::Image {
+    pub fn cover(&mut self, track: &Track) -> slint::Image {
         let Some(thumb) = track.metadata.cover_thumbnail.as_ref() else {
             return self.placeholder();
         };

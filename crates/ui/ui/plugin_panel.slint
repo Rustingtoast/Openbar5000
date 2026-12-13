@@ -1,0 +1,102 @@
+// A panel a plugin's script adds (`openbar.panel.add` in Lua; see
+// `app::mods::script`): the script says what it shows as a list of simple
+// parts, and this draws them in the app's own look -- so a plugin panel
+// sits among the built-in ones, in any theme.
+
+import { Button, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+/// One part of a plugin panel.
+export struct PluginPart {
+    /// "heading", "text", "progress", "button" or "separator".
+    kind: string,
+    text: string,
+    /// Text only: "", "big" or "muted".
+    style: string,
+    /// A progress bar's fill, 0 to 1.
+    value: float,
+    /// A button's action, passed back when it's pressed.
+    action: int,
+}
+
+/// A plugin panel and what it shows.
+export struct PluginPanelData {
+    id: string,
+    title: string,
+    parts: [PluginPart],
+}
+
+export component PluginPanelView inherits Rectangle {
+    in property <PluginPanelData> panel;
+    /// Its plugin is running (else: a note that it isn't).
+    in property <bool> available: true;
+    /// The panel's name when its plugin isn't running, to say which it was.
+    in property <string> missing-name;
+    callback action(int);
+
+    background: Theme.bg-base;
+    clip: true;
+
+    if !root.available: Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: "The \u{201c}" + root.missing-name + "\u{201d} panel comes from a plugin that isn't running. Switch it on in Preferences \u{203a} Plugins, or replace the panel in View \u{203a} Edit Layout.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if root.available: ScrollView {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            alignment: start;
+
+            for part in root.panel.parts: Rectangle {
+                // Each kind draws itself; the others are left out of the
+                // layout entirely.
+                VerticalLayout {
+                    if part.kind == "heading": Text {
+                        text: part.text;
+                        color: Theme.text-primary;
+                        font-weight: 700;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    if part.kind == "text": Text {
+                        text: part.text;
+                        color: part.style == "muted" ? Theme.text-muted : Theme.text-primary;
+                        font-size: part.style == "big" ? 22px : part.style == "muted" ? 12px : 13px;
+                        font-weight: part.style == "big" ? 700 : 400;
+                        wrap: word-wrap;
+                    }
+                    if part.kind == "progress": Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.text-muted.transparentize(0.75);
+                        accessible-role: progress-indicator;
+                        accessible-value: Math.round(part.value * 100) + "%";
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * Math.clamp(part.value, 0, 1);
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                    }
+                    if part.kind == "button": HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: part.text;
+                            clicked => { root.action(part.action); }
+                        }
+                    }
+                    if part.kind == "separator": Rectangle {
+                        height: 1px;
+                        background: Theme.text-muted.transparentize(0.7);
+                    }
+                }
+            }
+        }
+    }
+}

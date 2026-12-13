@@ -5,10 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Openbar5000 application binary: wires the engine to the UI"
+# `cargo run -p app` runs the app itself; `cargo run --bin demo`, the demo.
+default-run = "openbar5000"
+
+[lib]
+name = "app"
+path = "src/lib.rs"
 
 [[bin]]
 name = "openbar5000"
 path = "src/main.rs"
+
+# The demo: `cargo run --bin demo` (see `src/demo.rs`).
+[[bin]]
+name = "demo"
+path = "src/bin/demo.rs"
 
 [dependencies]
 engine.workspace = true
@@ -19,6 +30,9 @@ plugin-host.workspace = true
 # to Slint's minor version. Window handles: to attach file dialogs to the
 # window they're opened from (`platform::file_dialog_over`).
 slint = { workspace = true, features = ["unstable-winit-030", "unstable-wgpu-30", "raw-window-handle-06"] }
+slint-interpreter.workspace = true
+# Runs the skin compiler's future (it never waits on anything).
+spin_on = "0.1"
 crossbeam-channel.workspace = true
 discord-rich-presence.workspace = true
 rfd.workspace = true
@@ -29,12 +43,22 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+md-5.workspace = true
 image.workspace = true
+# Copying the year in review's card to the clipboard as a picture
+# (`share_card`). Already built for Slint's window backend (its text
+# clipboard); `image-data` is its documented image support.
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 rusqlite.workspace = true
 notify.workspace = true
 chrono.workspace = true
+mlua.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Global hotkeys (Preferences > Integrations): shortcuts that work while
+# another program has the focus. Windows, macOS and X11.
+global-hotkey = "0.11"
 
 
 # OS media keys / now-playing integration (issue #17): the System Media
@@ -77,3 +101,7 @@ windows = { version = "0.62", features = ["Wdk_System_SystemServices", "Win32_Fo
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[dev-dependencies]
+# Slint without a screen: the real windows in tests (`app_tests`).
+i-slint-backend-testing = "=1.18.1"

@@ -36,7 +36,7 @@ const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 /// in the Developer Portal; nothing running locally can mint a working one
 /// on the fly the way a UUID or API key could be generated. This constant
 /// has to be replaced with a real Application ID (create one at
-/// https://discord.com/developers/applications) before this auto-fill does
+/// <https://discord.com/developers/applications>) before this auto-fill does
 /// anything -- left empty, the field simply stays empty and the README's
 /// manual setup steps apply, exactly as before this constant existed.
 pub const DEFAULT_CLIENT_ID: &str = "";

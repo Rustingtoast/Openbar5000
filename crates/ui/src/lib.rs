@@ -1,3 +1,6 @@
+//! Openbar5000's windows, written in Slint (`ui/*.slint`, compiled by the
+//! build script), and a few helpers for what they show.
+
 slint::include_modules!();
 
 mod model;

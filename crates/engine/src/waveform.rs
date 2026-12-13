@@ -1,4 +1,7 @@
-use crate::decoders::SymphoniaDecoder;
+//! A song's waveform: its loudness over its whole length, for the
+//! waveform seekbar.
+
+use crate::cue::TrackDecoder;
 use plugin_api::{DecodeError, Decoder};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +22,9 @@ const MAX_WORKERS: usize = 4;
 /// that crosses zero within the bucket).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaveformChannel {
+    /// Each bucket's highest sample.
     pub max: Vec<f32>,
+    /// Each bucket's lowest sample.
     pub min: Vec<f32>,
 }
 
@@ -71,7 +76,17 @@ pub fn compute_peaks_cancellable(
         .map(|n| n.get() / 2)
         .unwrap_or(1)
         .clamp(1, MAX_WORKERS);
-    let info = SymphoniaDecoder::new().open(path)?;
+    peaks_on(path, bucket_count, cancel, workers)
+}
+
+/// [`compute_peaks_cancellable`] on up to `workers` threads.
+fn peaks_on(
+    path: &Path,
+    bucket_count: usize,
+    cancel: &AtomicBool,
+    workers: usize,
+) -> Result<Option<Vec<WaveformChannel>>, DecodeError> {
+    let info = TrackDecoder::new().open(path)?;
     let known_duration = info.duration_ms != u64::MAX && info.duration_ms > 0;
     if bucket_count == 0
         || workers < 2
@@ -81,7 +96,7 @@ pub fn compute_peaks_cancellable(
         return compute_peaks_sequential(path, bucket_count, cancel);
     }
 
-    let total_frames = info.duration_ms * info.sample_rate as u64 / 1000;
+    let total_frames = info.duration_ms.saturating_mul(info.sample_rate as u64) / 1000;
     let slices: Vec<Result<Option<Vec<WaveformChannel>>, DecodeError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers as u64)
             .map(|i| {
@@ -134,7 +149,7 @@ fn peaks_for_slice(
     bucket_count: usize,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<WaveformChannel>>, DecodeError> {
-    let mut decoder = SymphoniaDecoder::new();
+    let mut decoder = TrackDecoder::new();
     let channels = decoder.open(path)?.channels.max(1) as usize;
     if start > 0 {
         decoder.seek(Duration::from_secs_f64(start as f64 / sample_rate as f64))?;
@@ -195,7 +210,7 @@ fn compute_peaks_sequential(
     bucket_count: usize,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<WaveformChannel>>, DecodeError> {
-    let mut decoder = SymphoniaDecoder::new();
+    let mut decoder = TrackDecoder::new();
     let info = decoder.open(path)?;
     let channels = info.channels.max(1) as usize;
 
@@ -273,7 +288,7 @@ mod tests {
         // sequential path pools 2048-frame chunks first, so a chunk that
         // straddles a bucket boundary lands wholly in one bucket -- it's
         // only approximately equal.)
-        let info = SymphoniaDecoder::new().open(&path).unwrap();
+        let info = TrackDecoder::new().open(&path).unwrap();
         let total = info.duration_ms * info.sample_rate as u64 / 1000;
         let exact = peaks_for_slice(&path, info.sample_rate, 0, None, total, 400, &AtomicBool::new(false))
             .unwrap()
@@ -304,7 +319,7 @@ mod tests {
     /// own: the reference it has to match exactly, a bucket's frames at a
     /// time.
     fn peaks_frame_by_frame(path: &Path, start: u64, end: Option<u64>, total_frames: u64, bucket_count: usize) -> Vec<WaveformChannel> {
-        let mut decoder = SymphoniaDecoder::new();
+        let mut decoder = TrackDecoder::new();
         let info = decoder.open(path).unwrap();
         let channels = info.channels.max(1) as usize;
         if start > 0 {
@@ -335,7 +350,7 @@ mod tests {
     fn peaks_match_bucketing_frame_by_frame() {
         let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/test_tone.wav");
-        let info = SymphoniaDecoder::new().open(&fixture).unwrap();
+        let info = TrackDecoder::new().open(&fixture).unwrap();
         let total = info.duration_ms * info.sample_rate as u64 / 1000;
         let never = AtomicBool::new(false);
         // Buckets that don't divide the frames evenly; more buckets than
@@ -360,5 +375,52 @@ mod tests {
             .join("tests/fixtures/test_tone.wav");
         let cancelled = AtomicBool::new(true);
         assert_eq!(compute_peaks_cancellable(&fixture, 50, &cancelled).unwrap(), None);
+    }
+
+
+    /// A track long enough to be decoded in slices on several cores comes
+    /// out exactly as one pass over it does.
+    #[test]
+    fn a_long_track_decoded_in_slices_matches_one_pass() {
+        // 25 s, stereo, at 8 kHz; its loudness rises and falls, so each
+        // bucket's peaks differ.
+        let rate = 8_000;
+        let bytes = crate::test_files::wav(rate, 2, rate * 25, |i, channel| {
+            let envelope = ((i as f32 / rate as f32) * 0.7).sin().abs();
+            let wave = ((i % 40) as f32 / 20.0 - 1.0) * envelope;
+            if channel == 0 { wave } else { -wave * 0.5 }
+        });
+        let path = crate::test_files::temp_file("waveform-long.wav", &bytes);
+        let info = TrackDecoder::new().open(&path).unwrap();
+        assert!(Duration::from_millis(info.duration_ms) >= MIN_PARALLEL_DURATION);
+        let total = info.duration_ms * info.sample_rate as u64 / 1000;
+        let never = AtomicBool::new(false);
+        for buckets in [1, 7, 400] {
+            let one_pass = peaks_frame_by_frame(&path, 0, None, total, buckets);
+            for workers in [2, 3, MAX_WORKERS] {
+                let sliced = peaks_on(&path, buckets, &never, workers).unwrap().unwrap();
+                assert_eq!(sliced, one_pass, "{buckets} buckets on {workers} threads");
+            }
+            assert!(one_pass[0].max.iter().any(|&p| p > 0.5) && one_pass[1].min.iter().any(|&p| p < -0.2));
+            // On one thread (a machine with few cores): the same outline,
+            // a chunk's frames pooled into one bucket at most a chunk off.
+            let single = peaks_on(&path, buckets, &never, 1).unwrap().unwrap();
+            assert_eq!((single.len(), single[0].max.len()), (2, buckets));
+        }
+        // Given up on the way: nothing.
+        assert_eq!(compute_peaks_cancellable(&path, 100, &AtomicBool::new(true)).unwrap(), None);
+        // No buckets asked for: none, for each channel.
+        let none = compute_peaks(&path, 0).unwrap();
+        assert_eq!(none.len(), 2);
+        assert!(none.iter().all(|c| c.max.is_empty() && c.min.is_empty()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn merging_slices_keeps_each_buckets_extremes() {
+        let mut a = WaveformChannel { max: vec![0.5, 0.1], min: vec![-0.2, -0.9] };
+        let b = WaveformChannel { max: vec![0.3, 0.8], min: vec![-0.4, -0.1] };
+        a.merge(&b);
+        assert_eq!(a, WaveformChannel { max: vec![0.5, 0.8], min: vec![-0.4, -0.9] });
     }
 }

@@ -1,3 +1,5 @@
+//! The [`Dsp`] trait.
+
 /// An in-place effect in the playback DSP chain (e.g. gain, EQ, a future VST
 /// bridge). Processes interleaved `f32` PCM in place so effects can be chained
 /// without extra copies.

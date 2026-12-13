@@ -1,0 +1,167 @@
+// The Openbar5000 skin API, version 1: what a skin can show and do.
+//
+// A skin is a .slint file that exports a component named `Skin` (not a
+// Window: the app gives it one). Import what you need from here:
+//
+//     import { Player, Colors, Row, Track } from "@openbar";
+//
+//     export component Skin inherits Rectangle {
+//         background: Colors.background;
+//         Text { text: Player.title; color: Colors.text; }
+//     }
+//
+// Everything in `Player` is kept up to date by the app: treat it as
+// read-only (the app writes over it), and call its callbacks to act.
+// Ctrl+Shift+K always goes back to the classic window, whatever a skin does.
+//
+// Within a version, things are only ever added here, never changed or
+// taken away: a skin made for version 1 keeps working.
+
+/// A song in the playlist, or the header of an album group.
+export struct Row {
+    /// An album group's header (`group-*` and the cover set), not a song.
+    is-header: bool,
+    /// A song: its place in the playlist, for `Player.play-row`.
+    track-index: int,
+    track-number: string,
+    title: string,
+    artist: string,
+    album: string,
+    /// As shown: "3:41".
+    duration: string,
+    /// The song playing.
+    is-current: bool,
+    /// A header: the group's title ("Artist"), subtitle ("Album"), a line
+    /// about it ("FLAC | 8 Tracks") and its year.
+    group-title: string,
+    group-subtitle: string,
+    group-info: string,
+    group-date: string,
+    /// A header: its cover (`has-cover` false: none, show your own).
+    cover: image,
+    has-cover: bool,
+}
+
+/// A song in the queue, or the one playing.
+export struct Track {
+    title: string,
+    artist: string,
+    duration: string,
+    cover: image,
+    has-cover: bool,
+}
+
+/// One of the user's playlists.
+export struct Playlist {
+    title: string,
+    /// The one shown in `Player.playlist`.
+    current: bool,
+}
+
+/// A line of the playing song's lyrics.
+export struct Lyric {
+    text: string,
+}
+
+export global Player {
+    // -- The song playing -------------------------------------------------
+
+    in-out property <string> title;
+    in-out property <string> artist;
+    in-out property <string> album;
+    in-out property <image> cover;
+    /// False when the song has no cover: show your own placeholder.
+    in-out property <bool> has-cover;
+    in-out property <bool> playing;
+    /// Seconds.
+    in-out property <float> position;
+    in-out property <float> duration;
+    /// As shown: "1:07".
+    in-out property <string> position-text;
+    in-out property <string> duration-text;
+
+    // -- Playback settings --------------------------------------------------
+
+    /// 0 to 1.
+    in-out property <float> volume;
+    in-out property <bool> muted;
+    in-out property <bool> shuffle;
+    /// "off", "all" (the playlist) or "one" (this song).
+    in-out property <string> repeat;
+
+    // -- The playlist, the user's playlists, the queue ----------------------
+
+    in-out property <string> playlist-name;
+    /// Its songs, grouped by album under headers (see `Row`).
+    in-out property <[Row]> playlist;
+    /// Like "16 tracks, Length: 30:32".
+    in-out property <string> playlist-summary;
+    in-out property <[Playlist]> playlists;
+    /// Whether anything is playing (`now` is it).
+    in-out property <bool> has-now;
+    in-out property <Track> now;
+    /// What plays next, before the playlist goes on.
+    in-out property <[Track]> queued;
+    /// Where the playlist goes on after the queue.
+    in-out property <[Track]> upcoming;
+    /// The playlist that's playing, by name.
+    in-out property <string> playing-from;
+
+    // -- Lyrics -------------------------------------------------------------
+
+    in-out property <[Lyric]> lyrics;
+    /// The line being sung (-1: none yet).
+    in-out property <int> lyric-line;
+    /// Whether the lyrics have times (else they don't follow the song).
+    in-out property <bool> lyrics-synced;
+    /// Why there are none, when there aren't: "Nothing playing", ...
+    in-out property <string> lyrics-status;
+
+    // -- What a skin can do -------------------------------------------------
+
+    callback play-pause();
+    callback stop();
+    callback next();
+    callback previous();
+    /// To this many seconds into the song.
+    callback seek(float);
+    /// 0 to 1.
+    callback set-volume(float);
+    callback toggle-mute();
+    callback toggle-shuffle();
+    /// Off, then all, then one, then off.
+    callback cycle-repeat();
+    /// Plays the song at this place in the playlist (`Row.track-index`).
+    callback play-row(int);
+    /// Adds the song at this place in the playlist to the queue.
+    callback add-to-queue(int);
+    /// Plays it next, before what's queued.
+    callback play-next(int);
+    /// Shows this one of `playlists`.
+    callback choose-playlist(int);
+    /// Plays this one of `queued` now; of `upcoming`.
+    callback play-queued(int);
+    callback play-upcoming(int);
+    /// Takes this one of `queued` out.
+    callback remove-queued(int);
+    /// Opens the file chooser to add songs; Preferences.
+    callback open-files();
+    callback open-preferences();
+    /// Back to the classic window (as Ctrl+Shift+K).
+    callback classic();
+}
+
+/// The user's theme (Preferences > Appearance), for a skin that follows it.
+/// A skin is free to use its own colours instead.
+export global Colors {
+    in-out property <color> background: #1b1b1b;
+    /// Cards and bars, a step up from `background`.
+    in-out property <color> surface: #202020;
+    /// Wells and lists, a step down.
+    in-out property <color> sunken: #141414;
+    in-out property <color> text: #e8e8e8;
+    in-out property <color> text-muted: #9a9a9a;
+    in-out property <color> accent: #c97a26;
+    /// Text on `accent`.
+    in-out property <color> accent-text: #1b1b1b;
+}

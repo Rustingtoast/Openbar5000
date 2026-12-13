@@ -1,11 +1,15 @@
-import { LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import "assets/fonts/DejaVuSansMono.ttf";
 
 export struct PlaylistManagerRow {
     name: string,
     count: string,
     /// The playlist being shown in the main window.
     active: bool,
+    /// An auto-playlist: made from the media library by this search.
+    auto: bool,
+    query: string,
 }
 
 /// File > Playlist Manager... (issue #33): every playlist with its track
@@ -15,9 +19,10 @@ export component PlaylistManagerWindow inherits Window {
     title: "Playlist Manager";
     icon: Theme.logo;
     preferred-width: 640px;
-    preferred-height: 380px;
-    min-width: 360px;
-    min-height: 220px;
+    preferred-height: 560px;
+    // Wide and tall enough for an auto-playlist's search and its help.
+    min-width: 560px;
+    min-height: 420px;
     max-width: 100000px;
     max-height: 100000px;
     background: Theme.bg-base;
@@ -35,6 +40,9 @@ export component PlaylistManagerWindow inherits Window {
     /// The row being renamed in place, or -1.
     in-out property <int> renaming: -1;
     in property <bool> can-paste;
+    /// What the selected auto-playlist's search finds, or what's wrong
+    /// with it.
+    in property <string> query-status;
 
     callback activate(int);
     callback rename(int, string);
@@ -43,6 +51,16 @@ export component PlaylistManagerWindow inherits Window {
     callback cut(int);
     callback copy(int);
     callback paste();
+    callback create-auto();
+    /// The search of the auto-playlist at a row, changed (Enter or Apply).
+    callback query-edited(int, string);
+    /// An auto-playlist's row chosen: its search's status wanted.
+    callback query-shown(int);
+    changed selected => {
+        if root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].auto {
+            root.query-shown(root.selected);
+        }
+    }
 
     property <bool> can-remove: root.rows.length > 1;
 
@@ -78,6 +96,7 @@ export component PlaylistManagerWindow inherits Window {
         ContextMenuArea {
             Menu {
                 MenuItem { title: "Create New"; activated => { root.create-new(); } }
+                MenuItem { title: "Create New Auto-Playlist"; activated => { root.create-auto(); } }
                 MenuItem { title: "Paste"; enabled: root.can-paste; activated => { root.paste(); } }
             }
 
@@ -106,6 +125,7 @@ export component PlaylistManagerWindow inherits Window {
                                 MenuItem { title: "Rename"; activated => { root.selected = i; root.renaming = i; } }
                                 MenuItem { title: "Remove"; enabled: root.can-remove; activated => { root.remove(i); } }
                                 MenuItem { title: "Create New"; activated => { root.create-new(); } }
+                                MenuItem { title: "Create New Auto-Playlist"; activated => { root.create-auto(); } }
                                 MenuSeparator {}
                                 MenuItem { title: "Cut"; enabled: root.can-remove; activated => { root.cut(i); } }
                                 MenuItem { title: "Copy"; activated => { root.copy(i); } }
@@ -129,7 +149,7 @@ export component PlaylistManagerWindow inherits Window {
                                 padding-left: 8px;
                                 padding-right: 12px;
                                 if root.renaming != i: Text {
-                                    text: row.name;
+                                    text: row.auto ? row.name + "   \u{2022} Auto" : row.name;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -158,6 +178,85 @@ export component PlaylistManagerWindow inherits Window {
                                     color: row.active ? Theme.accent : Theme.text-primary;
                                 }
                             }
+                        }
+                    }
+                }
+                // The selected auto-playlist's search.
+                if root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].auto: Rectangle {
+                    vertical-stretch: 0;
+                    background: Theme.bg-raised;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
+                            text: "Search of \u{201c}" + root.rows[root.selected].name + "\u{201d}";
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            query-edit := LineEdit {
+                                horizontal-stretch: 1;
+                                text: root.rows[root.selected].query;
+                                placeholder-text: "e.g. genre:jazz year<1970 sort:random limit:30";
+                                accepted(text) => { root.query-edited(root.selected, text); }
+                            }
+                            Button {
+                                text: "Apply";
+                                clicked => { root.query-edited(root.selected, query-edit.text); }
+                            }
+                        }
+                        Text {
+                            text: root.query-status;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                        }
+                        // How to write a search: an example and what it
+                        // does, a line each (never wrapped, so the panel's
+                        // height is known and nothing is cut off).
+                        Text {
+                            text: "HOW TO SEARCH";
+                            font-size: 11px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
+                            color: Theme.text-muted;
+                        }
+                        VerticalLayout {
+                        spacing: 2px;
+                        for line in [
+                            { example: "jazz \"blue train\"", meaning: "Words: in the title, artist, album or genre" },
+                            { example: "artist:miles", meaning: "In one field: artist, album, title, genre or path" },
+                            { example: "year>=1990 plays:0", meaning: "Compare year, plays, length, track or disc (: is equals)" },
+                            { example: "played<30d length<4:00", meaning: "Played in the last 30 days (h, d, w, m, y); length in m:ss" },
+                            { example: "-live", meaning: "A - in front leaves out what it matches" },
+                            { example: "sort:-plays limit:50", meaning: "Order (plays, played, year, title, random\u{2026}), at most 50" },
+                        ]: HorizontalLayout {
+                            height: 20px;
+                            spacing: 10px;
+                            Text {
+                                width: 180px;
+                                text: line.example;
+                                font-family: "DejaVu Sans Mono";
+                                font-size: 12px;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: line.meaning;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                        }
+                        }
+                        Text {
+                            text: "The playlist is made anew each time it's shown.";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            overflow: elide;
                         }
                     }
                 }

@@ -1,3 +1,5 @@
+//! The [`Decoder`] trait.
+
 use crate::error::DecodeError;
 use crate::types::AudioInfo;
 use std::path::Path;

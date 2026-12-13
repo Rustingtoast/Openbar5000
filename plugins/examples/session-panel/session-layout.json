@@ -1,0 +1,78 @@
+{
+  "root": {
+    "split": {
+      "axis": "vertical",
+      "children": [
+        {
+          "size": {
+            "weight": 1.0
+          },
+          "node": {
+            "split": {
+              "axis": "horizontal",
+              "children": [
+                {
+                  "size": {
+                    "weight": 1.0
+                  },
+                  "node": {
+                    "panel": "album-art"
+                  }
+                },
+                {
+                  "size": {
+                    "weight": 1.0
+                  },
+                  "node": {
+                    "tabs": {
+                      "tabs": [
+                        {
+                          "panel": "plugin:session-panel/session"
+                        },
+                        {
+                          "panel": "queue"
+                        },
+                        {
+                          "panel": "lyrics"
+                        },
+                        {
+                          "panel": "playlist"
+                        }
+                      ],
+                      "active": 0
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "size": {
+            "fixed": 28.0
+          },
+          "node": {
+            "panel": "now-playing"
+          }
+        },
+        {
+          "size": {
+            "fixed": 26.0
+          },
+          "node": {
+            "panel": "seek-bar"
+          }
+        },
+        {
+          "size": {
+            "fixed": 22.0
+          },
+          "node": {
+            "panel": "status-bar"
+          }
+        }
+      ]
+    }
+  },
+  "version": 2
+}

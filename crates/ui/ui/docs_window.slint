@@ -1,0 +1,324 @@
+import { Button, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+// Code is drawn with DejaVu Sans Mono (see assets/fonts/DejaVu-LICENSE.txt),
+// built in: the system's "monospace" isn't found on every system, and the
+// guide's code and diagrams only line up in a fixed-width font.
+import "assets/fonts/DejaVuSansMono.ttf";
+
+/// One block of a documentation page (see `app::docs`): its kind --
+/// "title", "heading", "subheading", "paragraph", "bullet", "step",
+/// "quote", "code" or "image" -- its text (an image's caption), a step's
+/// number, and the page it links to ("" for none).
+export struct DocBlock {
+    kind: string,
+    text: string,
+    number: int,
+    link: string,
+    /// An "image" block's picture, its width in pixels, and its height
+    /// over its width.
+    picture: image,
+    picture-width: float,
+    ratio: float,
+}
+
+/// A small tag: "DEV" by a page for developers.
+component TagChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on-accent;
+    width: label.preferred-width + 10px;
+    height: 16px;
+    border-radius: 4px;
+    background: root.on-accent ? Theme.accent-text.transparentize(0.75) : Theme.accent.transparentize(0.75);
+    label := Text {
+        text: root.text;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.8px;
+        color: root.on-accent ? Theme.accent-text : Theme.accent;
+    }
+}
+
+/// A page in the list on the left.
+component PageRow inherits Rectangle {
+    in property <string> title;
+    in property <string> tag;
+    in property <bool> selected;
+    callback clicked();
+    height: 32px;
+    border-radius: 6px;
+    background: root.selected ? Theme.accent : touch.has-hover ? Theme.text-muted.transparentize(0.88) : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: root.selected ? Theme.accent-text : Theme.text-primary;
+            font-weight: root.selected ? 700 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.tag != "": VerticalLayout {
+            alignment: center;
+            TagChip { text: root.tag; on-accent: root.selected; }
+        }
+    }
+}
+
+/// Help > Documentation: the user guide (see `app::docs`), the pages on the
+/// left -- with a search over them -- and the one chosen on the right.
+export component DocsWindow inherits Window {
+    title: "Openbar5000 Documentation";
+    icon: Theme.logo;
+    preferred-width: 920px;
+    preferred-height: 680px;
+    min-width: 520px;
+    min-height: 380px;
+    background: Theme.bg-raised;
+
+    in property <bool> theme-is-dark: true;
+    init => {
+        Palette.color-scheme = root.theme-is-dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    changed theme-is-dark => {
+        Palette.color-scheme = root.theme-is-dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    in property <[string]> page-titles;
+    /// Each page's tag ("DEV"), "" for none.
+    in property <[string]> page-tags;
+    in property <string> page-tag;
+    /// The page showing, in `page-titles` (-1: none of them).
+    in property <int> current-row: 0;
+    in property <string> page-title;
+    in property <[DocBlock]> blocks;
+    in-out property <string> search;
+    callback page-chosen(int);
+    callback link-clicked(string);
+    callback search-edited(string);
+    callback online-clicked();
+    callback close-clicked();
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close-clicked();
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            // The pages.
+            Rectangle {
+                width: 220px;
+                background: Theme.bg-sunken;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text { text: "Documentation"; font-size: 16px; font-weight: 800; color: Theme.text-primary; }
+                    search-box := LineEdit {
+                        placeholder-text: "Search";
+                        text <=> root.search;
+                        edited(text) => { root.search-edited(text); }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: list.preferred-height;
+                        list := VerticalLayout {
+                            width: parent.width;
+                            spacing: 2px;
+                            alignment: start;
+                            for title[i] in root.page-titles: PageRow {
+                                title: title;
+                                tag: root.page-tags[i];
+                                selected: i == root.current-row;
+                                clicked => { root.page-chosen(i); }
+                            }
+                        }
+                    }
+                    Button { text: "Open Online"; clicked => { root.online-clicked(); } }
+                }
+            }
+
+            // The page.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                scroll := ScrollView {
+                    vertical-stretch: 1;
+                    // The page as wide as what's visible, and the scrolling
+                    // as tall as the page at that width: otherwise wrapped
+                    // lines aren't counted, and the end can't be reached.
+                    content-width: self.visible-width;
+                    content-height: page.preferred-height;
+                    page := VerticalLayout {
+                        width: scroll.visible-width;
+                        padding: 28px;
+                        padding-top: 20px;
+                        spacing: 10px;
+                        alignment: start;
+                        if root.page-tag != "": HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            TagChip { text: root.page-tag; }
+                            Text { text: "For developers"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                        }
+                        for block in root.blocks: VerticalLayout {
+                            // Headings stand apart from what's before them.
+                            padding-top: block.kind == "heading" ? 12px : block.kind == "subheading" ? 6px : 0px;
+                            // Each text in a box as tall as the text is at
+                            // the page's width: a Text on its own counts as
+                            // one line when the page's height is worked out.
+                            if block.kind == "title": Rectangle {
+                                height: title-text.preferred-height;
+                                title-text := Text {
+                                    width: parent.width;
+                                    text: block.text;
+                                    font-size: 26px;
+                                    font-weight: 800;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if block.kind == "heading": Rectangle {
+                                height: heading-text.preferred-height;
+                                heading-text := Text {
+                                    width: parent.width;
+                                    text: block.text;
+                                    font-size: 19px;
+                                    font-weight: 800;
+                                    color: Theme.accent;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if block.kind == "subheading": Rectangle {
+                                height: subheading-text.preferred-height;
+                                subheading-text := Text {
+                                    width: parent.width;
+                                    text: block.text;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if block.kind == "paragraph": Rectangle {
+                                height: paragraph-text.preferred-height;
+                                paragraph-text := Text {
+                                    width: parent.width;
+                                    text: block.text;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if block.kind == "bullet" || block.kind == "step": HorizontalLayout {
+                                spacing: 8px;
+                                padding-left: 6px;
+                                Text {
+                                    width: 18px;
+                                    text: block.kind == "step" ? block.number + "." : "\u{2022}";
+                                    color: Theme.accent;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: item-text.preferred-height;
+                                    item-text := Text {
+                                        width: parent.width;
+                                        text: block.text;
+                                        color: block.link != "" ? Theme.accent : Theme.text-primary;
+                                        wrap: word-wrap;
+                                    }
+                                    if block.link != "": TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.link-clicked(block.link); }
+                                    }
+                                }
+                            }
+                            if block.kind == "quote": HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle { width: 3px; background: Theme.accent; }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: quote-text.preferred-height;
+                                    quote-text := Text { width: parent.width; text: block.text; color: Theme.text-muted; wrap: word-wrap; }
+                                }
+                            }
+                            // A picture as wide as it is, or the page if
+                            // that's narrower, and its caption.
+                            if block.kind == "image": VerticalLayout {
+                                spacing: 6px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                Rectangle {
+                                    property <length> shown-width: min(self.width, block.picture-width * 1px);
+                                    height: self.shown-width * block.ratio;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.shown-width;
+                                        height: parent.height;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: Theme.text-muted.transparentize(0.8);
+                                        clip: true;
+                                        Image {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            source: block.picture;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+                                if block.text != "": Rectangle {
+                                    height: caption-text.preferred-height;
+                                    caption-text := Text {
+                                        width: parent.width;
+                                        text: block.text;
+                                        font-size: 11px;
+                                        font-italic: true;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if block.kind == "code": Rectangle {
+                                border-radius: 8px;
+                                background: Theme.bg-sunken;
+                                height: code.preferred-height + 20px;
+                                code := Text {
+                                    x: 12px;
+                                    y: 10px;
+                                    width: parent.width - 24px;
+                                    text: block.text;
+                                    font-family: "DejaVu Sans Mono";
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    wrap: no-wrap;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding: 12px;
+                    alignment: end;
+                    Button { text: "Close"; clicked => { root.close-clicked(); } }
+                }
+            }
+        }
+    }
+
+    public function focus-search() {
+        search-box.focus();
+    }
+    public function scroll-to-top() {
+        scroll.content-y = 0;
+    }
+}

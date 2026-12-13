@@ -519,4 +519,67 @@ mod tests {
         assert!(Converter::new(format(0, 2), format(48_000, 2)).is_err());
         assert!(Converter::new(format(44_100, 0), format(48_000, 2)).is_err());
     }
+
+    /// Every known layout folds into stereo without getting louder: each
+    /// side's weights add up to 1, and the left is the right mirrored.
+    #[test]
+    fn every_known_layout_folds_to_stereo_at_the_same_loudness() {
+        for channels in 2..=8 {
+            let [left, right] = stereo_downmix(channels).unwrap();
+            assert_eq!((left.len(), right.len()), (channels, channels));
+            for side in [&left, &right] {
+                assert!((side.iter().sum::<f32>() - 1.0).abs() < 1e-6, "{channels}: {side:?}");
+                assert!(side.iter().all(|&w| (0.0..=1.0).contains(&w)));
+            }
+            assert_eq!((left[0], right[1]), (left.iter().cloned().fold(0.0, f32::max), right.iter().cloned().fold(0.0, f32::max)));
+        }
+        assert!(stereo_downmix(1).is_none() && stereo_downmix(9).is_none());
+    }
+
+    #[test]
+    fn layouts_it_doesnt_know_are_still_mapped_sensibly() {
+        // 10 channels on two speakers: each the average of every other one.
+        let mix = channel_mix(10, 2).unwrap();
+        assert!(mix[..10].iter().step_by(2).all(|&w| (w - 0.2).abs() < 1e-6));
+        assert!(mix[..10].iter().skip(1).step_by(2).all(|&w| w == 0.0));
+        // ...and on one: all of them.
+        let mono = channel_mix(10, 1).unwrap();
+        assert!(mono.iter().all(|&w| (w - 0.1).abs() < 1e-6));
+        // 8 channels on 4 speakers: the first four, as they are.
+        let mut converter = Converter::new(format(48_000, 8), format(48_000, 4)).unwrap();
+        let frame: Vec<f32> = (1..=8).map(|c| c as f32 / 10.0).collect();
+        assert_eq!(run(&mut converter, &frame, 8), vec![0.1, 0.2, 0.3, 0.4]);
+        // Mono on a 6-speaker device: front left and right.
+        let mut converter = Converter::new(format(48_000, 1), format(48_000, 6)).unwrap();
+        assert_eq!(run(&mut converter, &[0.5], 1), vec![0.5, 0.5, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_device_without_stereo_gets_the_nearest_layout_at_the_tracks_rate() {
+        let only_surround = [Supported { channels: 6, rates: 44_100..=96_000 }];
+        assert_eq!(best_output_format(format(44_100, 2), &only_surround, format(48_000, 6)), format(44_100, 6));
+        // Stereo offered too: stereo, before a layout of more channels.
+        let both = [Supported { channels: 6, rates: 44_100..=96_000 }, Supported { channels: 2, rates: 44_100..=96_000 }];
+        assert_eq!(best_output_format(format(44_100, 1), &both, format(48_000, 6)), format(44_100, 2));
+        // Nothing offered: as it runs now.
+        assert_eq!(best_output_format(format(44_100, 2), &[], format(48_000, 2)), format(48_000, 2));
+    }
+
+    /// After the end was played out, new input starts afresh: from its own
+    /// first frame, not after the silence the end was padded with.
+    #[test]
+    fn input_after_the_end_starts_afresh() {
+        let mut converter = Converter::new(format(44_100, 2), format(48_000, 2)).unwrap();
+        let input = sine(44_100, 2, 440.0, 0.3);
+        let mut first = run(&mut converter, &input, 4096);
+        converter.finish(&mut |samples| first.extend_from_slice(samples));
+        let again = run(&mut converter, &input, 4096);
+        let mut fresh = Converter::new(format(44_100, 2), format(48_000, 2)).unwrap();
+        assert_eq!(again, run(&mut fresh, &input, 4096));
+        // Finishing with nothing to resample does nothing.
+        let mut same_rate = Converter::new(format(48_000, 2), format(48_000, 2)).unwrap();
+        let mut out = Vec::new();
+        same_rate.finish(&mut |samples| out.extend_from_slice(samples));
+        assert!(out.is_empty());
+    }
 }

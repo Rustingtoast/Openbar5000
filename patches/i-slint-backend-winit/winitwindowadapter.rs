@@ -405,6 +405,12 @@ pub struct WinitWindowAdapter {
     shown: Cell<WindowVisibility>,
     window_level: Cell<winit::window::WindowLevel>,
     maximized: Cell<bool>,
+    /// Openbar5000 patch: whether winit said the window was maximized when last asked, so
+    /// that `window_state_event` only follows a change of it (see there).
+    winit_maximized: Cell<bool>,
+    /// Openbar5000 patch: the window was made maximized on X11, and the window manager is yet
+    /// to be asked again (see `window_state_event`).
+    maximize_once_managed: Cell<bool>,
     minimized: Cell<bool>,
     fullscreen: Cell<bool>,
     /// Mirrors the transparency the live window was given, so that a property update only
@@ -503,6 +509,8 @@ impl WinitWindowAdapter {
             shown: Default::default(),
             window_level: Default::default(),
             maximized: Cell::default(),
+            winit_maximized: Cell::default(),
+            maximize_once_managed: Cell::default(),
             minimized: Cell::default(),
             fullscreen: Cell::default(),
             #[cfg(target_os = "macos")]
@@ -672,6 +680,14 @@ impl WinitWindowAdapter {
         let winit_window =
             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
         self.first_frame_presented.set(false);
+        // Openbar5000 patch: see `winit_maximized`.
+        self.winit_maximized.set(winit_window.is_maximized());
+        self.maximize_once_managed.set(
+            cfg!(all(unix, not(target_vendor = "apple")))
+                && !self.shared_backend_data.is_wayland
+                && self.maximized.get()
+                && !winit_window.is_maximized(),
+        );
 
         // Push the host shell's color scheme and accent color to the SlintContext.
         // With `xdg_desktop_settings` the backend-wide portal watcher (spawned in
@@ -1217,8 +1233,24 @@ impl WinitWindowAdapter {
         // that we only update the internal maximized state when the window is
         // not minimized. Otherwise, the window would be restored in a
         // non-maximized state even if it was maximized before being minimized.
+        //
+        // Openbar5000 patch: and only when it changed since winit was last asked. A window made
+        // maximized is maximized by the window manager a moment after it's mapped on X11, and
+        // the moves and resizes of the mapping, before, say it isn't: following those took the
+        // maximize back.
+        //
+        // Openbar5000 patch: winit asks the window manager to maximize a window made maximized
+        // right after mapping it, before the window manager has taken the window in, and
+        // window managers drop that request (Muffin and Mutter do). So it's asked again at the
+        // window's first event, which comes once it has.
+        if self.maximize_once_managed.take()
+            && self.maximized.get()
+            && !winit_window.is_maximized()
+        {
+            winit_window.set_maximized(true);
+        }
         let maximized = winit_window.is_maximized();
-        if !self.window().is_minimized() {
+        if !self.window().is_minimized() && self.winit_maximized.replace(maximized) != maximized {
             self.maximized.set(maximized);
             if maximized != self.window().is_maximized() {
                 self.window().set_maximized(maximized);
@@ -1701,6 +1733,20 @@ impl WinitWindowAdapter {
             let recreating_window = matches!(visibility, WindowVisibility::Shown);
 
             let Some(winit_window) = self.winit_window() else {
+                // Openbar5000 patch: the window takes the size it's made at (see `ensure_window`)
+                // now, not once it's made, so that the application sees it from here on: to
+                // place the window before it's made (`set_position`), knowing how big it is.
+                let fullscreen = match &*self.winit_window_or_none.borrow() {
+                    WinitWindowOrNone::None(attributes) => attributes.borrow().fullscreen.is_some(),
+                    WinitWindowOrNone::HasWindow { .. } => false,
+                };
+                if !platform_dictates_window_size()
+                    && !self.has_explicit_size.get()
+                    && !fullscreen
+                    && let Some(preferred_size) = self.preferred_size()
+                {
+                    self.resize_window(preferred_size.into())?;
+                }
                 // Can't really show it on the screen, safe it in the attributes and try again later
                 // by registering it for activation when we can.
                 self.winit_window_or_none.borrow().set_visible(true);

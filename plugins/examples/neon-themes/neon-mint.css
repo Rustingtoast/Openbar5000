@@ -1,0 +1,13 @@
+/* Neon Mint: a theme from a plugin. */
+:root {
+  --theme-name: "Neon Mint";
+  --bg-base: #071512;
+  --bg-raised: #0b1d19;
+  --bg-sunken: #040d0b;
+  --text-primary: #e4fff7;
+  --text-muted: #86b3a6;
+  --accent: #2dffc0;
+  --accent-text: #071512;
+  --waveform-unplayed: #1f3d35;
+  --spectrum-bar: #1a342d;
+}

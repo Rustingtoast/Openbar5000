@@ -47,7 +47,7 @@ modules:
   - name: openbar5000
     buildsystem: simple
     build-commands:
-      - cargo build --release --locked --offline -p app
+      - cargo build --release --locked --offline -p app --bin openbar5000
       - install -Dm755 target/release/openbar5000 /app/bin/openbar5000
       - install -Dm644 compile/flatpak/io.github.rustingtoast.Openbar5000.desktop
         /app/share/applications/io.github.rustingtoast.Openbar5000.desktop

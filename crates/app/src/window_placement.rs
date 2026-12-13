@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use slint::winit_030::winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::WindowId};
 use slint::winit_030::{CustomApplicationHandler, EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use ui::MainWindow;
 
@@ -181,10 +181,13 @@ fn screens(event_loop: &ActiveEventLoop) -> Vec<Screen> {
 }
 
 /// The main window's placement: restored as the event loop starts, followed
-/// while it runs, saved as it ends.
+/// while it runs, saved as it ends. With a skin showing (`crate::skins`),
+/// its window is the one placed and followed: it's the main window then.
 pub struct WindowPlacement {
     store: Rc<Store>,
     window: OnceCell<slint::Weak<MainWindow>>,
+    /// The skin's window, while one is showing in the classic one's place.
+    skin: RefCell<Option<slint::Weak<slint_interpreter::ComponentInstance>>>,
     /// As saved last time, until restored (or found not to fit).
     saved: Cell<Option<Placement>>,
     /// Where the window is now, or was when last not minimized.
@@ -202,6 +205,7 @@ impl WindowPlacement {
         Rc::new(Self {
             store: store.clone(),
             window: OnceCell::new(),
+            skin: RefCell::new(None),
             saved: Cell::new(saved),
             current: Cell::new(None),
             moved: Cell::new(false),
@@ -219,6 +223,11 @@ impl WindowPlacement {
         let _ = self.window.set(window.as_weak());
     }
 
+    /// The skin's window showing in the classic one's place, or none.
+    pub fn follow_skin(&self, skin: Option<slint::Weak<slint_interpreter::ComponentInstance>>) {
+        *self.skin.borrow_mut() = skin;
+    }
+
     pub fn save(&self) {
         if let Some(json) = self.current.get().and_then(|current| serde_json::to_string(&current).ok()) {
             self.store.set_settings(&[(SETTING, json)]);
@@ -229,24 +238,40 @@ impl WindowPlacement {
         self.window.get().and_then(|window| window.upgrade())
     }
 
+    /// `f` of the window showing: the skin's, or the classic one.
+    fn with_shown<R>(&self, f: impl FnOnce(&slint::Window) -> R) -> Option<R> {
+        if let Some(skin) = self.skin.borrow().as_ref().and_then(|skin| skin.upgrade()) {
+            return Some(f(skin.window()));
+        }
+        self.window().map(|window| f(window.window()))
+    }
+
     /// Before the window is made: where it was, if that still fits.
     fn restore(&self, event_loop: &ActiveEventLoop) {
-        let (Some(saved), Some(window)) = (self.saved.take(), self.window()) else {
+        self.restore_on(&screens(event_loop));
+    }
+
+    /// [`Self::restore`], with these `screens` connected.
+    fn restore_on(&self, screens: &[Screen]) {
+        let Some(saved) = self.saved.take() else {
             return;
         };
-        if !saved.fits(&screens(event_loop)) {
+        if !saved.fits(screens) {
             tracing::info!("the screens changed since the window was closed: opening it in its default place");
             return;
         }
-        let window = window.window();
-        if let Some(frame) = saved.frame {
-            window.set_position(desktop_position(frame.x, frame.y));
+        let placed = self.with_shown(|window| {
+            if let Some(frame) = saved.frame {
+                window.set_position(desktop_position(frame.x, frame.y));
+            }
+            window.set_size(slint::LogicalSize::new(saved.width, saved.height));
+            if saved.maximized {
+                window.set_maximized(true);
+            }
+        });
+        if placed.is_some() {
+            self.current.set(Some(saved));
         }
-        window.set_size(slint::LogicalSize::new(saved.width, saved.height));
-        if saved.maximized {
-            window.set_maximized(true);
-        }
-        self.current.set(Some(saved));
     }
 
     /// Notes where the window is -- once winit has handled the whole move
@@ -254,11 +279,8 @@ impl WindowPlacement {
     /// it's minimized or full screen, nothing is noted; while maximized, only
     /// that, keeping the place it goes back to.
     fn note(&self) {
-        let Some(window) = self.window() else {
-            return;
-        };
         let current = self.current.get();
-        let noted = window.window().with_winit_window(|winit| {
+        let noted = self.with_shown(|window| window.with_winit_window(|winit| {
             if winit.is_minimized() == Some(true) || winit.fullscreen().is_some() {
                 return current;
             }
@@ -283,10 +305,10 @@ impl WindowPlacement {
             });
             // In Slint's own logical pixels, which a scale factor set with
             // SLINT_SCALE_FACTOR changes, as `set_size` takes them.
-            let size = window.window().size().to_logical(window.window().scale_factor());
+            let size = window.size().to_logical(window.scale_factor());
             Some(Placement { frame, scale, width: size.width, height: size.height, maximized: false })
-        });
-        if let Some(noted) = noted.flatten() {
+        }));
+        if let Some(noted) = noted.flatten().flatten() {
             self.current.set(Some(noted));
         }
     }
@@ -310,7 +332,7 @@ impl CustomApplicationHandler for Handler {
     ) -> EventResult {
         if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
             && slint_window.is_some_and(|slint_window| {
-                self.0.window().is_some_and(|window| std::ptr::eq(window.window(), slint_window))
+                self.0.with_shown(|shown| std::ptr::eq(shown, slint_window)).unwrap_or(false)
             })
         {
             self.0.moved.set(true);
@@ -408,5 +430,112 @@ mod tests {
         assert_eq!(WindowPlacement::load(&store).saved.get(), placement.current.get());
         store.set_settings(&[(SETTING, "not json".to_string())]);
         assert!(WindowPlacement::load(&store).saved.get().is_none());
+    }
+
+    #[test]
+    fn nonsense_saved_is_never_restored() {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let saved = |placement: Placement| {
+            store.set_settings(&[(SETTING, serde_json::to_string(&placement).unwrap())]);
+            WindowPlacement::load(&store).saved.get()
+        };
+        let good = placed(rect(10, 20, 900, 650), 1.0);
+        assert_eq!(saved(good), Some(good));
+        assert_eq!(saved(Placement { width: 0.0, ..good }), None);
+        assert_eq!(saved(Placement { height: -5.0, ..good }), None);
+        assert_eq!(saved(Placement { scale: 0.0, ..good }), None);
+        // Not a number at all: JSON has none, so it can't even be read.
+        for json in [r#"{"frame":null,"scale":1.0,"width":"wide","height":600.0,"maximized":false}"#, "", "null", "[]"] {
+            store.set_settings(&[(SETTING, json.to_string())]);
+            assert_eq!(WindowPlacement::load(&store).saved.get(), None, "{json}");
+        }
+    }
+
+    /// The app's window on the test backend, placed by a [`WindowPlacement`]
+    /// that has `saved` saved.
+    fn restored(saved: Option<Placement>, screens: &[Screen]) -> (crate::app_tests::App, Rc<WindowPlacement>) {
+        let app = crate::app_tests::App::new();
+        if let Some(saved) = saved {
+            app.store.set_settings(&[(SETTING, serde_json::to_string(&saved).unwrap())]);
+        }
+        let placement = WindowPlacement::load(&app.store);
+        placement.attach(&app.window);
+        placement.restore_on(screens);
+        (app, placement)
+    }
+
+    #[test]
+    fn a_window_is_put_back_where_it_was_closed() {
+        let screens = [screen(0, 0, 2560, 1440, 1.0), screen(2560, 0, 1080, 1920, 1.0)];
+        let saved = Placement { width: 1000.0, height: 700.0, ..placed(rect(2590, 172, 1002, 740), 1.0) };
+        let (app, placement) = restored(Some(saved), &screens);
+        let size = app.window.window().size().to_logical(app.window.window().scale_factor());
+        // (Its position is set too; the test backend keeps none to check.)
+        assert_eq!((size.width, size.height), (1000.0, 700.0));
+        assert!(!app.window.window().is_maximized());
+        // What's saved on quitting, if it isn't moved: the same.
+        assert_eq!(placement.current.get(), Some(saved));
+        // Restored once: a second time, there's nothing left to restore.
+        app.window.window().set_size(slint::LogicalSize::new(800.0, 500.0));
+        placement.restore_on(&screens);
+        assert_eq!(app.window.window().size().to_logical(1.0).width, 800.0);
+    }
+
+    #[test]
+    fn a_maximized_window_comes_back_maximized() {
+        let screens = [screen(0, 0, 1920, 1080, 1.0)];
+        let saved = Placement { maximized: true, ..placed(rect(100, 100, 800, 600), 1.0) };
+        let (app, placement) = restored(Some(saved), &screens);
+        assert!(app.window.window().is_maximized());
+        assert_eq!(placement.current.get(), Some(saved));
+    }
+
+    #[test]
+    fn a_window_whose_screen_is_gone_opens_at_its_default_place() {
+        // Closed on a second screen, unplugged since.
+        let saved = placed(rect(2000, 100, 800, 600), 1.0);
+        let (app, placement) = restored(Some(saved), &[screen(0, 0, 1920, 1080, 1.0)]);
+        let size = app.window.window().size().to_logical(app.window.window().scale_factor());
+        assert_eq!((size.width, size.height), (1200.0, 760.0), "the size the test app starts at");
+        assert_eq!(placement.current.get(), None);
+        // Nothing noted since: nothing saved over what was there.
+        placement.save();
+        assert_eq!(WindowPlacement::load(&app.store).saved.get(), Some(saved));
+    }
+
+    #[test]
+    fn a_window_on_a_screen_set_to_another_scale_opens_at_its_default_place() {
+        let saved = placed(rect(100, 100, 800, 600), 2.0);
+        let (_, placement) = restored(Some(saved), &[screen(0, 0, 3840, 2160, 1.5)]);
+        assert_eq!(placement.current.get(), None);
+        let (_, placement) = restored(Some(saved), &[screen(0, 0, 3840, 2160, 2.0)]);
+        assert_eq!(placement.current.get(), Some(saved));
+    }
+
+    #[test]
+    fn without_anything_saved_the_window_opens_as_on_a_first_start() {
+        let (app, placement) = restored(None, &[screen(0, 0, 1920, 1080, 1.0)]);
+        assert_eq!(placement.current.get(), None);
+        placement.save();
+        assert_eq!(app.store.get_setting(SETTING), None);
+    }
+
+    #[test]
+    fn with_no_window_attached_nothing_is_placed() {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_settings(&[(SETTING, serde_json::to_string(&placed(rect(0, 0, 800, 600), 1.0)).unwrap())]);
+        let placement = WindowPlacement::load(&store);
+        placement.restore_on(&[screen(0, 0, 1920, 1080, 1.0)]);
+        assert_eq!(placement.current.get(), None);
+    }
+
+    #[test]
+    fn desktop_coordinates_are_pixels_off_macos() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(to_desktop(3000.0, 2.0), 1500);
+        } else {
+            assert_eq!(to_desktop(3000.4, 2.0), 3000);
+            assert_eq!(desktop_position(5, -7), slint::WindowPosition::Physical(slint::PhysicalPosition::new(5, -7)));
+        }
     }
 }

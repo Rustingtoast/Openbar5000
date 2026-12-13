@@ -1,0 +1,6 @@
+# GitHub Pages (Jekyll) settings for the documentation site. The same
+# Markdown pages are built into the app's Help > Documentation window
+# (see crates/app/src/docs.rs), so edit them in one place.
+title: Openbar5000
+description: Documentation for Openbar5000, an open-source music player.
+theme: jekyll-theme-cayman

@@ -334,7 +334,7 @@ fn album_key(album: &str) -> String {
 }
 
 /// Where a song's own look is stored.
-fn track_key(path: &Path) -> String {
+pub(crate) fn track_key(path: &Path) -> String {
     format!("track\u{1f}{}", path.to_string_lossy())
 }
 

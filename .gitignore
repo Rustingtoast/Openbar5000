@@ -27,3 +27,7 @@ rustc-ice-*.txt
 #.idea/
 
 .DS_Store
+
+# Screenshots made locally (e.g. the year in review, see
+# crates/app/src/review_screenshots.rs): never committed.
+screenshots/

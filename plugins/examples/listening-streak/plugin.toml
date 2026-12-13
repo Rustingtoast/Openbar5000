@@ -1,0 +1,8 @@
+id = "listening-streak"
+name = "Listening Streak"
+version = "1.0.0"
+author = "Openbar5000"
+description = "Counts how long you've listened, and cheers at every hour."
+api = 1
+permissions = ["menu"]
+script = "main.lua"

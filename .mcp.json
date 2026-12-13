@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openbar5000": {
+      "command": "target/debug/openbar5000-mcp",
+      "args": []
+    }
+  }
+}

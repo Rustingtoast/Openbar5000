@@ -102,9 +102,135 @@ fn queued_tracks_play_before_the_normal_order() {
 
     engine.send(EngineCommand::Next);
     assert_eq!(next_track_changed(&engine), 2);
-    // Queue consumed -- back to the normal order from where we are now.
+    // The queue was a detour: Previous goes back to where the playlist
+    // was, and Next carries on from there.
     engine.send(EngineCommand::Previous);
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::Next);
     assert_eq!(next_track_changed(&engine), 1);
+}
+
+/// The next `QueueUpdated`: what's queued and what follows it.
+fn next_queue_update(engine: &PlaybackEngine) -> (Vec<usize>, Vec<usize>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some(EngineEvent::QueueUpdated { queued, upcoming }) = engine.try_recv_event() {
+            return (queued, upcoming);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for QueueUpdated");
+}
+
+/// Waits until the engine reports this queue (earlier updates passed over).
+fn wait_for_queue(engine: &PlaybackEngine, queued: &[usize], upcoming: &[usize]) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = None;
+    while Instant::now() < deadline {
+        let update = next_queue_update(engine);
+        if update.0 == queued && update.1 == upcoming {
+            return;
+        }
+        last = Some(update);
+    }
+    panic!("queue never became {queued:?} then {upcoming:?}; last {last:?}");
+}
+
+#[test]
+fn after_the_queue_the_playlist_goes_on_from_where_it_was() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(1));
+    assert_eq!(next_track_changed(&engine), 1);
+
+    engine.send(EngineCommand::EnqueueIndex(4));
+    wait_for_queue(&engine, &[4], &[2, 3, 4]);
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 4);
+    // Track 4 came from the queue: the playlist still goes on after 1.
+    wait_for_queue(&engine, &[], &[2, 3, 4]);
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 2);
+}
+
+#[test]
+fn the_playlist_goes_on_from_its_start_when_the_track_the_queue_left_from_was_the_first_and_is_removed() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::EnqueueIndex(3));
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 3);
+
+    // The track the queue left from goes: the queued one playing is now 2,
+    // and the playlist goes on from the old track 1, now the first.
+    engine.send(EngineCommand::RemoveIndex(0));
+    wait_for_queue(&engine, &[], &[0, 1, 2, 3]);
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 0);
+}
+
+#[test]
+fn previous_from_the_queue_goes_to_the_first_track_when_the_one_it_left_from_is_gone() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::EnqueueIndex(3));
+    engine.send(EngineCommand::Next);
+    assert_eq!(next_track_changed(&engine), 3);
+
+    engine.send(EngineCommand::RemoveIndex(0));
+    engine.send(EngineCommand::Previous);
+    assert_eq!(next_track_changed(&engine), 0);
+}
+
+#[test]
+fn the_queue_reorders_plays_and_clears() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::Pause);
+
+    engine.send(EngineCommand::EnqueueIndex(2));
+    engine.send(EngineCommand::EnqueueIndex(3));
+    engine.send(EngineCommand::EnqueueNext(4));
+    wait_for_queue(&engine, &[4, 2, 3], &[1, 2, 3, 4]);
+
+    engine.send(EngineCommand::MoveQueued { from: 0, to: 2 });
+    wait_for_queue(&engine, &[2, 3, 4], &[1, 2, 3, 4]);
+    // Out of range: nothing changes, so the next update is the removal's.
+    engine.send(EngineCommand::MoveQueued { from: 0, to: 9 });
+    engine.send(EngineCommand::RemoveQueued(1));
+    assert_eq!(next_queue_update(&engine), (vec![2, 4], vec![1, 2, 3, 4]));
+
+    engine.send(EngineCommand::PlayQueued(1));
+    assert_eq!(next_track_changed(&engine), 4);
+    wait_for_queue(&engine, &[2], &[1, 2, 3, 4]);
+
+    engine.send(EngineCommand::ClearQueue);
+    wait_for_queue(&engine, &[], &[1, 2, 3, 4]);
+    // The third along: 1 and 2 are passed over.
+    engine.send(EngineCommand::PlayUpcoming { position: 2, index: 3 });
+    assert_eq!(next_track_changed(&engine), 3);
+    wait_for_queue(&engine, &[], &[4]);
+}
+
+#[test]
+fn repeat_all_lists_every_other_track_round_to_this_one() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 4]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::SetPlaybackMode(PlaybackMode::RepeatAll));
+    engine.send(EngineCommand::PlayIndex(2));
+    assert_eq!(next_track_changed(&engine), 2);
+    wait_for_queue(&engine, &[], &[3, 0, 1]);
 }
 
 /// The next `PlaylistUpdated`'s track count, current index and playlist id.
@@ -184,6 +310,8 @@ fn events_until(engine: &PlaybackEngine, done: impl Fn(&EngineEvent) -> bool) ->
     let mut events = Vec::new();
     while Instant::now() < deadline {
         match engine.try_recv_event() {
+            // What plays next is reported apart from playback itself.
+            Some(EngineEvent::QueueUpdated { .. }) => {}
             Some(event) => {
                 let finished = done(&event);
                 events.push(event);
@@ -200,7 +328,9 @@ fn events_until(engine: &PlaybackEngine, done: impl Fn(&EngineEvent) -> bool) ->
 /// Every event arriving within `wait`.
 fn events_for(engine: &PlaybackEngine, wait: Duration) -> Vec<EngineEvent> {
     std::thread::sleep(wait);
-    std::iter::from_fn(|| engine.try_recv_event()).collect()
+    std::iter::from_fn(|| engine.try_recv_event())
+        .filter(|event| !matches!(event, EngineEvent::QueueUpdated { .. }))
+        .collect()
 }
 
 fn is_state(event: &EngineEvent, state: PlaybackState) -> bool {
@@ -298,6 +428,42 @@ fn play_random_while_paused_changes_the_track_but_stays_paused() {
     assert!(!started, "Random started a paused player, unlike Next");
 }
 
+/// The states the engine reports over `wait`, in order.
+fn states_for(engine: &PlaybackEngine, wait: Duration) -> Vec<PlaybackState> {
+    events_for(engine, wait)
+        .into_iter()
+        .filter_map(|e| match e {
+            EngineEvent::PlaybackStateChanged(state) => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn toggles_close_together_each_count() {
+    let engine = engine_with_tracks(3);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    events_until(&engine, |e| is_state(e, PlaybackState::Playing));
+
+    // Twice at once (a double click): paused, then playing again.
+    engine.send(EngineCommand::TogglePlayPause);
+    engine.send(EngineCommand::TogglePlayPause);
+    assert_eq!(states_for(&engine, Duration::from_millis(300)), [PlaybackState::Paused, PlaybackState::Playing]);
+    // Three times: paused at the end.
+    for _ in 0..3 {
+        engine.send(EngineCommand::TogglePlayPause);
+    }
+    assert_eq!(
+        states_for(&engine, Duration::from_millis(300)).last(),
+        Some(&PlaybackState::Paused)
+    );
+    // From a stop: plays.
+    engine.send(EngineCommand::Stop);
+    engine.send(EngineCommand::TogglePlayPause);
+    assert_eq!(states_for(&engine, Duration::from_millis(300)), [PlaybackState::Stopped, PlaybackState::Playing]);
+}
+
 #[test]
 fn play_random_after_a_stop_can_pick_the_last_track() {
     let engine = engine_with_tracks(2);
@@ -363,13 +529,19 @@ fn a_track_that_cant_be_opened_leaves_the_one_playing_alone() {
     assert!(!changed, "a failed pick changed playback: {events:?} {later:?}");
 }
 
+/// `events` but a song's loudness, measured in the background: it comes
+/// whenever the measuring is done (late, on a slow machine).
+fn without_measurements(events: Vec<EngineEvent>) -> Vec<EngineEvent> {
+    events.into_iter().filter(|e| !matches!(e, EngineEvent::LoudnessMeasured(_))).collect()
+}
+
 #[test]
 fn next_skips_a_track_that_cant_be_opened() {
     let engine = engine_with_a_missing_track("missing-next");
     engine.send(EngineCommand::Next);
     // The track change, then the error for the skipped file (so the
     // status bar ends on it), and no stop in between.
-    let events = events_until(&engine, |e| matches!(e, EngineEvent::Error(_)));
+    let events = without_measurements(events_until(&engine, |e| matches!(e, EngineEvent::Error(_))));
     assert!(
         matches!(events.as_slice(), [EngineEvent::TrackChanged { index: 2, .. }, EngineEvent::Error(_)]),
         "{events:?}"
@@ -382,11 +554,91 @@ fn next_skipping_a_track_while_paused_stays_paused() {
     engine.send(EngineCommand::Pause);
     events_until(&engine, |e| is_state(e, PlaybackState::Paused));
     engine.send(EngineCommand::Next);
-    let events = events_until(&engine, |e| matches!(e, EngineEvent::Error(_)));
+    let events = without_measurements(events_until(&engine, |e| matches!(e, EngineEvent::Error(_))));
     assert!(matches!(events.first(), Some(EngineEvent::TrackChanged { index: 2, .. })), "{events:?}");
     let later = events_for(&engine, Duration::from_millis(300));
     assert!(
         !events.iter().chain(&later).any(|e| matches!(e, EngineEvent::PlaybackStateChanged(_))),
         "skipping while paused changed the state: {events:?} {later:?}"
     );
+}
+
+/// A music folder added to the library comes into the playlist: its songs
+/// not there yet, after what's there, the song playing kept. Added again,
+/// nothing doubles.
+#[test]
+fn append_folder_adds_only_whats_new_and_keeps_the_song_playing() {
+    let dir = std::env::temp_dir().join(format!("openbar5000-append-folder-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("disc 2")).unwrap();
+    let a = dir.join("a.wav");
+    let b = dir.join("disc 2/b.wav");
+    std::fs::copy(fixture(), &a).unwrap();
+    std::fs::copy(fixture(), &b).unwrap();
+    std::fs::write(dir.join("cover.jpg"), b"").unwrap();
+    // A CUE album of two songs, in the playlist as its songs.
+    std::fs::create_dir_all(dir.join("album")).unwrap();
+    std::fs::copy(fixture(), dir.join("album/album.wav")).unwrap();
+    let sheet = "FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:10\n";
+    std::fs::write(dir.join("album/album.cue"), sheet).unwrap();
+
+    let engine = PlaybackEngine::spawn();
+    // Already in the playlist: another song, and one from the folder.
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), a.clone()]));
+    assert_eq!(next_playlist_update(&engine), (2, None));
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+
+    engine.send(EngineCommand::AppendFolder(dir.clone()));
+    // b and the album's two songs are new; the first song still plays.
+    assert_eq!(next_playlist_update(&engine), (5, Some(0)));
+
+    // Again: nothing new -- the album included -- so the playlist is left
+    // alone.
+    engine.send(EngineCommand::AppendFolder(dir.clone()));
+    engine.send(EngineCommand::RemoveIndex(4));
+    assert_eq!(next_playlist_update(&engine), (4, Some(0)));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_shuffled_pick_that_cant_be_opened_leaves_the_shuffle_as_it_was() {
+    let missing = std::env::temp_dir().join(format!("openbar5000-missing-shuffle-{}.wav", std::process::id()));
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::SetVolume(0.0));
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(), fixture(), fixture(), fixture(), fixture(), missing]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    events_for(&engine, Duration::from_millis(300));
+    engine.send(EngineCommand::SetPlaybackMode(PlaybackMode::Shuffle));
+    let (_, upcoming) = next_queue_update(&engine);
+    let at = upcoming.iter().position(|&i| i == 5).unwrap();
+    engine.send(EngineCommand::PlayUpcoming { position: at, index: 5 });
+    events_until(&engine, |e| matches!(e, EngineEvent::Error(_)));
+    // The songs before it are still to come: Next plays the first of them
+    // (or, the missing one first, skips it to the one after).
+    engine.send(EngineCommand::Next);
+    let expected = if at == 0 { upcoming[1] } else { upcoming[0] };
+    assert_eq!(next_track_changed(&engine), expected, "upcoming {upcoming:?}, picked the missing one at {at}");
+}
+
+#[test]
+fn an_upcoming_pick_plays_the_song_shown_even_if_the_list_moved_on() {
+    let engine = PlaybackEngine::spawn();
+    engine.send(EngineCommand::SetVolume(0.0));
+    engine.send(EngineCommand::LoadPlaylist(vec![fixture(); 5]));
+    next_playlist_update(&engine);
+    engine.send(EngineCommand::PlayIndex(0));
+    assert_eq!(next_track_changed(&engine), 0);
+    engine.send(EngineCommand::Pause);
+    wait_for_queue(&engine, &[], &[1, 2, 3, 4]);
+    // Shown when 3 was second along (a song since ended): 3 still plays.
+    engine.send(EngineCommand::PlayUpcoming { position: 1, index: 3 });
+    assert_eq!(next_track_changed(&engine), 3);
+    wait_for_queue(&engine, &[], &[4]);
+    // A song no longer to come: nothing.
+    engine.send(EngineCommand::PlayUpcoming { position: 0, index: 1 });
+    let events = events_for(&engine, Duration::from_millis(300));
+    assert!(!events.iter().any(|e| matches!(e, EngineEvent::TrackChanged { .. })), "{events:?}");
 }

@@ -1,0 +1,539 @@
+import { Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CornerButton } from "vinyl_view.slint";
+import { SegmentDisplay } from "segment_display.slint";
+
+/// One line of lyrics (see `app::lyrics`).
+export struct LyricLine {
+    text: string,
+}
+
+/// The lyrics' looks (Preferences > Lyrics): what each is called and its
+/// icon, for the panel's toggle and the settings.
+export global LyricsLooks {
+    /// The themed looks, in the order Preferences lists them.
+    out property <[string]> ids: ["scroll", "prompter", "lcd", "segment"];
+    out property <[string]> names: ["Scroll", "Prompter", "Big LCD", "Segment display"];
+    pure public function icon(style: string) -> image {
+        if style == "prompter" {
+            return @image-url("assets/icons/prompter.svg");
+        }
+        if style == "lcd" {
+            return @image-url("assets/icons/lcd.svg");
+        }
+        if style == "segment" {
+            return @image-url("assets/icons/segment.svg");
+        }
+        if style == "scroll" {
+            return @image-url("assets/icons/scroll.svg");
+        }
+        return @image-url("assets/icons/plain.svg");
+    }
+    pure public function name(style: string) -> string {
+        if style == "prompter" {
+            return "Prompter";
+        }
+        if style == "lcd" {
+            return "Big LCD";
+        }
+        if style == "segment" {
+            return "Segment display";
+        }
+        if style == "scroll" {
+            return "Scroll";
+        }
+        return "Plain";
+    }
+}
+
+/// A button for the lyrics panel: the standard one, or -- on a themed look
+/// -- one drawn in that look's ink, which reads on its background.
+component LyricsButton inherits Rectangle {
+    in property <string> text;
+    /// Drawn in `ink` on `paper` rather than the standard button.
+    in property <bool> themed;
+    in property <color> ink;
+    in property <color> paper;
+    in property <string> font;
+    callback clicked();
+    width: root.themed ? ink-label.preferred-width + 22px : plain.preferred-width;
+    height: root.themed ? 28px : plain.preferred-height;
+    plain := Button {
+        visible: !root.themed;
+        text: root.text;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        visible: root.themed;
+        border-radius: 4px;
+        border-width: 1.5px;
+        border-color: root.ink.transparentize(0.3);
+        background: ink-touch.has-hover ? root.ink.transparentize(0.85) : root.paper.transparentize(0.2);
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-action-default => { root.clicked(); }
+        ink-label := Text {
+            text: root.text;
+            font-family: root.font;
+            color: root.ink;
+        }
+        ink-touch := TouchArea {
+            enabled: root.themed;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// The Big LCD look: a backlit two-line display in a bezel -- the line
+/// being sung, large, and the next one under it.
+component LcdScreen inherits Rectangle {
+    in property <string> current;
+    in property <string> next;
+    /// Top right: which line of how many ("" for none).
+    in property <string> counter;
+    /// "green", "amber" or "blue".
+    in property <string> backlight: "green";
+    /// Kept clear at the top, for the panel's buttons.
+    in property <length> top-inset: 40px;
+
+    property <color> glow-top: root.backlight == "amber" ? #f4b54a : root.backlight == "blue" ? #5aa9e6 : #b3c97a;
+    property <color> glow-bottom: root.backlight == "amber" ? #d98c17 : root.backlight == "blue" ? #2f78bd : #8ea656;
+    property <color> ink: root.backlight == "blue" ? #eef7ff : root.backlight == "amber" ? #2b1704 : #1f2a12;
+    // The bezel (12px a side) and a 16px margin round it, at any size.
+    property <length> margin: 16px + 12px;
+    property <length> screen-width: Math.max(0px, Math.min(root.width - 2 * root.margin, 760px));
+    property <length> screen-height: Math.max(0px, Math.min(root.height - root.top-inset - 2 * root.margin + 16px, root.screen-width * 0.42));
+    // Two rows of the line sung fit (with the next line's row, if shown).
+    property <length> big: Math.clamp(Math.min(root.screen-height * 0.2, (root.screen-height * 0.84 - root.small-row) / 2.6), 14px, 46px);
+    // The next line's size and row, and whether the screen is tall enough
+    // for it below the line sung: on a short screen only that one shows,
+    // rather than both cut off.
+    property <length> small: Math.clamp(root.screen-height * 0.1, 11px, 23px);
+    property <length> small-row: root.small * 1.5;
+    property <length> pad: root.screen-height * 0.08;
+    property <bool> show-next: root.screen-height >= 14px * 1.5 + root.small-row + 2 * root.pad;
+
+    background: Theme.bg-base;
+
+    // The bezel, and the screen in it.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.top-inset + (parent.height - root.top-inset - self.height) / 2;
+        width: root.screen-width + 24px;
+        height: root.screen-height + 24px;
+        border-radius: 12px;
+        background: @linear-gradient(180deg, #2a2a2a 0%, #151515 100%);
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000080;
+
+        Rectangle {
+            x: 12px;
+            y: 12px;
+            width: root.screen-width;
+            height: root.screen-height;
+            border-radius: 4px;
+            clip: true;
+            background: @linear-gradient(180deg, root.glow-top 0%, root.glow-bottom 100%);
+
+            // Scanlines: still, drawn once and kept as a layer.
+            Rectangle {
+                cache-rendering-hint: true;
+                for i in Math.floor(root.screen-height / 3px): Rectangle {
+                    y: i * 3px;
+                    height: 1px;
+                    background: #00000010;
+                }
+            }
+
+            Text {
+                x: parent.width - self.width - 10px;
+                y: 6px;
+                text: root.counter;
+                font-size: 11px;
+                color: root.ink.transparentize(0.45);
+            }
+
+            // The line sung, with a faint shadow cast on the backlight: two
+            // rows at most (the rest elided), as tall as they are and
+            // centred in their part of the screen -- a long line shows from
+            // its start, not cut off at the top.
+            for shadow in [true, false]: Text {
+                property <length> room: parent.height - 2 * root.pad - (root.show-next ? root.small-row : 0px);
+                x: 16px + (shadow ? 2px : 0px);
+                y: root.pad + (self.room - self.height) / 2 + (shadow ? 2px : 0px);
+                width: parent.width - 32px;
+                height: Math.min(self.preferred-height, self.room);
+                text: root.current;
+                font-weight: 700;
+                font-size: root.big;
+                color: shadow ? root.ink.transparentize(0.85) : root.ink;
+                wrap: word-wrap;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+            }
+            if root.show-next: Text {
+                x: 16px;
+                y: parent.height - root.pad - root.small-row;
+                width: parent.width - 32px;
+                height: root.small-row;
+                text: root.next;
+                font-size: root.small;
+                color: root.ink.transparentize(0.45);
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+/// Lyrics, with the line being sung highlighted and kept in view (the
+/// reference UI's LYR tab), in one of five looks (`style`):
+/// - "plain": the app's own colours, the sung line in the middle;
+/// - "scroll": ink on parchment between two wooden rods;
+/// - "prompter": a teleprompter -- big white text on black, the sung line
+///   at a cue arrow a third of the way down;
+/// - "lcd": a backlit two-line display, the sung line and the next;
+/// - "segment": a 14-segment display (see `SegmentDisplay`).
+///
+/// The corner button switches the themed look chosen in Preferences on and
+/// off; the one beside it opens those preferences. Fed by
+/// `app::lyrics::Lyrics`; `status` is shown when there are no lines (e.g.
+/// "No lyrics found").
+export component LyricsView inherits Rectangle {
+    in property <[LyricLine]> lines: [];
+    /// Index into `lines` of the line being sung; -1 for none/unsynced.
+    in property <int> active-line: -1;
+    /// Synced lyrics keep the sung line in view; plain lyrics scroll
+    /// along with the song.
+    in property <bool> synced: false;
+    in property <string> status: "";
+    /// Shows "Add lyrics…" / "Edit lyrics…" (a track is playing).
+    in property <bool> editable: false;
+    /// How far through the song (0 to 1): plain lyrics scroll with it.
+    in property <float> progress: 0;
+    /// How far through the line being sung (0 to 1), for its underline.
+    in property <float> line-progress: 0;
+    /// The look: "plain", "scroll", "prompter", "lcd" or "segment" (see
+    /// above).
+    in property <string> style: "plain";
+    /// The themed look the toggle switches to (its icon shows it).
+    in property <string> theme: "scroll";
+    /// Prompter text size: 0 small, 1 medium, 2 large.
+    in property <int> prompter-size: 1;
+    /// The LCD's backlight: "green", "amber" or "blue".
+    in property <string> lcd-color: "green";
+    /// The segment display's colour: "cyan", "red" or "green".
+    in property <string> segment-color: "cyan";
+    /// No corner buttons (a preview in Preferences).
+    in property <bool> preview;
+    callback edit-clicked();
+    callback theme-toggled();
+    callback settings-clicked();
+
+    property <bool> scroll: root.style == "scroll";
+    property <bool> prompter: root.style == "prompter";
+    property <bool> lcd: root.style == "lcd";
+    property <bool> segment: root.style == "segment";
+    /// A display showing a line at a time, not the lines scrolling by.
+    property <bool> screen: root.lcd || root.segment;
+    property <bool> themed: root.style != "plain";
+
+    // The prompter's text: by the size chosen, smaller in a narrow panel.
+    property <length> prompter-font: Math.min(
+        root.prompter-size == 0 ? 26px : root.prompter-size == 2 ? 48px : 36px,
+        Math.max(16px, root.width / 14));
+    property <length> line-height: root.prompter ? root.prompter-font * 2.6
+        : root.scroll ? 30px : 28px;
+    property <length> rod: root.scroll ? 16px : 0px;
+    // Room at the top kept free of lines, for the buttons: the scroll's
+    // rod, or the prompter's band (its big lines would run under them).
+    property <length> top-inset: root.prompter ? 40px : root.rod;
+    /// Follows the song; scrolling by hand stops that for a while.
+    property <bool> following: true;
+    property <length> view-height: root.height - root.top-inset - root.rod;
+    // Where the sung line sits: the middle, or the prompter's cue line.
+    property <length> cue: root.prompter ? root.view-height * 0.32 : root.view-height / 2;
+    property <length> top-pad: root.synced ? root.cue - root.line-height / 2 : 28px;
+    property <length> content: root.lines.length * root.line-height + 2 * root.top-pad;
+    // Not synced: the line the song is about at, for the LCD.
+    property <int> shown-line: root.synced ? root.active-line
+        : root.lines.length == 0 ? -1
+        : Math.min(root.lines.length - 1, Math.floor(Math.clamp(root.progress, 0, 1) * root.lines.length));
+
+    property <color> ink: root.scroll ? #3b2614 : root.prompter ? #ffffff : Theme.text-primary;
+    property <color> faded: root.scroll ? #6b4f33 : root.prompter ? #8a8a8a : Theme.text-muted;
+    property <color> mark: root.scroll ? #8b1a10 : Theme.accent;
+    property <color> paper: root.scroll ? #f3e5c3 : root.prompter ? #000000 : Theme.bg-base;
+    property <string> font: root.scroll ? "serif" : "";
+
+    background: root.scroll ? @linear-gradient(90deg, #cdb07a 0%, #ead7ac 7%, #f6ead0 50%, #ead7ac 93%, #cdb07a 100%)
+        : root.prompter ? #000000
+        : Theme.bg-base;
+    clip: true;
+
+    /// Where the view should be to follow the song.
+    function target() -> length {
+        if root.synced {
+            return root.active-line >= 0 ? -(root.active-line * root.line-height) : 0px;
+        }
+        return -(Math.max(0px, root.content - root.view-height) * Math.clamp(root.progress, 0, 1));
+    }
+    function follow() {
+        root.following = true;
+        flick.content-y = root.target();
+    }
+
+    changed active-line => {
+        if root.following && root.synced {
+            flick.content-y = root.target();
+        }
+    }
+    changed progress => {
+        if root.following && !root.synced && Math.abs(flick.content-y - root.target()) > 1px {
+            flick.content-y = root.target();
+        }
+    }
+    init => { root.follow(); }
+    changed lines => { root.follow(); }
+    changed synced => { root.follow(); }
+    // Another look has other line heights: back on the line being sung.
+    changed style => { root.follow(); }
+    changed prompter-size => { root.follow(); }
+
+    resume := Timer {
+        interval: 6s;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.follow();
+        }
+    }
+
+    if root.segment: SegmentDisplay {
+        // The panel's buttons are above it, but not in the preview.
+        top-inset: root.preview ? 0px : 40px;
+        width: parent.width;
+        height: parent.height;
+        tint: root.segment-color;
+        current: root.lines.length == 0 ? root.status
+            : root.shown-line >= 0 ? root.lines[root.shown-line].text : "";
+        next: root.shown-line + 1 < root.lines.length && root.shown-line + 1 >= 0 ? root.lines[root.shown-line + 1].text : "";
+        counter: root.lines.length == 0 ? "" : (root.shown-line + 1) + "/" + root.lines.length;
+        // Not synced: how far the song is through the line shown.
+        progress: root.synced ? root.line-progress
+            : Math.clamp(root.progress * root.lines.length - root.shown-line, 0, 1);
+    }
+    if root.lcd: LcdScreen {
+        // The panel's buttons are above it, but not in the preview.
+        top-inset: root.preview ? 0px : 40px;
+        width: parent.width;
+        height: parent.height;
+        backlight: root.lcd-color;
+        current: root.lines.length == 0 ? root.status
+            : root.shown-line >= 0 ? root.lines[root.shown-line].text : "\u{266a}";
+        next: root.shown-line + 1 < root.lines.length && root.shown-line + 1 >= 0 ? root.lines[root.shown-line + 1].text : "";
+        counter: root.lines.length == 0 ? "" : (root.shown-line + 1) + "/" + root.lines.length;
+    }
+
+    if root.lines.length == 0 && !root.screen: VerticalLayout {
+        y: root.top-inset;
+        height: root.view-height;
+        alignment: center;
+        spacing: 10px;
+        padding: 12px;
+        Text {
+            text: root.status;
+            color: root.faded;
+            font-italic: root.scroll;
+            font-family: root.font;
+            font-size: root.scroll ? 16px : root.prompter ? 20px : 14px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.editable && !root.preview: HorizontalLayout {
+            alignment: center;
+            LyricsButton {
+                text: "Add lyrics…";
+                themed: root.themed;
+                ink: root.ink;
+                paper: root.paper;
+                font: root.font;
+                clicked => { root.edit-clicked(); }
+            }
+        }
+    }
+
+    flick := Flickable {
+        y: root.top-inset;
+        height: root.view-height;
+        visible: root.lines.length > 0 && !root.screen;
+        content-height: root.content;
+        animate content-y { duration: root.prompter ? 600ms : 320ms; easing: ease-out; }
+        flicked => {
+            root.following = false;
+            resume.running = false;
+            resume.running = true;
+        }
+
+        // The line being sung: a soft band behind it, and an underline
+        // filling as it's sung (not on the prompter: its cue arrow says).
+        if root.synced && root.active-line >= 0 && !root.prompter: Rectangle {
+            x: (root.width - self.width) / 2;
+            y: root.top-pad + root.active-line * root.line-height;
+            width: Math.min(root.width - 16px, 420px);
+            height: root.line-height;
+            border-radius: root.scroll ? 0px : 8px;
+            background: root.scroll ? transparent : Theme.accent.transparentize(0.86);
+            animate y { duration: 320ms; easing: ease-out; }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - 4px;
+                width: parent.width * 0.7;
+                height: 2px;
+                border-radius: 1px;
+                background: root.mark.transparentize(0.8);
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Math.clamp(root.line-progress, 0, 1);
+                    border-radius: 1px;
+                    background: root.mark;
+                }
+            }
+        }
+
+        for line[i] in root.lines: Text {
+            property <int> distance: Math.abs(i - root.active-line);
+            property <bool> sung: i == root.active-line;
+            property <bool> past: root.synced && root.active-line >= 0 && i < root.active-line;
+            // The prompter's big lines wrap onto a second row rather than
+            // being cut off: each as tall as its rows (two at most, the
+            // rest elided), centred in its slot -- level with the cue.
+            property <length> rows-height: Math.min(self.preferred-height, root.prompter-font * 1.4 * 2);
+            x: root.prompter ? 40px : 12px;
+            y: root.top-pad + i * root.line-height + (root.prompter ? (root.line-height - self.height) / 2 : 0px);
+            width: root.width - (root.prompter ? 64px : 24px);
+            height: root.prompter ? self.rows-height : root.line-height;
+            text: line.text;
+            horizontal-alignment: center;
+            vertical-alignment: root.prompter ? top : center;
+            wrap: root.prompter ? word-wrap : no-wrap;
+            overflow: elide;
+            font-family: root.font;
+            font-italic: root.scroll && !self.sung;
+            font-size: root.prompter ? root.prompter-font
+                : self.sung ? (root.scroll ? 19px : 17px) : (root.scroll ? 16px : 14px);
+            font-weight: root.prompter ? 700 : self.sung ? 700 : 400;
+            color: root.prompter ? (self.past ? root.faded : root.ink)
+                : self.sung ? (root.scroll ? root.mark : root.ink) : root.faded;
+            // Synced: lines fade with their distance from the one sung; on
+            // the prompter, only what's been read fades.
+            opacity: root.prompter ? (self.past ? 0.45 : 1)
+                : root.synced && root.active-line >= 0 ? Math.max(0.3, 1 - self.distance * 0.17) : 1;
+            animate font-size, opacity, color { duration: 220ms; easing: ease-out; }
+        }
+    }
+
+    // The prompter's cue: an arrow at the reading line, at the left.
+    if root.prompter && root.lines.length > 0: Path {
+        x: 12px;
+        y: root.top-inset + root.cue - 9px;
+        width: 14px;
+        height: 18px;
+        commands: "M 0 0 L 14 9 L 0 18 Z";
+        fill: Theme.accent;
+    }
+
+    // Soft edges, top and bottom, so lines fade in and out of view.
+    if !root.screen: Rectangle {
+        y: root.top-inset;
+        height: root.prompter ? 48px : 28px;
+        background: @linear-gradient(180deg, root.paper 0%, root.paper.transparentize(1) 100%);
+    }
+    if !root.screen: Rectangle {
+        y: root.height - root.rod - self.height;
+        height: root.prompter ? 48px : 28px;
+        background: @linear-gradient(0deg, root.paper 0%, root.paper.transparentize(1) 100%);
+    }
+
+    // The scroll's wooden rods, a shadow cast on the paper by the top one.
+    if root.scroll: Rectangle {
+        y: root.rod;
+        height: 10px;
+        background: @linear-gradient(180deg, #00000040 0%, #00000000 100%);
+    }
+    if root.scroll: Rectangle {
+        y: root.height - root.rod - self.height;
+        height: 8px;
+        background: @linear-gradient(0deg, #00000030 0%, #00000000 100%);
+    }
+    for top[k] in (root.scroll ? [true, false] : []): Rectangle {
+        y: top ? 0px : root.height - root.rod;
+        height: root.rod;
+        Rectangle {
+            x: 10px;
+            width: parent.width - 20px;
+            border-radius: self.height / 2;
+            background: @linear-gradient(180deg, #4a2c14 0%, #a8743f 40%, #7a4f27 70%, #3b2210 100%);
+        }
+        for side in [0, 1]: Rectangle {
+            x: side == 0 ? 2px : parent.width - self.width - 2px;
+            width: 14px;
+            border-radius: 7px;
+            background: @radial-gradient(circle, #c99a5a 0%, #6b4423 70%, #3b2210 100%);
+        }
+    }
+
+    // Scrolled away by hand: back to following the song.
+    if !root.following && root.lines.length > 0 && !root.screen: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - root.rod - self.height - 10px;
+        width: follow-text.preferred-width + 24px;
+        height: 26px;
+        border-radius: 13px;
+        background: root.scroll ? #6b4423 : Theme.accent;
+        accessible-role: button;
+        accessible-label: "Follow the song";
+        accessible-action-default => { root.follow(); }
+        follow-text := Text {
+            text: "Follow the song";
+            font-size: 12px;
+            color: root.scroll ? #f6ead0 : Theme.accent-text;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.follow(); }
+        }
+    }
+
+    // The themed look on and off, and its settings -- in the top left,
+    // clear of the edit button at the right.
+    if !root.preview: CornerButton {
+        x: 6px;
+        y: root.rod + 4px;
+        icon: LyricsLooks.icon(root.theme);
+        label: LyricsLooks.name(root.theme) + " look";
+        active: root.themed;
+        clicked => { root.theme-toggled(); }
+    }
+    if !root.preview: CornerButton {
+        x: 34px;
+        y: root.rod + 4px;
+        icon: @image-url("assets/icons/settings.svg");
+        label: "Lyrics look settings";
+        clicked => { root.settings-clicked(); }
+    }
+    if root.editable && root.lines.length > 0 && !root.preview: LyricsButton {
+        x: parent.width - self.width - 10px;
+        y: root.rod + 8px;
+        text: "Edit lyrics…";
+        themed: root.themed;
+        ink: root.screen ? #e8e8e8 : root.ink;
+        paper: root.screen ? #202020 : root.paper;
+        font: root.font;
+        clicked => { root.edit-clicked(); }
+    }
+}

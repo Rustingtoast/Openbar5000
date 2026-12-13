@@ -174,3 +174,49 @@ impl Service {
             .map_err(|e| format!("{method} refused: {e}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_never_started_asks_for_nothing_and_reporting_twice_does_nothing() {
+        // Dropped unreported: the request is abandoned at once, not after
+        // the timeout.
+        drop(request_for_callback());
+        // With nothing to report to, a report is a no-op, however often.
+        let mut nowhere = CallbackThread(None);
+        nowhere.report();
+        nowhere.report();
+        assert!(nowhere.0.is_none());
+    }
+
+    #[test]
+    fn the_realtime_runtime_is_capped_and_never_raised() {
+        let read = || {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut limit) }, 0);
+            (limit.rlim_cur, limit.rlim_max)
+        };
+        // RTKit's usual cap: the process's limit ends up at or under it.
+        limit_realtime_runtime(200_000).unwrap();
+        let (cur, max) = read();
+        assert!(cur <= 200_000 && max <= 200_000, "{cur} {max}");
+        // A higher one doesn't raise it again. (No lower one: a realtime
+        // audio thread elsewhere in this test process would be killed by
+        // the kernel for overrunning it.)
+        limit_realtime_runtime(10_000_000).unwrap();
+        assert_eq!(read(), (cur, max));
+    }
+
+    #[test]
+    fn rtkit_and_the_portal_are_asked_at_their_addresses() {
+        let rtkit = Service::rtkit();
+        assert_eq!((rtkit.destination, rtkit.interface), ("org.freedesktop.RealtimeKit1", "org.freedesktop.RealtimeKit1"));
+        let portal = Service::portal();
+        assert_eq!(
+            (portal.destination, portal.path, portal.interface),
+            ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Realtime")
+        );
+    }
+}

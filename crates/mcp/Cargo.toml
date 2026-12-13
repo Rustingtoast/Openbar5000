@@ -1,0 +1,14 @@
+[package]
+name = "openbar5000-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "An MCP server that launches, drives and screenshots Openbar5000, for testing it with AI agents"
+
+[[bin]]
+name = "openbar5000-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true

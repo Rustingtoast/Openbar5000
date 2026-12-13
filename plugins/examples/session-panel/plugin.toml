@@ -1,0 +1,12 @@
+id = "session-panel"
+name = "Session Panel"
+version = "1.0.0"
+author = "Openbar5000"
+description = "A panel with this listening session: songs heard, time listened, and the song playing. Comes with a layout that shows it."
+api = 1
+permissions = ["tracks", "playback", "panels"]
+script = "main.lua"
+
+[[layouts]]
+name = "Session"
+file = "session-layout.json"

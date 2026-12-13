@@ -518,6 +518,17 @@ export component VinylDisc inherits Rectangle {
     }
 }
 
+/// The metal pin in the platter's middle that the record sits on.
+component Spindle inherits Rectangle {
+    in property <length> size;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: #c8c8c8;
+    border-width: 1px;
+    border-color: #00000060;
+}
+
 /// The current track as a record on a turntable (issue #40, the VNL tab):
 /// a 12" record turning at 33⅓ RPM while the track plays, with the cover
 /// art as its centre label, and a tonearm that lowers onto it while playing.
@@ -584,6 +595,9 @@ export component VinylView inherits Rectangle {
     /// and says why it does nothing.
     in property <bool> corner-button-enabled: true;
     callback corner-button-clicked();
+    /// The vintage look's button, beside the corner button -- or by itself
+    /// in the corner when there's none (the focus view).
+    in property <bool> vintage-button: root.corner-button != "";
     callback tonearm-clicked();
     /// On a 1980s deck, like the Vintage Equalizer: its faceplate, print
     /// and display (in the display colour picked for the equalizer), with
@@ -609,6 +623,12 @@ export component VinylView inherits Rectangle {
     /// Reading the display's clock (`animation-tick()`) instead keeps Slint
     /// drawing every frame, whatever the rate.
     in property <float> clock: 0;
+    /// The record itself in the middle (the focus view's stage, beside a
+    /// centred cover), the arm reaching out to its right, rather than the
+    /// whole deck centred as in a panel.
+    in property <bool> centre-record: false;
+    /// No background of its own: what's behind shows round the deck.
+    in property <bool> transparent-background: false;
 
     // 33⅓ turns a minute: 200° a second, whatever the frame rate.
     property <bool> display-rate: root.fps <= 0 || root.fps >= 120;
@@ -739,10 +759,17 @@ export component VinylView inherits Rectangle {
     property <float> deck-height: root.vintage ? 1.24 : 1.035;
     // From the deck's left edge to the record's centre.
     property <float> deck-left: root.vintage ? 0.62 : 0.5175;
+    // Centred on the record, the deck reaches further one way than the
+    // other: the wider side has to fit in half the width.
+    property <float> widest-side: Math.max(root.deck-left, root.deck-ratio - root.deck-left);
     property <length> disc: Math.max(0px, Math.min(root.max-disc,
-        (root.width - 2 * root.pad) / root.deck-ratio,
+        root.centre-record
+            ? (root.width / 2 - root.pad) / root.widest-side
+            : (root.width - 2 * root.pad) / root.deck-ratio,
         (root.height - root.top-pad - root.pad) / root.deck-height));
-    property <length> cx: (root.width - root.disc * root.deck-ratio) / 2 + root.disc * root.deck-left;
+    property <length> cx: root.centre-record
+        ? root.width / 2
+        : (root.width - root.disc * root.deck-ratio) / 2 + root.disc * root.deck-left;
     property <length> cy: root.top-pad + (root.height - root.top-pad - root.pad) / 2;
 
     // The record swap: 0 to 1 over `swap-length`. The arm lifts, the old
@@ -780,7 +807,7 @@ export component VinylView inherits Rectangle {
     // Far enough left to be out of sight.
     property <length> away-distance: root.cx + root.disc / 2 + 24px;
 
-    background: Theme.bg-sunken;
+    background: root.transparent-background ? transparent : Theme.bg-sunken;
     clip: true;
 
     // The vintage deck's body: the Vintage Equalizer's faceplate, printed
@@ -829,6 +856,14 @@ export component VinylView inherits Rectangle {
         x: root.cx - self.width / 2;
         y: root.cy - self.height / 2;
         spin: root.spin;
+    }
+
+    // The spindle under the record: what shows through a clear one carried
+    // over it in a swap.
+    Spindle {
+        size: root.spindle-size;
+        x: root.cx - self.width / 2;
+        y: root.cy - self.height / 2;
     }
 
     VinylDisc {
@@ -881,16 +916,27 @@ export component VinylView inherits Rectangle {
         border-color: #000000;
     }
 
-    // The spindle, standing on the platter through the record's hole.
-    Rectangle {
-        width: Math.max(5px, root.disc * 0.026);
+    // The spindle, standing on the platter through the record's hole:
+    // drawn over the record while it's on it, or clear of it. Carried in a
+    // swap, the record is lifted over the spindle, which it then hides
+    // (it used to show through the record, as if piercing it).
+    property <length> spindle-size: Math.max(5px, root.disc * 0.026);
+    property <length> record-shift: root.away * root.away-distance;
+    // Off the spindle, the record's hole shows, carried with it.
+    if root.away < 1 && root.record-shift >= root.spindle-size / 2: Rectangle {
+        width: root.spindle-size;
         height: self.width;
-        x: root.cx - self.width / 2;
+        x: root.cx - root.record-shift - self.width / 2;
         y: root.cy - self.height / 2;
         border-radius: self.width / 2;
-        background: #c8c8c8;
+        background: #0c0c0c;
         border-width: 1px;
-        border-color: #00000060;
+        border-color: #ffffff18;
+    }
+    if root.record-shift < root.spindle-size / 2 || root.record-shift > root.disc / 2 + root.spindle-size: Spindle {
+        size: root.spindle-size;
+        x: root.cx - self.width / 2;
+        y: root.cy - self.height / 2;
     }
 
     // The tonearm, pivoting at the top right: clear of the record until
@@ -1229,8 +1275,8 @@ export component VinylView inherits Rectangle {
         accessible-action-default => { root.tonearm-clicked(); }
     }
 
-    if root.corner-button != "": CornerButton {
-        x: parent.width - 2 * self.width - 6px;
+    if root.vintage-button: CornerButton {
+        x: root.corner-button != "" ? parent.width - 2 * self.width - 6px : parent.width - self.width - 4px;
         y: 4px;
         icon: @image-url("assets/icons/vintage.svg");
         label: "Vintage look";
