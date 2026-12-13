@@ -1,0 +1,8 @@
+id = "random-queue"
+name = "Random Queue"
+version = "1.0.0"
+author = "Openbar5000"
+description = "Plugins menu: queue a random song, or play one next."
+api = 1
+permissions = ["tracks", "playlist", "menu"]
+script = "main.lua"

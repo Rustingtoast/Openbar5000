@@ -1,15 +1,15 @@
-//! Proof-of-concept Openbar5000 plugin: a fixed-attenuation gain effect.
+//! Example Openbar5000 native plugin: a fixed-attenuation gain effect.
 //!
-//! This crate's only purpose is to exercise the `plugin-api` C-ABI boundary
-//! end-to-end (build order step 5) before any UI exists -- it proves a real
-//! `cdylib`, loaded with `libloading`, can be called through the hand-rolled
-//! vtables and round-trip correctly.
+//! The smallest complete audio effect: its vtable (name, process, reset,
+//! destroy), the manifest's `create_dsp`, and the entry point. Start a new
+//! effect by copying it; `docs/plugins.md` walks through each part. The
+//! tests load it as a real `cdylib` through the C ABI.
 
 use plugin_api::abi::{AbiHeader, DspVtable, PluginManifest, ServiceHandle, ABI_VERSION};
 use std::ffi::c_void;
 
-/// Attenuation applied by this plugin; fixed for the proof-of-concept rather
-/// than exposed as a setting.
+/// Attenuation applied by this plugin; fixed, to keep the example small,
+/// rather than a setting.
 const FIXED_GAIN: f32 = 0.8;
 
 struct GainState {

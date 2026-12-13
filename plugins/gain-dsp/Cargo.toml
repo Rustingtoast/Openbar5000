@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Proof-of-concept Openbar5000 DSP plugin: a simple gain/mute effect"
+description = "Example Openbar5000 native plugin: a fixed-gain audio effect"
 publish = false
 
 [lib]

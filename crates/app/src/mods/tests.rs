@@ -434,7 +434,7 @@ fn every_example_plugin_loads_and_runs() {
     let manager = examples();
     let rows = manager.rows();
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "session-panel", "shelf-skin", "skip-intros"]);
+    assert_eq!(ids, ["listening-streak", "neon-themes", "now-playing-toast", "random-queue", "session-panel", "shelf-skin", "skip-intros"]);
     for row in &rows {
         assert_eq!(row.status, "Running", "{}: {}", row.id, row.status);
         assert!(!row.description.is_empty() && row.version == "1.0.0", "{}", row.id);
@@ -593,4 +593,25 @@ fn layouts_come_from_running_plugins_and_bad_ones_say_so() {
     let twice = |table: &str| format!("id = \"x\"\nname = \"X\"\napi = 1\n[[{table}]]\nname = \"Night\"\nfile = \"a\"\n[[{table}]]\nname = \" Night \"\nfile = \"b\"");
     assert_eq!(parse_manifest(&twice("skins")).unwrap_err(), "two skins are called \"Night\"");
     assert_eq!(parse_manifest(&twice("layouts")).unwrap_err(), "two layouts are called \"Night\"");
+}
+
+#[test]
+fn the_random_queue_example_queues_a_song_of_the_playlist() {
+    let manager = examples();
+    let random = manager.plugins.iter().find(|p| p.found.id == "random-queue").unwrap();
+    assert_eq!(random.status(), Status::Running);
+    *manager.shared().playlist.borrow_mut() = Some(Box::new(|| {
+        ["One", "Two", "Three"].iter().map(|t| script::TrackInfo { title: t.to_string(), ..Default::default() }).collect()
+    }));
+    actions(&manager);
+    let menu = manager.menu();
+    let queue = menu.iter().find(|m| m.title == "Queue a Random Song").unwrap();
+    manager.activate(queue);
+    let done = actions(&manager);
+    assert!(matches!(done.as_slice(), [script::Action::Enqueue(n), script::Action::Notify(_)] if *n < 3), "{done:?}");
+    // An empty playlist: said, nothing queued.
+    *manager.shared().playlist.borrow_mut() = Some(Box::new(Vec::new));
+    let next = menu.iter().find(|m| m.title == "Play a Random Song Next").unwrap();
+    manager.activate(next);
+    assert_eq!(actions(&manager), [script::Action::Notify("The playlist is empty".into())]);
 }

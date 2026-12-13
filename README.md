@@ -23,7 +23,7 @@ Openbar5000 is an open-source, cross-platform (Windows, macOS, Linux) alternativ
 - Shuffle (fair-cycle: every track plays once before any repeat) and a 3-state Repeat (off → repeat queue → repeat track, with a "1" badge), mutually exclusive, in the transport bar
 - Discord Rich Presence ("Listening to \<track\>")
 - A now-playing file for OBS stream overlays, compatible with foobar2000's foo_np_simple
-- A native Rust plugin API (`plugin-api` + `plugin-host`), proven end-to-end with a sample DSP plugin
+- Plugins: Lua scripts (react to songs, control playback and the playlist, add menu items and panels), skins that replace the whole window, themes and layouts, and native libraries for audio effects and new file formats. See [Writing plugins](docs/plugins.md), and [#54](https://github.com/Rustingtoast/Openbar5000/issues/54) for where the plugin system is going
 - Reopens where it was closed: same screen, position, size and maximized state (or its default place, if the screens have changed since)
 - A crash report window: if Openbar5000 ever crashes, it shows what happened, ready to copy into an issue (see [Crash reports](#crash-reports))
 
@@ -219,8 +219,11 @@ crates/
   engine/        # playback engine: decode -> DSP -> output, playlist, waveform/spectrum analysis
   ui/            # Slint UI (.slint files) and Rust glue
   app/           # the `openbar5000` binary: wires the engine to the UI
+  mcp/           # MCP server that drives the app, for testing (see docs/testing.md)
 plugins/
-  gain-dsp/      # proof-of-concept Openbar5000 plugin
+  gain-dsp/      # example native plugin: an audio effect
+  tone-decoder/  # example native plugin: a new file type (.tone)
+  examples/      # example script, theme, layout and skin plugins
 ```
 
 ## Acknowledgments

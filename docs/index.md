@@ -27,7 +27,7 @@ This guide is also built into the app: **Help › Documentation**.
 ## For developers
 
 - [Working on Openbar5000](developers.md) `DEV`: build it, how the code is laid out and fits together, and how to change it.
-- [Writing plugins](plugins.md) `DEV`: Lua scripts, theme packs and audio effects, with a full reference of the script API.
+- [Writing plugins](plugins.md) `DEV`: Lua scripts, panels, skins, themes, layouts, audio effects and file formats, with a full reference of the script API.
 - [Making skins](skins.md) `DEV`: replace the whole window with one you design, with the skin API.
 - [Testing and the MCP server](testing.md) `DEV`: the tests, the remote control, and letting an AI agent drive the app.
 
