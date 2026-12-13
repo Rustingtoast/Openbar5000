@@ -81,16 +81,6 @@ pub fn format(pattern: &str, metadata: &TrackMetadata, path: &Path) -> Result<St
     Ok(fill(pattern, metadata, path)?.0)
 }
 
-/// `name` made a file name every system takes: no separators or other
-/// characters they refuse, no dots or spaces at the end.
-fn clean(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
-        .collect();
-    name.trim().trim_end_matches(['.', ' ']).to_string()
-}
-
 /// Where `track` goes under `pattern`: its folder, the new name, its own
 /// extension. An error says why not (and nothing is to be done when the
 /// name is already the one it has: `Ok(None)`).
@@ -98,7 +88,7 @@ pub fn target(pattern: &str, track: &Track) -> Result<Option<PathBuf>, String> {
     if engine::cue_track(&track.path).is_some() {
         return Err("is a song of a CUE album, not a file of its own".into());
     }
-    let name = clean(&format(pattern, &track.metadata, &track.path)?);
+    let name = engine::safe_file_name(&format(pattern, &track.metadata, &track.path)?);
     if name.is_empty() {
         return Err("would have no name: its tags are empty".into());
     }
@@ -233,6 +223,11 @@ mod tests {
         assert_eq!(target("%title%", &odd).unwrap(), Some(PathBuf::from("/m/What_ A_B_ _C_.mp3")));
         assert_eq!(target("%filename%", &odd).unwrap(), None, "the name it has");
         assert!(target("%genre%", &odd).unwrap_err().contains("no name"));
+        let named = |title: &str| target("%title%", &song("/m/x.mp3", title, None, None)).unwrap().unwrap();
+        assert_eq!(named(".38 Special"), PathBuf::from("/m/38 Special.mp3"), "not a hidden file");
+        assert_eq!(named("nul"), PathBuf::from("/m/nul_.mp3"), "not a Windows device");
+        assert_eq!(named("COM1"), PathBuf::from("/m/COM1_.mp3"));
+        assert_eq!(named("Common"), PathBuf::from("/m/Common.mp3"));
     }
 
     #[test]

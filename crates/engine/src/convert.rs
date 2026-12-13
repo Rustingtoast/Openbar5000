@@ -109,13 +109,26 @@ fn file_name(path: &Path) -> String {
     } else {
         path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
     };
-    // What no file system takes in a name.
-    let clean: String = name
+    let clean = safe_file_name(&name);
+    if clean.is_empty() { "Song".to_string() } else { clean }
+}
+
+/// `name` made a file name every system takes: no separators or other
+/// characters they refuse, no leading dot (a hidden file), no dot or space
+/// at the end, not a Windows device name ("CON", "COM1"...). Empty if
+/// nothing of it is left.
+pub fn safe_file_name(name: &str) -> String {
+    let name: String = name
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
         .collect();
-    let clean = clean.trim().trim_end_matches('.').to_string();
-    if clean.is_empty() { "Song".to_string() } else { clean }
+    let name = name.trim().trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
+    let upper = name.to_ascii_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit());
+    if device { format!("{name}_") } else { name.to_string() }
 }
 
 /// `dir/name.extension`, or `name (2)`, `name (3)`... if that's taken.
@@ -258,11 +271,12 @@ fn write_wav(file: File, samples: &mut PcmReader, rate: u32, channels: usize, bi
         for &sample in &decoded {
             bytes.extend_from_slice(&sample.to_le_bytes()[..bytes_per_sample]);
         }
-        out.write_all(&bytes).map_err(write_error)?;
         data += bytes.len() as u64;
-    }
-    if data > u64::from(u32::MAX - 36) {
-        return Err("is too long for a WAV file (4 GB at most)".into());
+        // Said as soon as it's known, not after writing 4 GB.
+        if data > u64::from(u32::MAX - 36) {
+            return Err("is too long for a WAV file (4 GB at most)".into());
+        }
+        out.write_all(&bytes).map_err(write_error)?;
     }
     let mut file = out.into_inner().map_err(|e| write_error(e.error()))?;
     file.seek(SeekFrom::Start(0)).map_err(write_error)?;
